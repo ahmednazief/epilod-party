@@ -88,3 +88,41 @@ test("RoomDO authoritative inVoice merges cleanly and turnRelayed is usable", ()
   assert.equal(turnState.peerVoiceBlocked, false);
   assert.equal(turnState.peerVoiceUsable, true);
 });
+
+test("explicit inVoice=false clears stale P2P entry while undefined preserves Syncplay fallback", () => {
+  const stale = {
+    username: "Omar",
+    voiceId: 1,
+    epoch: 1,
+    inVoice: true,
+    muted: false,
+    deafened: false,
+    transport: "directWan",
+    relayVia: null,
+    rttMs: 25,
+    lossPct: 0,
+    jitterMs: 2,
+    bitrateKbps: 32,
+    qualityBars: 4,
+    healthReason: null,
+    healthFix: null,
+  };
+  assert.equal(
+    mergeParticipantVoiceEntry({ username: "Omar", inVoice: false }, stale),
+    null,
+  );
+  assert.deepEqual(
+    mergeParticipantVoiceEntry({ username: "Omar", inVoice: undefined }, stale),
+    stale,
+  );
+});
+
+test("remote peer in voice is not flagged blocked when local user has not joined voice", () => {
+  const state = resolveVoiceConnectivity(
+    { inVoice: true, transport: "unavailable" },
+    { localJoined: false },
+  );
+  assert.equal(state.peerInVoice, true);
+  assert.equal(state.peerVoiceBlocked, false);
+  assert.equal(state.peerVoiceUsable, false);
+});

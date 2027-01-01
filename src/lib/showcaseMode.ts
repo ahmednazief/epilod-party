@@ -9,10 +9,13 @@ import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { seedOfficialRatingsCache } from "./officialRatings";
 import { buildRatingKey } from "./ratings";
 import { useSubtitleStore } from "../store/useSubtitleStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
 import { useIntroStore } from "../store/useIntroStore";
 import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
+import { useNotificationStore } from "../store/useNotificationStore";
+import { syncDocumentLocale } from "../i18n";
 
 export type ShowcaseScene =
   | "hero"
@@ -23,11 +26,17 @@ export type ShowcaseScene =
   | "voice"
   | "skip-intro"
   | "next-episode"
-  | "mismatch";
+  | "mismatch"
+  | "buffering"
+  | "stream-lobby"
+  | "stream-curtain"
+  | "stream-sidebar"
+  | "room-backdrop"
+  | "notifications";
 
 export interface ShowcaseConfig {
   scene: ShowcaseScene;
-  initialTab: "room" | "episodes" | "reactions" | null;
+  initialTab: "room" | "episodes" | "reactions" | "stream" | null;
 }
 
 const VALID_SCENES = new Set<string>([
@@ -40,6 +49,12 @@ const VALID_SCENES = new Set<string>([
   "skip-intro",
   "next-episode",
   "mismatch",
+  "buffering",
+  "stream-lobby",
+  "stream-curtain",
+  "stream-sidebar",
+  "room-backdrop",
+  "notifications",
 ]);
 
 export function getActiveShowcaseConfig(): ShowcaseConfig | null {
@@ -80,7 +95,22 @@ export function getActiveShowcaseConfig(): ShowcaseConfig | null {
       initialTab: "reactions",
     };
   }
-  if (scene === "skip-intro" || scene === "next-episode" || scene === "mismatch") {
+  if (scene === "stream-sidebar") {
+    return {
+      scene,
+      initialTab: params.get("popover") === "1" ? "stream" : null,
+    };
+  }
+  if (
+    scene === "skip-intro" ||
+    scene === "next-episode" ||
+    scene === "mismatch" ||
+    scene === "buffering" ||
+    scene === "stream-lobby" ||
+    scene === "stream-curtain" ||
+    scene === "room-backdrop" ||
+    scene === "notifications"
+  ) {
     return {
       scene,
       initialTab: null,
@@ -121,6 +151,83 @@ async function paintVideoStill(url: string, focalX = 0.5): Promise<void> {
   const dx = Math.min(0, Math.max(w - dw, (w - dw) * focalX));
   const dy = (h - dh) / 2;
   ctx.drawImage(img, dx, dy, dw, dh);
+
+  const imageData = ctx.getImageData(0, 0, w, h);
+  usePlayerStore.setState({
+    loaded: true,
+    paused: false,
+    engineSurfaceVisible: false,
+    frozenFrame: {
+      width: w,
+      height: h,
+      rgba: imageData.data,
+    },
+  });
+}
+
+function paintCinematicMoodyFrame(): void {
+  const stage =
+    (document.querySelector('[data-showcase-stage="true"]') as HTMLElement | null) ||
+    document.documentElement;
+  const w = Math.max(480, stage.clientWidth || window.innerWidth);
+  const h = Math.max(480, stage.clientHeight || window.innerHeight);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // Deep atmospheric night-cinema gradient
+  const base = ctx.createLinearGradient(0, 0, w, h);
+  base.addColorStop(0, "#090b16");
+  base.addColorStop(0.45, "#151226");
+  base.addColorStop(1, "#0b141c");
+  ctx.fillStyle = base;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft cinematic bokeh orbs (warm amber + cool teal + lavender horizon)
+  const bokehs: Array<[number, number, number, string]> = [
+    [0.24, 0.36, 0.28, "rgba(139, 92, 246, 0.24)"],
+    [0.52, 0.48, 0.34, "rgba(38, 128, 148, 0.26)"],
+    [0.72, 0.38, 0.22, "rgba(232, 162, 82, 0.22)"],
+    [0.36, 0.56, 0.16, "rgba(245, 198, 124, 0.18)"],
+    [0.64, 0.58, 0.20, "rgba(124, 58, 237, 0.20)"],
+    [0.16, 0.66, 0.14, "rgba(56, 189, 248, 0.14)"],
+    [0.82, 0.62, 0.18, "rgba(217, 119, 6, 0.14)"],
+  ];
+  for (const [bx, by, br, color] of bokehs) {
+    const cx = w * bx;
+    const cy = h * by;
+    const r = Math.min(w, h) * br;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Subtle widescreen horizon light band for depth behind frosted glass
+  const band = ctx.createLinearGradient(0, h * 0.36, 0, h * 0.64);
+  band.addColorStop(0, "rgba(255,255,255,0)");
+  band.addColorStop(0.5, "rgba(196,181,253,0.06)");
+  band.addColorStop(1, "rgba(255,255,255,0)");
+  ctx.fillStyle = band;
+  ctx.fillRect(0, h * 0.36, w, h * 0.28);
+
+  // Cinematic letterbox-free vignette
+  const vig = ctx.createRadialGradient(
+    w * 0.5,
+    h * 0.48,
+    Math.min(w, h) * 0.24,
+    w * 0.5,
+    h * 0.5,
+    Math.max(w, h) * 0.72,
+  );
+  vig.addColorStop(0, "rgba(0,0,0,0)");
+  vig.addColorStop(1, "rgba(4,4,8,0.68)");
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
 
   const imageData = ctx.getImageData(0, 0, w, h);
   usePlayerStore.setState({
@@ -505,15 +612,481 @@ export function initShowcaseMode(): void {
     },
   });
 
-  const bgUrl = defaultStillUrl(scene);
-  const focalX = scene === "episodes" ? 0.16 : scene === "reactions" ? 0.62 : 0.45;
-  window.setTimeout(() => {
-    void paintVideoStill(bgUrl, focalX).catch(() => undefined);
-  }, 120);
+  if (scene === "stream-sidebar") {
+    const params = new URLSearchParams(window.location.search);
+    const isViewer = params.get("viewer") === "1";
+    const isReq = params.get("request") === "1";
+    useChatStore.getState().setChatOpen(true);
+    useStreamStore.setState({
+      role: isReq ? "idle" : isViewer ? "viewer" : "host",
+      bitrateKbps: 1450,
+      streamRequestFrom: isReq ? "Maya" : null,
+      activeStream: isReq
+        ? null
+        : {
+            sessionId: "0123456789abcdef0123456789abcdef",
+            hostUsername: isViewer ? "Maya" : "Noor",
+            mode: "remux",
+            mediaName: "Breaking.Bad.S05E05.Dead.Freight.1080p.mkv",
+            durationSecs: 3180,
+            segDurationMs: 3000,
+            bitrateKbps: 1450,
+          },
+    });
+    const renderMood = () => paintCinematicMoodyFrame();
+    renderMood();
+    window.setTimeout(renderMood, 80);
+    window.addEventListener("resize", renderMood);
+  } else if (scene === "stream-lobby") {
+    const isReq = new URLSearchParams(window.location.search).get("req") === "1";
+    useAppStore.setState({
+      selectedFileName: null,
+      selectedFilePath: null,
+    });
+    usePlaylistStore.setState({
+      folderName: null,
+      currentIndex: -1,
+      items: [],
+    });
+    usePlayerStore.setState({
+      loaded: false,
+      paused: true,
+      playerError: null,
+      engineSurfaceVisible: false,
+      frozenFrame: null,
+    });
+    useSyncStore.setState((s) => ({
+      participants: s.participants.map((p) =>
+        p.username === "Noor" ? { ...p, fileName: undefined, fileDuration: undefined, isReady: false } : p,
+      ),
+    }));
+    useChatStore.getState().setChatOpen(true);
+    useStreamStore.setState({
+      role: "idle",
+      activeStream: isReq
+        ? null
+        : {
+            sessionId: "0123456789abcdef0123456789abcdef",
+            hostUsername: "Maya",
+            mode: "remux",
+            mediaName: "Breaking.Bad.S05E05.Dead.Freight.1080p.mkv",
+            durationSecs: 3180,
+            segDurationMs: 3000,
+            bitrateKbps: 1450,
+          },
+    });
+  } else if (scene === "stream-curtain") {
+    const params = new URLSearchParams(window.location.search);
+    const isArLang = params.get("lang") === "ar";
+    const isSeries = params.get("media") === "series";
+    const mediaName = isSeries
+      ? "Breaking.Bad.S01E01.Pilot.1080p.BluRay.mkv"
+      : "Interstellar.2014.1080p.BluRay.mkv";
+    useAppStore.getState().setLocale(isArLang ? "ar" : "en");
+    syncDocumentLocale(isArLang ? "ar" : "en");
+    useAppStore.setState({ selectedFileName: mediaName });
+    usePlayerStore.setState({ loaded: false, playerError: null });
+    useStreamStore.setState({
+      role: "viewer",
+      dataMode: "balanced",
+      isBufferingOverlay: false,
+      bigSeekPendingSecs: null,
+      activeStream: {
+        sessionId: "showcase-curtain",
+        hostUsername: "Mkawy",
+        mode: "transcode",
+        mediaName,
+        durationSecs: isSeries ? 3480 : 10140,
+        segDurationMs: 3000,
+        bitrateKbps: 750,
+        hasHdr: false,
+      },
+    });
+  } else if (scene === "room-backdrop") {
+    const params = new URLSearchParams(window.location.search);
+    const variant = params.get("variant") ?? "preplay";
+    const isEn = params.get("lang") === "en";
+    const chatOpen = params.get("chat") === "1";
+    const peersRaw = Number(params.get("peers") ?? "0");
+    const targetPeerCount = Number.isFinite(peersRaw) && peersRaw > 4 ? Math.min(12, Math.floor(peersRaw)) : 0;
+    const mediaName = params.get("media") || "The.X-Files.S03E02.1080p.BluRay.mkv";
+    const locale = isEn ? "en" : "ar";
 
-  window.addEventListener("resize", () => {
-    void paintVideoStill(bgUrl, focalX).catch(() => undefined);
-  });
+    const extraPeerNames = ["Salma", "Youssef", "Laila", "Karim", "Hana", "Ziad", "Rami", "Dina"];
+    const extraPeerAvatars: Record<string, string> = {
+      salma: "zoe",
+      youssef: "leo",
+      laila: "iris",
+      karim: "milo",
+      hana: "nina",
+      ziad: "sam",
+      rami: "ace",
+      dina: "eva",
+    };
+
+    useAppStore.getState().setLocale(locale);
+    syncDocumentLocale(locale);
+    useAppStore.setState({
+      peerAvatars: {
+        maya: "maya",
+        tariq: "kai",
+        omar: "omar",
+        ...extraPeerAvatars,
+      },
+    });
+    useChatStore.getState().setChatOpen(chatOpen);
+    usePlaylistStore.setState({
+      folderName: "The X-Files — Season 3",
+      currentIndex: 1,
+      items: [],
+    });
+
+    const buildExtraPeers = (fileName: string | undefined, ready: boolean) => {
+      if (targetPeerCount <= 4) return [];
+      const extraNeeded = targetPeerCount - 4;
+      return extraPeerNames.slice(0, extraNeeded).map((name) => ({
+        username: name,
+        room: "epilod-482917",
+        position: 2894,
+        fileName,
+        fileDuration: fileName ? 2700 : undefined,
+        isReady: ready,
+        isController: false,
+        isHost: false,
+        fileMatch: fileName ? ("matched" as const) : ("noFile" as const),
+      }));
+    };
+
+    if (variant === "peer" || variant === "stream") {
+      useAppStore.setState({
+        selectedFileName: null,
+        selectedFilePath: null,
+        roomEntryPrePlayEligible: false,
+      });
+      usePlayerStore.setState({
+        loaded: false,
+        paused: true,
+        playerError: null,
+        engineSurfaceVisible: false,
+        frozenFrame: null,
+      });
+      useSyncStore.setState((s) => ({
+        participants: [
+          ...s.participants.map((p) => {
+            if (p.username === "Noor") {
+              return { ...p, fileName: undefined, fileDuration: undefined, isReady: false, isHost: false };
+            }
+            if (p.username === "Maya") {
+              return { ...p, fileName: mediaName, fileDuration: 2700, isReady: true, isHost: true };
+            }
+            return { ...p, fileName: mediaName, fileDuration: 2700, isReady: true };
+          }),
+          ...buildExtraPeers(mediaName, true),
+        ],
+        roomControl: {
+          hostControlActive: true,
+          localIsHost: false,
+          localIsAdmin: false,
+          hostUsername: "Maya",
+          adminUsernames: [],
+        },
+      }));
+      useVoiceStore.setState({ joined: false, joining: false, roster: [], speakingPeers: [] });
+      useStreamStore.setState({
+        role: "idle",
+        dataMode: "balanced",
+        activeStream:
+          variant === "stream"
+            ? {
+                sessionId: "showcase-room-stream",
+                hostUsername: "Maya",
+                mode: "remux",
+                mediaName,
+                durationSecs: 2700,
+                segDurationMs: 3000,
+                bitrateKbps: 1450,
+              }
+            : null,
+      });
+    } else {
+      const isHostLocked = variant === "host-locked";
+      const isVoice = variant === "voice";
+      useAppStore.setState({
+        selectedFileName: mediaName,
+        selectedFilePath: `D:\\Shows\\The X-Files\\Season 3\\${mediaName}`,
+        roomEntryPrePlayEligible: true,
+      });
+      usePlayerStore.setState({
+        loaded: true,
+        paused: true,
+        positionSecs: 860,
+        durationSecs: 2700,
+        playerError: null,
+        engineSurfaceVisible: false,
+        frozenFrame: null,
+      });
+      useSyncStore.setState((s) => ({
+        participants: [
+          ...s.participants.map((p) => ({
+            ...p,
+            fileName: mediaName,
+            fileDuration: 2700,
+            isReady: true,
+            isHost: isHostLocked ? p.username === "Maya" : p.username === "Noor",
+            isController: isHostLocked ? p.username === "Maya" : p.isController,
+            isAdmin: isHostLocked ? false : p.isAdmin,
+          })),
+          ...buildExtraPeers(mediaName, true),
+        ],
+        roomControl: isHostLocked
+          ? {
+              hostControlActive: true,
+              localIsHost: false,
+              localIsAdmin: false,
+              hostUsername: "Maya",
+              adminUsernames: [],
+            }
+          : {
+              hostControlActive: false,
+              localIsHost: true,
+              localIsAdmin: false,
+              hostUsername: "Noor",
+              adminUsernames: ["Maya"],
+            },
+      }));
+      useStreamStore.setState({
+        role: "idle",
+        dataMode: "balanced",
+        activeStream: null,
+      });
+      if (isVoice) {
+        useVoiceStore.setState({
+          voiceEnabled: true,
+          joined: true,
+          joining: false,
+          muted: false,
+          deafened: false,
+          localGateOpen: true,
+          localLevelDb: -16,
+          localSpeechProb: 0.94,
+          speakingPeers: ["Maya"],
+          streamStatus: "live",
+          streamError: null,
+          roster: [
+            {
+              username: "Maya",
+              voiceId: 1,
+              epoch: 1,
+              inVoice: true,
+              muted: false,
+              deafened: false,
+              transport: "directLan",
+              relayVia: null,
+              rttMs: 4,
+              lossPct: 0,
+              jitterMs: 1.2,
+              bitrateKbps: 48,
+              qualityBars: 4,
+              healthReason: null,
+              healthFix: null,
+            },
+            {
+              username: "Tariq",
+              voiceId: 2,
+              epoch: 1,
+              inVoice: true,
+              muted: true,
+              deafened: false,
+              transport: "directWan",
+              relayVia: null,
+              rttMs: 28,
+              lossPct: 0.1,
+              jitterMs: 3.1,
+              bitrateKbps: 48,
+              qualityBars: 4,
+              healthReason: null,
+              healthFix: null,
+            },
+          ],
+        });
+      } else {
+        useVoiceStore.setState({ joined: false, joining: false, roster: [], speakingPeers: [] });
+      }
+    }
+  } else if (scene === "buffering") {
+    const seekRaw = new URLSearchParams(window.location.search).get("seek");
+    const seekSecs = seekRaw !== null && Number.isFinite(Number(seekRaw)) ? Number(seekRaw) : null;
+    useStreamStore.setState({
+      role: "viewer",
+      isBufferingOverlay: true,
+      bigSeekPendingSecs: seekSecs,
+    });
+    const renderMood = () => paintCinematicMoodyFrame();
+    renderMood();
+    window.setTimeout(renderMood, 80);
+    window.addEventListener("resize", renderMood);
+  } else if (scene === "notifications") {
+    const params = new URLSearchParams(window.location.search);
+    const variant = params.get("variant") ?? "action-success";
+    const isArLang = params.get("lang") === "ar";
+    useAppStore.getState().setLocale(isArLang ? "ar" : "en");
+    syncDocumentLocale(isArLang ? "ar" : "en");
+    useAppStore.setState({
+      peerAvatars: {
+        omar: "omar",
+        maya: "maya",
+        tariq: "kai",
+      },
+    });
+    const renderMood = () => paintCinematicMoodyFrame();
+    renderMood();
+    window.setTimeout(renderMood, 80);
+    window.addEventListener("resize", renderMood);
+
+    const nStore = useNotificationStore.getState();
+    nStore.clearAll();
+    const applyVariant = () => {
+      const ns = useNotificationStore.getState();
+      ns.clearAll();
+      if (variant === "error-warn") {
+        ns.push(
+          "error",
+          isArLang
+            ? "تعذّر بدء البث المباشر — تحقّق من الاتصال وأعد المحاولة."
+            : "Could not start the live stream — check your connection and retry.",
+          10000,
+          "demo-err",
+          { label: isArLang ? "إعادة المحاولة" : "Retry", onClick: () => undefined },
+        );
+        ns.push(
+          "error",
+          isArLang
+            ? "تعذّر بدء البث المباشر — تحقّق من الاتصال وأعد المحاولة."
+            : "Could not start the live stream — check your connection and retry.",
+          10000,
+          "demo-err",
+          { label: isArLang ? "إعادة المحاولة" : "Retry", onClick: () => undefined },
+        );
+        ns.push(
+          "warn",
+          isArLang
+            ? "اتصال Omar بطيء مؤقتاً — يتم خفض الجودة تلقائياً."
+            : "Omar's connection is slow — lowering quality automatically.",
+          10000,
+          "demo-warn",
+          undefined,
+          "Omar",
+        );
+        ns.push(
+          "warn",
+          isArLang
+            ? "تنبيه ثالث في طابور الانتظار"
+            : "Queued warning waiting in overflow",
+          10000,
+          "demo-queued",
+        );
+        useSyncStore.setState({ partyBrb: null });
+      } else if (variant === "peer-intermission") {
+        ns.push(
+          "info",
+          isArLang
+            ? "أوقف Omar الفيديو مؤقتاً لحين عودته"
+            : "Omar paused the video while stepping away",
+          10000,
+          "peer-joined:Omar",
+          undefined,
+          "Omar",
+        );
+        ns.push(
+          "info",
+          isArLang
+            ? "تم استئناف التشغيل من 05:44"
+            : "Resumed from 05:44",
+          10000,
+          "demo-resume",
+          { label: isArLang ? "من البداية" : "Start over", onClick: () => undefined },
+        );
+        useSyncStore.setState({
+          partyBrb: {
+            active: true,
+            by: "Maya",
+            durationSecs: 300,
+            endsAtMs: Date.now() + 245_000,
+            countdownSecs: 3,
+          },
+          participants: [
+            {
+              username: "Noor",
+              room: "epilod-482917",
+              position: 2894,
+              fileName: selectedFileName,
+              fileDuration: 6840,
+              isReady: true,
+              isController: true,
+              isHost: true,
+              fileMatch: "matched",
+            },
+            {
+              username: "Maya",
+              room: "epilod-482917",
+              position: 2894,
+              fileName: "Breaking.Bad.S05E05.Dead.Freight.2160p.REMUX.mkv",
+              fileDuration: 6912,
+              isReady: true,
+              isController: true,
+              isAdmin: true,
+              fileMatch: "durationMismatch",
+            },
+          ],
+        });
+      } else if (variant === "single-align") {
+        ns.push(
+          "success",
+          isArLang
+            ? "تمت مزامنة الترجمة تلقائياً مع الجميع"
+            : "Subtitles synced automatically with the party",
+          10000,
+          "demo-sub-ok",
+        );
+        useSyncStore.setState({
+          alignMode: true,
+          liveRoomPositionSecs: 2894,
+          partyBrb: null,
+        });
+      } else {
+        // action-success (default)
+        ns.push(
+          "info",
+          isArLang
+            ? "تم استئناف التشغيل من 05:44"
+            : "Resumed from 05:44",
+          10000,
+          "demo-resume",
+          { label: isArLang ? "من البداية" : "Start over", onClick: () => undefined },
+        );
+        ns.push(
+          "success",
+          isArLang
+            ? "تم نسخ رمز الغرفة إلى الحافظة"
+            : "Room code copied to clipboard",
+          10000,
+          "demo-copied",
+        );
+        useSyncStore.setState({ partyBrb: null });
+      }
+    };
+    window.setTimeout(applyVariant, 220);
+  } else {
+    const bgUrl = defaultStillUrl(scene);
+    const focalX = scene === "episodes" ? 0.16 : scene === "reactions" ? 0.62 : 0.45;
+    window.setTimeout(() => {
+      void paintVideoStill(bgUrl, focalX).catch(() => paintCinematicMoodyFrame());
+    }, 120);
+
+    window.addEventListener("resize", () => {
+      void paintVideoStill(bgUrl, focalX).catch(() => paintCinematicMoodyFrame());
+    });
+  }
 
   seedOfficialRatingsCache({
     showKey: "stranger things",

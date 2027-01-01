@@ -338,6 +338,33 @@ impl ClockSyncEstimator {
     }
 }
 
+pub const STREAM_MICRO_STRETCH_SPEED: f64 = 0.96;
+pub const STREAM_MICRO_STRETCH_ENTER_MS: u64 = 3_200;
+pub const STREAM_MICRO_STRETCH_EXIT_MS: u64 = 5_500;
+pub const STREAM_MICRO_STRETCH_MIN_REMAINING_SECS: f64 = 12.0;
+
+/// Hysteresis guard for imperceptible `0.96×` playback speed cushion recovery on P2P viewers.
+/// Prevents hard buffer freezes on weak/jittery links while respecting pause and EOF.
+pub fn update_stream_micro_stretch(
+    currently_active: bool,
+    buffered_ahead_ms: u64,
+    is_eof: bool,
+    remaining_secs: f64,
+    paused: bool,
+) -> bool {
+    if paused
+        || is_eof
+        || (remaining_secs.is_finite() && remaining_secs < STREAM_MICRO_STRETCH_MIN_REMAINING_SECS)
+    {
+        return false;
+    }
+    if currently_active {
+        buffered_ahead_ms < STREAM_MICRO_STRETCH_EXIT_MS
+    } else {
+        buffered_ahead_ms > 400 && buffered_ahead_ms < STREAM_MICRO_STRETCH_ENTER_MS
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DriftAction {
     None,
@@ -643,6 +670,8 @@ pub struct CloudPlaybackState {
     pub set_by: Option<String>,
     #[serde(default)]
     pub do_seek: bool,
+    #[serde(default)]
+    pub speed: Option<f64>,
 }
 
 impl CloudPlaybackState {
@@ -650,7 +679,8 @@ impl CloudPlaybackState {
         if self.paused || !server_now_ms.is_finite() {
             return self.position.max(0.0);
         }
-        let elapsed_secs = ((server_now_ms - self.server_time_ms) / 1000.0).max(0.0);
+        let spd = self.speed.unwrap_or(1.0).clamp(0.5, 2.0);
+        let elapsed_secs = ((server_now_ms - self.server_time_ms) / 1000.0).max(0.0) * spd;
         (self.position + elapsed_secs).max(0.0)
     }
 }
@@ -683,6 +713,8 @@ pub struct CloudParticipant {
     pub voice_muted: bool,
     #[serde(default)]
     pub voice_deafened: bool,
+    #[serde(default)]
+    pub p2p_sync: bool,
 }
 
 impl CloudParticipant {
@@ -710,6 +742,12 @@ pub struct CloudRoomControl {
     pub admin_usernames: Vec<String>,
     #[serde(default)]
     pub session_elapsed_ms: Option<u64>,
+    #[serde(default)]
+    pub coordinator_username: Option<String>,
+    #[serde(default)]
+    pub coordinator_epoch: Option<u64>,
+    #[serde(default)]
+    pub locked: bool,
 }
 
 impl From<CloudRoomControl> for RoomControlSummary {
@@ -721,6 +759,7 @@ impl From<CloudRoomControl> for RoomControlSummary {
             host_username: c.host_username,
             admin_usernames: c.admin_usernames,
             session_elapsed_ms: c.session_elapsed_ms,
+            locked: c.locked,
         }
     }
 }
@@ -737,6 +776,44 @@ pub struct CloudControlNotice {
 pub struct CloudResumeHint {
     pub position: f64,
     pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudStreamInfo {
+    pub session_id: String,
+    pub host_username: String,
+    pub mode: String,
+    pub media_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_secs: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seg_duration_ms: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_kbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_hdr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_seg_idx: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aligned_start_secs: Option<f64>,
+}
+
+impl CloudStreamInfo {
+    /// Validates optional variable-GOP late-join alignment fields.
+    /// Either both are absent (`Ok(None)`) or both are present with finite, non-negative
+    /// `aligned_start_secs` (`Ok(Some((start_seg_idx, aligned_start_secs)))`).
+    /// Partial or invalid values return `Err`.
+    pub fn validate_alignment(&self) -> Result<Option<(u32, f64)>, &'static str> {
+        match (self.start_seg_idx, self.aligned_start_secs) {
+            (None, None) => Ok(None),
+            (Some(idx), Some(secs)) if secs.is_finite() && secs >= 0.0 => Ok(Some((idx, secs))),
+            (Some(_), Some(_)) => Err("invalid aligned_start_secs"),
+            _ => Err("partial stream alignment metadata"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -768,11 +845,23 @@ pub enum CloudClientMsg {
         client_ms: Option<f64>,
         #[serde(rename = "clientId", skip_serializing_if = "Option::is_none")]
         client_id: Option<String>,
-        #[serde(rename = "inVoice", default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            rename = "inVoice",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         in_voice: bool,
-        #[serde(rename = "voiceMuted", default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            rename = "voiceMuted",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         voice_muted: bool,
-        #[serde(rename = "voiceDeafened", default, skip_serializing_if = "std::ops::Not::not")]
+        #[serde(
+            rename = "voiceDeafened",
+            default,
+            skip_serializing_if = "std::ops::Not::not"
+        )]
         voice_deafened: bool,
     },
     Ping {
@@ -785,16 +874,34 @@ pub enum CloudClientMsg {
         position: f64,
         #[serde(rename = "clientServerMs", skip_serializing_if = "Option::is_none")]
         client_server_ms: Option<f64>,
+        #[serde(rename = "actionId", skip_serializing_if = "Option::is_none")]
+        action_id: Option<String>,
     },
     Pause {
         position: f64,
         #[serde(rename = "clientServerMs", skip_serializing_if = "Option::is_none")]
         client_server_ms: Option<f64>,
+        #[serde(rename = "actionId", skip_serializing_if = "Option::is_none")]
+        action_id: Option<String>,
     },
     Seek {
         position: f64,
         #[serde(rename = "clientServerMs", skip_serializing_if = "Option::is_none")]
         client_server_ms: Option<f64>,
+        #[serde(rename = "actionId", skip_serializing_if = "Option::is_none")]
+        action_id: Option<String>,
+    },
+    #[serde(rename = "syncCheckpoint")]
+    SyncCheckpoint {
+        position: f64,
+        paused: bool,
+        seq: u64,
+    },
+    #[serde(rename = "setSpeed")]
+    SetSpeed {
+        speed: f64,
+        #[serde(rename = "actionId", skip_serializing_if = "Option::is_none")]
+        action_id: Option<String>,
     },
     Status {
         position: f64,
@@ -818,6 +925,29 @@ pub enum CloudClientMsg {
     },
     #[serde(rename = "releaseHost")]
     ReleaseHost,
+    #[serde(rename = "setRoomLock")]
+    SetRoomLock {
+        locked: bool,
+    },
+    #[serde(rename = "kickPeer")]
+    KickPeer {
+        username: String,
+    },
+    #[serde(rename = "hostMutePeer")]
+    HostMutePeer {
+        username: String,
+    },
+    #[serde(rename = "subDelaySync")]
+    SubDelaySync {
+        #[serde(rename = "delaySecs")]
+        delay_secs: f64,
+        #[serde(rename = "fileKey")]
+        file_key: String,
+        #[serde(rename = "subFileName")]
+        sub_file_name: String,
+        #[serde(rename = "fromMagicSync")]
+        from_magic_sync: bool,
+    },
     #[serde(rename = "p2pSignal")]
     P2pSignal {
         payload: String,
@@ -881,10 +1011,35 @@ pub enum CloudClientMsg {
         #[serde(rename = "watcherId", skip_serializing_if = "Option::is_none")]
         watcher_id: Option<String>,
     },
+    #[serde(rename = "roomVoiceNote")]
+    RoomVoiceNote {
+        id: String,
+        #[serde(rename = "avatarId")]
+        avatar_id: String,
+        #[serde(rename = "durationMs")]
+        duration_ms: u32,
+        #[serde(rename = "dataB64")]
+        data_b64: String,
+        waveform: Vec<u8>,
+    },
+    #[serde(rename = "streamStart")]
+    StreamStart {
+        info: CloudStreamInfo,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
+    #[serde(rename = "streamStop")]
+    StreamStop {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+    },
+    #[serde(rename = "streamRequest")]
+    StreamRequest,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)]
 pub enum CloudServerMsg {
     Welcome {
         username: String,
@@ -905,6 +1060,8 @@ pub enum CloudServerMsg {
         participants: Vec<CloudParticipant>,
         #[serde(rename = "roomControl")]
         room_control: CloudRoomControl,
+        #[serde(rename = "activeStream", default)]
+        active_stream: Option<CloudStreamInfo>,
     },
     Pong {
         #[serde(rename = "clientMs")]
@@ -924,6 +1081,12 @@ pub enum CloudServerMsg {
         do_seek: bool,
         #[serde(default)]
         reason: Option<String>,
+        #[serde(rename = "actionId", default)]
+        action_id: Option<String>,
+        #[serde(rename = "coordEpoch", default)]
+        coord_epoch: Option<u64>,
+        #[serde(default)]
+        speed: Option<f64>,
     },
     #[serde(rename = "playBlocked")]
     PlayBlocked {
@@ -943,6 +1106,34 @@ pub enum CloudServerMsg {
         #[serde(rename = "roomControl")]
         room_control: CloudRoomControl,
         notice: Option<CloudControlNotice>,
+    },
+    #[serde(rename = "roomLockChanged")]
+    RoomLockChanged {
+        locked: bool,
+        by: String,
+    },
+    #[serde(rename = "peerKicked")]
+    PeerKicked {
+        username: String,
+        by: String,
+    },
+    #[serde(rename = "hostMuted")]
+    HostMuted {
+        by: String,
+    },
+    #[serde(rename = "subDelaySync")]
+    SubDelaySync {
+        #[serde(rename = "delaySecs")]
+        delay_secs: f64,
+        #[serde(rename = "fileKey", default)]
+        file_key: String,
+        #[serde(rename = "subFileName", default)]
+        sub_file_name: String,
+        #[serde(rename = "fromMagicSync", default)]
+        from_magic_sync: bool,
+        by: String,
+        #[serde(rename = "atMs", default)]
+        at_ms: u64,
     },
     #[serde(rename = "p2pSignal")]
     P2pSignal {
@@ -1038,6 +1229,33 @@ pub enum CloudServerMsg {
         session_id: Option<String>,
         #[serde(rename = "expMs", default)]
         exp_ms: Option<u64>,
+    },
+    #[serde(rename = "streamStart")]
+    StreamStart {
+        info: CloudStreamInfo,
+    },
+    #[serde(rename = "streamStop")]
+    StreamStop {
+        #[serde(rename = "sessionId")]
+        session_id: String,
+        by: String,
+    },
+    #[serde(rename = "streamRequest")]
+    StreamRequest {
+        username: String,
+    },
+    #[serde(rename = "roomVoiceNote")]
+    RoomVoiceNote {
+        id: String,
+        username: String,
+        #[serde(rename = "avatarId", default)]
+        avatar_id: String,
+        #[serde(rename = "durationMs")]
+        duration_ms: u32,
+        #[serde(rename = "dataB64")]
+        data_b64: String,
+        #[serde(default)]
+        waveform: Vec<u8>,
     },
     Error {
         code: String,
@@ -1225,6 +1443,7 @@ mod tests {
                 size: Some(5),
                 size_hash: None,
                 duration: Some(9.5),
+                is_stream_viewer: false,
             }),
             is_ready: true,
             resume: None,
@@ -1257,21 +1476,24 @@ mod tests {
         assert_eq!(
             v(&CloudClientMsg::Play {
                 position: 2.0,
-                client_server_ms: None
+                client_server_ms: None,
+                action_id: None,
             })["type"],
             "play"
         );
         assert_eq!(
             v(&CloudClientMsg::Pause {
                 position: 2.0,
-                client_server_ms: None
+                client_server_ms: None,
+                action_id: None,
             })["type"],
             "pause"
         );
         assert_eq!(
             v(&CloudClientMsg::Seek {
                 position: 2.0,
-                client_server_ms: None
+                client_server_ms: None,
+                action_id: None,
             })["type"],
             "seek"
         );
@@ -1284,6 +1506,13 @@ mod tests {
             "status"
         );
         assert_eq!(v(&CloudClientMsg::Resync)["type"], "resync");
+        let spd = v(&CloudClientMsg::SetSpeed {
+            speed: 1.5,
+            action_id: Some("act-sp-1".into()),
+        });
+        assert_eq!(spd["type"], "setSpeed");
+        assert_eq!(spd["speed"], 1.5);
+        assert_eq!(spd["actionId"], "act-sp-1");
         let ready = v(&CloudClientMsg::Ready {
             is_ready: false,
             manual: true,
@@ -1408,8 +1637,15 @@ mod tests {
             server_time_ms: 10_000.0,
             set_by: Some("Alex".into()),
             do_seek: false,
+            speed: None,
         };
         assert!((playing.projected_position(12_500.0) - 102.5).abs() < 1e-6);
+
+        let double_speed = CloudPlaybackState {
+            speed: Some(1.5),
+            ..playing.clone()
+        };
+        assert!((double_speed.projected_position(12_000.0) - 103.0).abs() < 1e-6);
 
         let paused = CloudPlaybackState {
             paused: true,
@@ -1456,6 +1692,7 @@ mod tests {
             server_time_ms: 1000.0,
             set_by: None,
             do_seek: false,
+            speed: None,
         };
         let act = compute_playback_action(&paused_state, 100.2, 100.0, false, 0.8);
         assert_eq!(act.set_pause, Some(true));
@@ -1509,6 +1746,7 @@ mod tests {
             server_time_ms: 10_000.0,
             set_by: Some("Host".into()),
             do_seek: true, // Server always stamps doSeek=true on Welcome
+            speed: None,
         };
         let aligned = compute_welcome_playback_action(&welcome_state, 100.40, 100.0, false, true);
         assert_eq!(aligned.set_pause, None);
@@ -1751,6 +1989,7 @@ mod tests {
             server_time_ms: 1000.0,
             set_by: Some("Host".into()),
             do_seek: false,
+            speed: None,
         };
         // Welcome received while inside cut hold -> must pause locally, never unpause
         let welcome_hold = compute_hold_aware_playback_plan(
@@ -1777,6 +2016,7 @@ mod tests {
             server_time_ms: 1000.0,
             set_by: Some("Host".into()),
             do_seek: true,
+            speed: None,
         };
         let postroll_plan = compute_hold_aware_playback_plan(
             &postroll_state,
@@ -1810,5 +2050,113 @@ mod tests {
         assert!(!resumed_plan.is_hold);
         assert!(!resumed_plan.effective_paused);
         assert_eq!(resumed_plan.action.set_pause, Some(false));
+    }
+
+    #[test]
+    fn cloud_stream_messages_serde_roundtrip() {
+        let info = CloudStreamInfo {
+            session_id: "0123456789abcdef0123456789abcdef".into(),
+            host_username: "Alice".into(),
+            mode: "transcode".into(),
+            media_name: "Movie.mkv".into(),
+            duration_secs: Some(5400.0),
+            seg_duration_ms: Some(3003),
+            size_hash: Some("deadbeef".into()),
+            bitrate_kbps: Some(750),
+            has_hdr: false,
+            start_seg_idx: Some(2),
+            aligned_start_secs: Some(6.0),
+        };
+        assert_eq!(info.validate_alignment(), Ok(Some((2, 6.0))));
+        let msg = CloudClientMsg::StreamStart {
+            info: info.clone(),
+            replace: true,
+        };
+        let raw = serde_json::to_string(&msg).unwrap();
+        assert!(
+            raw.len() < 500,
+            "streamStart payload must stay compact: {}",
+            raw.len()
+        );
+        let parsed: CloudClientMsg = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed, msg);
+
+        let srv = CloudServerMsg::StreamStart { info };
+        let srv_raw = serde_json::to_string(&srv).unwrap();
+        let srv_parsed: CloudServerMsg = serde_json::from_str(&srv_raw).unwrap();
+        assert_eq!(srv_parsed, srv);
+
+        let stop = CloudClientMsg::StreamStop {
+            session_id: "0123456789abcdef0123456789abcdef".into(),
+        };
+        let stop_parsed: CloudClientMsg =
+            serde_json::from_str(&serde_json::to_string(&stop).unwrap()).unwrap();
+        assert_eq!(stop_parsed, stop);
+
+        let req_raw = r#"{"type":"streamRequest","username":"Bob"}"#;
+        let req_parsed: CloudServerMsg = serde_json::from_str(req_raw).unwrap();
+        assert_eq!(
+            req_parsed,
+            CloudServerMsg::StreamRequest {
+                username: "Bob".into()
+            }
+        );
+
+        // Legacy payload without alignment fields must still deserialize cleanly.
+        let legacy_raw = r#"{"sessionId":"0123456789abcdef0123456789abcdef","hostUsername":"Alice","mode":"remux","mediaName":"Old.mkv","segDurationMs":3000}"#;
+        let legacy: CloudStreamInfo = serde_json::from_str(legacy_raw).unwrap();
+        assert_eq!(legacy.start_seg_idx, None);
+        assert_eq!(legacy.aligned_start_secs, None);
+        assert_eq!(legacy.validate_alignment(), Ok(None));
+        let legacy_ser = serde_json::to_string(&legacy).unwrap();
+        assert!(!legacy_ser.contains("start_seg_idx"));
+        assert!(!legacy_ser.contains("aligned_start_secs"));
+
+        // Partial / non-finite alignment must fail validation.
+        let mut partial = legacy.clone();
+        partial.start_seg_idx = Some(2);
+        assert!(partial.validate_alignment().is_err());
+        let mut bad_secs = legacy;
+        bad_secs.start_seg_idx = Some(2);
+        bad_secs.aligned_start_secs = Some(-1.0);
+        assert!(bad_secs.validate_alignment().is_err());
+        bad_secs.aligned_start_secs = Some(f64::NAN);
+        assert!(bad_secs.validate_alignment().is_err());
+    }
+
+    #[test]
+    fn stream_micro_stretch_hysteresis_protects_buffer_and_respects_eof_and_pause() {
+        // Enter below 3200ms (above 400ms floor so we don't micro-stretch during dead stall).
+        assert!(!update_stream_micro_stretch(
+            false, 350, false, 120.0, false
+        ));
+        assert!(update_stream_micro_stretch(
+            false, 2_500, false, 120.0, false
+        ));
+        assert!(!update_stream_micro_stretch(
+            false, 3_200, false, 120.0, false
+        ));
+
+        // Hold between 3200ms and 5499ms; exit at >= 5500ms.
+        assert!(update_stream_micro_stretch(
+            true, 4_200, false, 120.0, false
+        ));
+        assert!(update_stream_micro_stretch(
+            true, 5_499, false, 120.0, false
+        ));
+        assert!(!update_stream_micro_stretch(
+            true, 5_500, false, 120.0, false
+        ));
+
+        // Respect paused, EOF, and final 12s near EOF.
+        assert!(!update_stream_micro_stretch(
+            true, 2_000, false, 120.0, true
+        ));
+        assert!(!update_stream_micro_stretch(
+            true, 2_000, true, 120.0, false
+        ));
+        assert!(!update_stream_micro_stretch(
+            false, 2_000, false, 11.9, false
+        ));
     }
 }

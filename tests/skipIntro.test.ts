@@ -323,8 +323,8 @@ test("Shortcuts, UI components, WatchRoom, and Rust IPC wire Smart Skip Intro cl
     "utf8"
   );
   assert.match(settingsSrc, /Skip Intro/);
-  assert.match(settingsSrc, /"manual", label: "Manual"/);
-  assert.match(settingsSrc, /"auto", label: "Auto-Skip"/);
+  assert.match(settingsSrc, /"manual",\s*label:.*"Manual"/);
+  assert.match(settingsSrc, /"auto",\s*label:.*"Auto-Skip"/);
   assert.doesNotMatch(settingsSrc, /Smart Intro Detection|Auto-Skip Detected Intros/);
 
   const playbackSrc = fs.readFileSync(
@@ -348,7 +348,7 @@ test("Shortcuts, UI components, WatchRoom, and Rust IPC wire Smart Skip Intro cl
     "utf8"
   );
   const liquidPillBlock = globalsCss.slice(
-    globalsCss.indexOf(".ep-glass-liquid-pill"),
+    globalsCss.indexOf(".ep-glass-liquid-pill {"),
     globalsCss.indexOf(".ep-glass-tray")
   );
   assert.doesNotMatch(liquidPillBlock, /124,\s*58,\s*237|139,\s*92,\s*246|167,\s*139,\s*250|221,\s*214,\s*254|237,\s*233,\s*254/);
@@ -513,7 +513,7 @@ test("Outro Next Episode detection, persistence, overlay wiring, and settings au
     "utf8"
   );
   assert.match(settingsSrc, /Next Episode on Outro/);
-  assert.match(settingsSrc, /"auto", label: "Auto-Next"/);
+  assert.match(settingsSrc, /"auto",\s*label:.*"Auto-Next"/);
 
   const watchRoomSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),

@@ -55,3 +55,50 @@ export function formatResumeClock(totalSecs: number): string {
   }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
+
+export function resolveSavedResumeSecsForFile(params: {
+  entries: Record<string, ResumeEntry>;
+  filePath?: string | null;
+  fileName?: string | null;
+  durationSecs?: number;
+  rememberPlaybackPosition?: boolean;
+}): number {
+  if (params.rememberPlaybackPosition === false) {
+    return 0;
+  }
+  const { entries, filePath, fileName, durationSecs = 0 } = params;
+  const displayName = fileName ? getFileDisplayName(fileName) : "";
+  const directKey =
+    durationSecs > 0 && displayName ? buildMediaFileKey(displayName, durationSecs) : null;
+  const directSaved = directKey ? (entries[directKey] ?? null) : null;
+
+  const normPath = filePath ? filePath.trim().toLowerCase() : "";
+  const normName = displayName ? displayName.trim().toLowerCase() : "";
+
+  const matchedSaved =
+    directSaved ??
+    (normPath || normName
+      ? (Object.values(entries)
+          .filter((entry) => {
+            const entryPath = entry.filePath?.trim().toLowerCase();
+            if (entryPath) {
+              return Boolean(normPath && entryPath === normPath);
+            }
+            const entryName = entry.fileName
+              ? getFileDisplayName(entry.fileName).trim().toLowerCase()
+              : "";
+            return Boolean(entryName && normName && entryName === normName);
+          })
+          .sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null)
+      : null);
+
+  if (
+    matchedSaved &&
+    matchedSaved.durationSecs > 0 &&
+    matchedSaved.positionSecs >= RESUME_MIN_SECS &&
+    matchedSaved.positionSecs <= matchedSaved.durationSecs * RESUME_COMPLETE_RATIO
+  ) {
+    return matchedSaved.positionSecs;
+  }
+  return 0;
+}

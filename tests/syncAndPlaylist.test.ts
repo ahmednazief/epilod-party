@@ -157,6 +157,119 @@ test("computeRoomSyncHealth detects drift, ignores self and mismatched files, an
   assert.equal(unknownPos.maxDriftSecs, 0);
 });
 
+test("computeRoomSyncHealth uses stream-aware thresholds and ignores viewer lag on host", async () => {
+  const { computeRoomSyncHealth, STREAM_RESYNC_DRIFT_WARN_SECS } = await loadModules<
+    typeof import("../src/lib/syncHealth")
+  >("src/lib/syncHealth.ts");
+
+  assert.equal(STREAM_RESYNC_DRIFT_WARN_SECS, 4.5);
+
+  const connectedStatus = {
+    state: "connected" as const,
+    endpoint: "cloud.epilod.app",
+    tls: true,
+    username: "Host",
+  };
+  const viewerLagging = [
+    {
+      username: "Engy",
+      room: "party",
+      position: 0,
+      lagSecs: 3.0,
+      fileName: "Movie.mkv",
+      isReady: true,
+      isController: false,
+      fileMatch: "matched" as const,
+    },
+  ];
+
+  // Host at room time must NOT flash yellow when a viewer briefly lags 3.0s
+  const hostOk = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: viewerLagging,
+    localUsername: "Host",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    roomPositionSecs: 120.2,
+    streamRole: "host",
+  });
+  assert.equal(hostOk.needsResync, false);
+
+  // Host genuinely >= 4.5s off from room time DOES warn
+  const hostDrifted = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: viewerLagging,
+    localUsername: "Host",
+    localLoaded: true,
+    localPositionSecs: 125.5,
+    roomPositionSecs: 120.0,
+    streamRole: "host",
+  });
+  assert.equal(hostDrifted.needsResync, true);
+
+  // Viewer tolerates 2.8s P2P micro-stretch, warns at 5.0s, suppresses during active big seek
+  const viewerOk = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: [
+      {
+        username: "Host",
+        room: "party",
+        position: 122.8,
+        fileName: "Movie.mkv",
+        isReady: true,
+        isController: true,
+        fileMatch: "matched",
+      },
+    ],
+    localUsername: "Engy",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    streamRole: "viewer",
+  });
+  assert.equal(viewerOk.needsResync, false);
+
+  const viewerDrifted = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: [
+      {
+        username: "Host",
+        room: "party",
+        position: 125.0,
+        fileName: "Movie.mkv",
+        isReady: true,
+        isController: true,
+        fileMatch: "matched",
+      },
+    ],
+    localUsername: "Engy",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    streamRole: "viewer",
+  });
+  assert.equal(viewerDrifted.needsResync, true);
+
+  const viewerSeeking = computeRoomSyncHealth({
+    syncStatus: connectedStatus,
+    participants: [
+      {
+        username: "Host",
+        room: "party",
+        position: 125.0,
+        fileName: "Movie.mkv",
+        isReady: true,
+        isController: true,
+        fileMatch: "matched",
+      },
+    ],
+    localUsername: "Engy",
+    localLoaded: true,
+    localPositionSecs: 120.0,
+    streamRole: "viewer",
+    streamSeekSettling: true,
+  });
+  assert.equal(viewerSeeking.needsResync, false);
+});
+
 test("playlist parsing, natural season sorting, subtitle pairing, and cross-encode peer matching", async () => {
   const mod = await loadModules<typeof import("../src/lib/playlist")>("src/lib/playlist.ts");
 
@@ -323,8 +436,11 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
   );
-  assert.match(transportSrc, /const hasFolderEpisodes = Boolean\(folderName\) \|\| playlistItems\.length > 1;/);
-  assert.match(transportSrc, /\{hasFolderEpisodes && \(\s*<button[\s\S]*?onClick=\{\(\) => onToggleTab\("episodes"\)\}/);
+  assert.match(
+    transportSrc,
+    /const hasFolderEpisodes = hasEpisodesDrawerAccess\(\s*playlistItems,\s*folderName,\s*playlistQueueCount,\s*\);/,
+  );
+  assert.match(transportSrc, /\{hasFolderEpisodes && \(\s*(?:<GlassHoverTip[\s\S]*?>\s*)?<button[\s\S]*?onClick=\{\(\) => onToggleTab\("episodes"\)\}/);
   assert.match(transportSrc, /onClick=\{\(\) => onToggleTab\("subtitles"\)\}[\s\S]*?>[\s\S]*?CC/);
   assert.match(transportSrc, /onClick=\{\(\) => onToggleTab\("playback"\)\}[\s\S]*?>[\s\S]*?Audio/);
   assert.match(transportSrc, /onClick=\{\(\) => openSettings\("prefs"\)\}/);
@@ -343,7 +459,7 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
   // Full-bleed video backdrop: play bar & title bar float over the video with zero black-bar flex squeezing
   assert.match(watchRoomSrc, /ref=\{viewportRef\}\s*className=\{`absolute inset-0 z-0/);
   assert.match(watchRoomSrc, /className="absolute bottom-0 inset-x-0 z-30 pointer-events-none">\s*<TransportBar/);
-  assert.match(watchRoomSrc, /classList\.toggle\("ep-video-active", showVideoBackdrop\)/);
+  assert.match(watchRoomSrc, /classList\.toggle\("ep-video-active", liveVideoGlassActive\)/);
   assert.equal(
     transportSrc.includes("flex justify-center select-none bg-canvas"),
     false,
@@ -388,8 +504,8 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
     path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),
     "utf8",
   );
-  assert.match(settingsSrc, /Floating Capsule/);
-  assert.match(settingsSrc, /Full-Width Bar/);
+  assert.match(settingsSrc, /Floating Capsule|settings\.playBarFloating/);
+  assert.match(settingsSrc, /Full-Width Bar|settings\.playBarFullWidth/);
   const appStoreSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/store/useAppStore.ts"),
     "utf8",

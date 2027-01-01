@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { isDesktop } from "../../lib/bridge";
+import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { useI18n } from "../../i18n";
 import {
   AppBellStatusIcon,
   AppCloseIcon,
@@ -118,7 +121,67 @@ function PermissionIcon({ kind }: { kind: WebviewPermissionKind }) {
   return <AppE2eeShieldLockIcon size={18} />;
 }
 
+const PERMISSION_COPY_AR: Record<
+  WebviewPermissionKind,
+  { title: string; description: string }
+> = {
+  microphone: {
+    title: "صلاحية الميكروفون",
+    description: "السماح لـ Epilod Party باستخدام الميكروفون لتسجيل الرسائل الصوتية.",
+  },
+  camera: {
+    title: "صلاحية الكاميرا",
+    description: "السماح لـ Epilod Party بالوصول إلى الكاميرا.",
+  },
+  notifications: {
+    title: "الإشعارات",
+    description: "السماح لـ Epilod Party بعرض إشعارات سطح المكتب.",
+  },
+  clipboard: {
+    title: "صلاحية الحافظة",
+    description: "السماح لـ Epilod Party بقراءة المحتوى المنسوخ.",
+  },
+  geolocation: {
+    title: "صلاحية الموقع",
+    description: "السماح لـ Epilod Party بالوصول إلى موقعك.",
+  },
+  files: {
+    title: "صلاحية الملفات",
+    description: "السماح لـ Epilod Party بقراءة وكتابة الملفات المختارة.",
+  },
+  downloads: {
+    title: "التنزيلات المتعددة",
+    description: "السماح لـ Epilod Party بتنزيل عدة ملفات.",
+  },
+  fonts: {
+    title: "الخطوط المثبتة",
+    description: "السماح لـ Epilod Party باستخدام خطوط النظام المثبتة.",
+  },
+  midi: {
+    title: "أجهزة MIDI",
+    description: "السماح لـ Epilod Party بالوصول إلى أجهزة MIDI.",
+  },
+  sensors: {
+    title: "حساسات الجهاز",
+    description: "السماح لـ Epilod Party بالوصول إلى حساسات الجهاز.",
+  },
+  windowManagement: {
+    title: "إدارة النوافذ",
+    description: "السماح لـ Epilod Party بترتيب النوافذ على الشاشات.",
+  },
+  autoplay: {
+    title: "التشغيل التلقائي",
+    description: "السماح لـ Epilod Party بتشغيل الوسائط تلقائياً.",
+  },
+  other: {
+    title: "طلب صلاحية",
+    description: "السماح لـ Epilod Party باستخدام هذه الميزة.",
+  },
+};
+
 export function WebviewPermissionModal() {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const [queue, setQueue] = useState<PermissionRequestItem[]>([]);
 
   const resolveRequest = useCallback(
@@ -159,6 +222,9 @@ export function WebviewPermissionModal() {
   }, []);
 
   const current = queue[0] ?? null;
+  const presence = usePresencePayload(current, 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(Boolean(current && !presence.exiting), dialogRef);
 
   useEffect(() => {
     if (!current) return;
@@ -172,27 +238,40 @@ export function WebviewPermissionModal() {
     return () => window.removeEventListener("keydown", onKey);
   }, [current, resolveRequest]);
 
-  if (!current) return null;
+  if (!presence.mounted || !presence.value) return null;
 
-  const copy = PERMISSION_COPY[current.kind] ?? PERMISSION_COPY.other;
+  const activeItem = presence.value;
+  const copy = isAr
+    ? (PERMISSION_COPY_AR[activeItem.kind] ?? PERMISSION_COPY_AR.other)
+    : (PERMISSION_COPY[activeItem.kind] ?? PERMISSION_COPY.other);
 
   return (
     <div
-      className="fixed inset-0 z-[130] flex items-center justify-center p-4"
+      className={`fixed inset-0 z-[130] flex items-center justify-center p-4 ${
+        presence.exiting ? "pointer-events-none" : ""
+      }`}
       role="dialog"
       aria-modal="true"
       aria-label={copy.title}
     >
       <div
         aria-hidden="true"
-        onClick={() => resolveRequest(current, false)}
-        className="ep-modal-backdrop anim-backdrop-in fixed inset-0"
+        onClick={() => resolveRequest(activeItem, false)}
+        className={`ep-modal-backdrop fixed inset-0 ${
+          presence.exiting ? "anim-backdrop-out" : "anim-backdrop-in"
+        }`}
       />
-      <div className="ep-glass-sheet anim-modal-in relative z-10 w-full max-w-sm rounded-[24px] p-5 shadow-2xl">
+      <div
+        ref={dialogRef}
+        dir={dir}
+        className={`ep-glass-sheet relative z-10 w-full max-w-sm rounded-[24px] p-5 shadow-2xl ${
+          presence.exiting ? "anim-modal-out" : "anim-modal-in"
+        }`}
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="h-10 w-10 rounded-2xl bg-accent/18 border border-accent-bright/30 text-accent-bright flex items-center justify-center shrink-0">
-              <PermissionIcon kind={current.kind} />
+              <PermissionIcon kind={activeItem.kind} />
             </div>
             <div className="min-w-0">
               <h2 className="text-[14px] font-semibold tracking-tight text-white">
@@ -203,8 +282,8 @@ export function WebviewPermissionModal() {
           </div>
           <button
             type="button"
-            onClick={() => resolveRequest(current, false)}
-            aria-label="Deny permission"
+            onClick={() => resolveRequest(activeItem, false)}
+            aria-label={isAr ? "رفض الصلاحية" : "Deny permission"}
             className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
           >
             <AppCloseIcon size={15} />
@@ -218,17 +297,17 @@ export function WebviewPermissionModal() {
         <div className="mt-5 flex items-center justify-end gap-2">
           <button
             type="button"
-            onClick={() => resolveRequest(current, false)}
+            onClick={() => resolveRequest(activeItem, false)}
             className="ep-glass-pill ep-press h-8 px-4 rounded-full text-[12px] font-medium text-secondary hover:text-white cursor-pointer"
           >
-            Block
+            {isAr ? "حظر" : "Block"}
           </button>
           <button
             type="button"
-            onClick={() => resolveRequest(current, true)}
+            onClick={() => resolveRequest(activeItem, true)}
             className="ep-press h-8 px-4 rounded-full text-[12px] font-semibold bg-accent text-white hover:bg-accent-bright cursor-pointer shadow-sm"
           >
-            Allow
+            {isAr ? "سماح" : "Allow"}
           </button>
         </div>
       </div>

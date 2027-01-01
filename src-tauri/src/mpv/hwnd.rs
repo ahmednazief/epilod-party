@@ -2,16 +2,16 @@
 
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Once};
+use std::sync::{mpsc, Arc, Mutex, Once, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateSolidBrush, DeleteDC,
-    DeleteObject, GetDC, GetStockObject, RedrawWindow, ReleaseDC, SelectObject, SetBrushOrgEx,
-    SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLACK_BRUSH,
-    DIB_RGB_COLORS, HALFTONE, HDC, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE, RDW_UPDATENOW,
-    SRCCOPY,
+    DeleteObject, FillRect, GetDC, GetStockObject, RedrawWindow, ReleaseDC, SelectObject,
+    SetBrushOrgEx, SetStretchBltMode, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    BLACK_BRUSH, DIB_RGB_COLORS, HALFTONE, HBRUSH, HDC, RDW_ALLCHILDREN, RDW_FRAME, RDW_INVALIDATE,
+    RDW_UPDATENOW, SRCCOPY,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -19,8 +19,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, RegisterClassExW, SetWindowLongPtrW, SetWindowPos, CS_DBLCLKS, GWLP_USERDATA,
     HWND_BOTTOM, MA_NOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED, SWP_HIDEWINDOW,
     SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY, WM_PARENTNOTIFY, WNDCLASSEXW,
-    WS_CHILD, WS_CLIPCHILDREN,
+    WM_ERASEBKGND, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_NCDESTROY,
+    WM_PARENTNOTIFY, WNDCLASSEXW, WS_CHILD, WS_CLIPCHILDREN,
 };
 
 #[link(name = "user32")]
@@ -56,6 +56,7 @@ struct SurfaceContext {
 }
 
 static REGISTER_CLASS: Once = Once::new();
+static DARK_CANVAS_BRUSH: OnceLock<isize> = OnceLock::new();
 
 fn class_name_wide() -> Vec<u16> {
     "EpilodMpvSurface\0".encode_utf16().collect()
@@ -68,6 +69,25 @@ unsafe extern "system" fn surface_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => {
+            let hdc = wparam as HDC;
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetClientRect(hwnd, &mut rc) != 0 {
+                let brush = DARK_CANVAS_BRUSH
+                    .get()
+                    .copied()
+                    .filter(|&b| b != 0)
+                    .map(|b| b as HBRUSH)
+                    .unwrap_or_else(|| GetStockObject(BLACK_BRUSH));
+                FillRect(hdc, &rc, brush);
+            }
+            1
+        }
         WM_LBUTTONDOWN => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const SurfaceContext;
             if !ptr.is_null() {
@@ -118,6 +138,12 @@ fn ensure_surface_class() {
         let hinstance = GetModuleHandleW(std::ptr::null());
         let cls_name = class_name_wide();
         let canvas_brush = CreateSolidBrush(0x0008_0606);
+        let bg_brush = if canvas_brush.is_null() {
+            GetStockObject(BLACK_BRUSH)
+        } else {
+            let _ = DARK_CANVAS_BRUSH.set(canvas_brush as isize);
+            canvas_brush
+        };
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
@@ -127,11 +153,7 @@ fn ensure_surface_class() {
             hInstance: hinstance,
             hIcon: std::ptr::null_mut(),
             hCursor: std::ptr::null_mut(),
-            hbrBackground: if canvas_brush.is_null() {
-                GetStockObject(BLACK_BRUSH)
-            } else {
-                canvas_brush
-            },
+            hbrBackground: bg_brush,
             lpszMenuName: std::ptr::null(),
             lpszClassName: cls_name.as_ptr(),
             hIconSm: std::ptr::null_mut(),

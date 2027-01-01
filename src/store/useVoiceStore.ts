@@ -157,6 +157,7 @@ interface VoiceState {
   useWindowsCommAec: boolean;
   allowRelayForOthers: boolean;
   allowRelayedVoice: boolean;
+  dataSaverMode: boolean;
   masterVolume: number;
   peerOverrides: Record<string, PeerVoiceOverride>;
 
@@ -195,7 +196,12 @@ interface VoiceState {
   setBtConfirmPending: (pending: boolean) => void;
   setMuted: (muted: boolean) => void;
   setDeafened: (deafened: boolean) => void;
-  applyLocalState: (muted: boolean, deafened: boolean, pttActive?: boolean) => void;
+  applyLocalState: (
+    muted: boolean,
+    deafened: boolean,
+    pttActive?: boolean,
+    preDeafenMuted?: boolean,
+  ) => void;
   flashMicCue: (muted: boolean) => void;
   clearMicCue: () => void;
   setMicTestActive: (active: boolean) => void;
@@ -244,6 +250,7 @@ function buildConfigDto(s: VoiceState): VoiceConfigDto {
     useWindowsCommAec: s.useWindowsCommAec,
     allowRelayForOthers: s.allowRelayForOthers,
     allowRelayedVoice: s.allowRelayedVoice,
+    dataSaverMode: s.dataSaverMode,
     masterVolume: s.masterVolume,
   };
 }
@@ -274,6 +281,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   useWindowsCommAec: readStorage("ep.voice.useWindowsCommAec.v2", "true") !== "false",
   allowRelayForOthers: readStorage("ep.voice.allowRelayForOthers", "true") !== "false",
   allowRelayedVoice: readStorage("ep.voice.allowRelayedVoice", "true") !== "false",
+  dataSaverMode: readStorage("ep.voice.dataSaverMode", "false") === "true",
   masterVolume: clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0)),
   peerOverrides: readPeerOverrides(),
 
@@ -318,7 +326,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       return {
         muted,
         deafened: clearingDeafen ? false : s.deafened,
-        preDeafenMuted: clearingDeafen ? false : s.preDeafenMuted,
+        preDeafenMuted: clearingDeafen ? false : !s.deafened ? muted : s.preDeafenMuted,
       };
     });
     void voiceSetMute(muted).catch(() => {
@@ -348,12 +356,17 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       set({ muted: prevMuted, deafened: prevDeafened, preDeafenMuted: prevPreDeafenMuted });
     });
   },
-  applyLocalState: (muted, deafened, pttActive) =>
+  applyLocalState: (muted, deafened, pttActive, preDeafenMuted) =>
     set((s) => ({
       muted,
       deafened,
       pttActive: typeof pttActive === "boolean" ? pttActive : s.pttActive,
-      preDeafenMuted: !deafened ? muted : s.preDeafenMuted,
+      preDeafenMuted:
+        typeof preDeafenMuted === "boolean"
+          ? preDeafenMuted
+          : !deafened
+            ? muted
+            : s.preDeafenMuted,
     })),
   flashMicCue: (muted) => {
     micCueSeq += 1;
@@ -479,6 +492,7 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
       if (patch.useWindowsCommAec !== undefined) writeStorage("ep.voice.useWindowsCommAec.v2", next.useWindowsCommAec ? "true" : "false");
       if (patch.allowRelayForOthers !== undefined) writeStorage("ep.voice.allowRelayForOthers", next.allowRelayForOthers ? "true" : "false");
       if (patch.allowRelayedVoice !== undefined) writeStorage("ep.voice.allowRelayedVoice", next.allowRelayedVoice ? "true" : "false");
+      if (patch.dataSaverMode !== undefined) writeStorage("ep.voice.dataSaverMode", next.dataSaverMode ? "true" : "false");
       if (patch.masterVolume !== undefined) writeStorage("ep.voice.masterVolume", String(next.masterVolume));
       return next;
     });
@@ -550,9 +564,42 @@ export const useVoiceStore = create<VoiceState>((set, get) => ({
   },
 
   hydrateFromStorage: () => {
-    const peerOverrides = readPeerOverrides();
-    const masterVolume = clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0));
-    set({ peerOverrides, masterVolume });
+    const rawInputMode = readStorage("ep.voice.inputMode", "vad");
+    const rawNoiseMode = readStorage("ep.voice.noiseMode", "balanced");
+    const rawDuckingMode = readStorage("ep.voice.duckingMode", "subtle");
+    const rawHotkeyScope = readStorage("ep.voice.hotkeyScope", "global");
+    const rawEngineMode = readStorage("ep.voice.engineMode", "aura");
+
+    set({
+      voiceEnabled: readStorage("ep.voice.enabled", "true") !== "false",
+      inputDevice: readStorage("ep.voice.inputDevice", "default"),
+      outputDevice: readStorage("ep.voice.outputDevice", "default"),
+      inputMode: rawInputMode === "ptt" ? "ptt" : "vad",
+      pttVk: readNum("ep.voice.pttVk", 0x77, 0, 255),
+      pttMod: readNum("ep.voice.pttMod", 0, 0, 7),
+      muteVk: hasStorageKey("ep.voice.muteVk") ? readNum("ep.voice.muteVk", 0, 0, 255) : 0x4d,
+      muteMod: hasStorageKey("ep.voice.muteMod") ? readNum("ep.voice.muteMod", 0, 0, 7) : 5,
+      deafenVk: hasStorageKey("ep.voice.deafenVk") ? readNum("ep.voice.deafenVk", 0, 0, 255) : 0x44,
+      deafenMod: hasStorageKey("ep.voice.deafenMod") ? readNum("ep.voice.deafenMod", 0, 0, 7) : 5,
+      hotkeyScope: rawHotkeyScope === "focused" ? "focused" : "global",
+      sensitivityDb: clampSensitivityDb(readNum("ep.voice.sensitivityDb", -50, -75, 0)),
+      autoSensitivity: readStorage("ep.voice.autoSensitivity", "true") !== "false",
+      noiseMode: rawNoiseMode === "off" || rawNoiseMode === "strong" ? rawNoiseMode : "balanced",
+      compressionEnabled: readStorage("ep.voice.compression", "true") !== "false",
+      duckingMode: rawDuckingMode === "off" || rawDuckingMode === "strong" ? rawDuckingMode : "subtle",
+      cinemaTightGate: readStorage("ep.voice.cinemaTightGate", "true") !== "false",
+      noisyRoomMode: readStorage("ep.voice.noisyRoomMode", "false") === "true",
+      spatialPan: readStorage("ep.voice.spatialPan", "false") === "true",
+      echoGuardEnabled: readStorage("ep.voice.echoGuard", "true") !== "false",
+      aecEnabled: readStorage("ep.voice.aecEnabled", "true") !== "false",
+      engineMode: rawEngineMode === "classic" ? "classic" : "aura",
+      useWindowsCommAec: readStorage("ep.voice.useWindowsCommAec.v2", "true") !== "false",
+      allowRelayForOthers: readStorage("ep.voice.allowRelayForOthers", "true") !== "false",
+      allowRelayedVoice: readStorage("ep.voice.allowRelayedVoice", "true") !== "false",
+      dataSaverMode: readStorage("ep.voice.dataSaverMode", "false") === "true",
+      masterVolume: clampMasterVolume(readNum("ep.voice.masterVolume", 1.0, 0.0, 2.0)),
+      peerOverrides: readPeerOverrides(),
+    });
     if (get().joined) {
       get().syncAllPeerVolumesToBackend();
       void voiceSetConfig(buildConfigDto(get())).catch(() => undefined);

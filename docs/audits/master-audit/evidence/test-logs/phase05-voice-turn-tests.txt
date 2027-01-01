@@ -1,0 +1,106 @@
+=== turn::tests (0) ===
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.34s
+     Running unittests src\lib.rs (target\debug\deps\epilod_party_lib-61f7360dade6852b.exe)
+
+running 18 tests
+test turn::tests::md5_and_hmac_sha1_match_rfc_vectors ... ok
+test turn::tests::drain_tls_turn_frame_handles_fragmented_stun_and_channel_data ... ok
+test turn::tests::channel_data_wrap_unwrap_and_url_parse ... ok
+test turn::tests::replaced_turn_allocation_does_not_reuse_old_confirmed_channels ... ok
+test turn::tests::turn_tls_reader_exits_promptly_when_receiver_closed ... ok
+test turn::tests::turn_tls_channel_bind_requires_success_confirmation ... ok
+test turn::tests::unconfirmed_channel_never_routes_voice_channel_data ... ok
+test turn::tests::turn_udp_allocate_channel_bind_and_refresh_roundtrip ... ok
+test turn::tests::turn_dedicated_udp_nonce_rotation_and_refresh_all_bindings ... ok
+test turn::tests::turn_channel_bind_is_not_ready_before_success_response ... ok
+test turn::tests::turn_channel_bind_handles_duplicate_success_response ... ok
+test turn::tests::turn_channel_bind_handles_438_stale_nonce_without_false_confirmation ... ok
+test turn::tests::turn_channel_bind_handles_out_of_order_responses ... ok
+test turn::tests::turn_channel_bind_confirms_only_matching_transaction ... ok
+test turn::tests::turn_refresh_ok_rejects_unsolicited_or_unauthenticated_and_restores_on_valid_reply ... ok
+test turn::tests::turn_udp_health_detects_silent_blackhole_and_tolerates_delayed_refresh ... ok
+test turn::tests::turn_channel_bind_retries_when_first_udp_request_dropped ... ok
+test turn::tests::turn_channel_bind_stops_after_bounded_retries ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 219 filtered out; finished in 4.62s
+
+=== voice::tests (0) ===
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.28s
+     Running unittests src\lib.rs (target\debug\deps\epilod_party_lib-61f7360dade6852b.exe)
+
+running 25 tests
+test voice::tests::device_dirty_flags_reopen_input_and_output_independently ... ok
+test voice::tests::hotkey_validator_blocks_plain_typing_keys_and_allows_combos ... ok
+test voice::tests::resolve_input_skips_bluetooth_when_wired_mic_exists ... ok
+test voice::tests::bluetooth_detection_table_catches_real_device_names_and_wired_mics ... ok
+test voice::tests::pre_deafen_mute_state_is_preserved_across_deafen_and_undeafen ... ok
+test voice::tests::duck_controller_hysteresis_reassert_and_restore_work_across_mpv_hooks ... ok
+test voice::tests::join_preserves_live_monitor_status_and_leave_clears_mute_deafen ... ok
+test voice::tests::local_speech_indicator_rejects_silent_ptt_and_hangover_tails ... ok
+test voice::tests::movie_loopback_reference_triggers_echo_detector_and_sets_delay_lag ... ok
+test voice::tests::rx_min_floor_tracker_bypasses_clean_and_engages_on_noisy_peer ... ok
+test voice::tests::sample_format_helpers_convert_i16_and_u16_streams_cleanly ... ok
+test voice::tests::output_ringbuffer_pacing_absorbs_clock_skew ... ok
+test voice::tests::stream_watchdog_stall_backoff_and_error_classification ... ok
+test voice::tests::opus_roundtrip_and_output_resampler_preserve_audio_energy ... ok
+test voice::tests::high_res_sleeper_respects_short_intervals ... ok
+test voice::tests::diag_capture_aligner_keeps_raw_and_processed_aligned_across_preroll_and_reopen ... ok
+test voice::tests::webrtc_aec3_cancels_far_end_echo_even_with_headset_crosstalk ... ok
+test voice::tests::aura_continuous_aec3_hmm_preserves_near_end_and_cancels_echo_tail ... ok
+test voice::tests::hotplug_watcher_restart_race_is_deterministic_and_prevents_duplicates ... ok
+test voice::tests::hotplug_cache_try_read_contention_does_not_reopen_and_watcher_restarts ... ok
+test voice::tests::webrtc_aec3_realistic_delays_erle ... ok
+test voice::tests::rx_denoiser_init_worker_completes_asynchronously ... ok
+test voice::tests::windows_audio_output_smoke_when_device_present ... ok
+test voice::tests::round_robin_peer_keys_fairness_across_eight_speakers_and_epoch_reset ... ok
+test voice::tests::live_tx_chain_with_aec3_avoids_noise_pumping_and_clipping ... ok
+
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 212 filtered out; finished in 1.28s
+
+=== voice_dsp::tests (0) ===
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.61s
+     Running unittests src\lib.rs (target\debug\deps\epilod_core-d987cc5a9488f3af.exe)
+
+running 39 tests
+test voice_dsp::tests::abr_fast_downshift_slow_probed_upshift_and_jitter_stall_growth ... ok
+test voice_dsp::tests::aura_broadcast_compressor_freezes_on_silence_and_limits_peaks ... ok
+test voice_dsp::tests::aura_gate_holds_through_420ms_pause_and_opens_on_whisper ... ok
+test voice_dsp::tests::aura_manual_sensitivity_opens_on_energy_and_rejects_single_frame_click ... ok
+test voice_dsp::tests::abr_supports_64kbps_speech_and_72kbps_raw_music_for_small_rooms ... ok
+test voice_dsp::tests::compressor_and_limiter_respect_ceiling ... ok
+test voice_dsp::tests::gate_release_never_duplicates_emitted_frames_on_immediate_reopen ... ok
+test voice_dsp::tests::calibrator_finalize_handles_short_quiet_samples_without_panic ... ok
+test voice_dsp::tests::headphone_crosstalk_detector_and_default_sensitivity_work_together ... ok
+test voice_dsp::tests::jitter_buffer_decays_stale_loss_after_extended_silence ... ok
+test voice_dsp::tests::jitter_buffer_ignores_dtx_silence_gaps_and_trims_drift_fast ... ok
+test voice_dsp::tests::jitter_buffer_push_returning_epoch_changed_signals_transition ... ok
+test voice_dsp::tests::jitter_buffer_reorders_handles_loss_epoch_and_drift ... ok
+test voice_dsp::tests::jitter_buffer_sliding_window_loss_ignores_vad_silence_tails_and_recovers ... ok
+test voice_dsp::tests::peer_rx_leveler_ignores_plc_and_jitter_buffer_respects_min_target_frames ... ok
+test voice_dsp::tests::jitter_buffer_sheds_240ms_os_stall_backlog_within_100ms ... ok
+test voice_dsp::tests::speaker_echo_detector_discriminates_echo_vs_independent_speech ... ok
+test voice_dsp::tests::speech_gated_compressor_avoids_noise_pumping_and_levels_peer_rx ... ok
+test voice_dsp::tests::quiet_mic_leveling_studio_eq_and_soft_trailing_syllable_retention ... ok
+test voice_dsp::tests::token_bucket_enforces_burst_and_refill ... ok
+test voice_dsp::tests::uplink_bandwidth_tracker_detects_saturation_and_triggers_low_room_cap ... ok
+test voice_dsp::tests::voice_gate_hysteresis_preroll_hangover_and_click_free_ramps ... ok
+test voice_dsp::tests::rx_echo_suppressor_ducks_own_voice_returning_from_peer ... ok
+test voice_dsp::tests::rx_echo_suppressor_leaves_independent_peer_speech_untouched ... ok
+test voice_dsp::tests::rx_echo_suppressor_catches_agc_boosted_compressed_echo ... ok
+test voice_dsp::tests::webrtc_aec3_cancels_delayed_synthetic_echo ... ok
+test voice_dsp::tests::adaptive_nlms_echo_canceller_achieves_15db_erle_on_synthetic_echo_path ... ok
+test voice_dsp::tests::nlms_aec_cancels_echo_across_60ms_driver_bulk_delay ... ok
+test voice_dsp::tests::always_on_headset_aec3_cancels_faint_earcup_bleed_and_short_bursts ... ok
+test voice_dsp::tests::quiet_headset_mic_with_far_end_preserves_speech_and_respects_sensitivity ... ok
+test voice_dsp::tests::stage_a_declicker_tames_sharp_keyboard_impulse_pre_rnnoise ... ok
+test voice_dsp::tests::dfn3_denoiser_suppresses_delayed_impulse_and_preserves_off_mode ... ok
+test voice_dsp::tests::rnnoise_scaling_actually_attenuates_synthetic_noise ... ok
+test voice_dsp::tests::golden_dsp_corpus_fan_music_quiet_speaker_and_calibrator ... ok
+test voice_dsp::tests::discord_grade_denoiser_eliminates_dry_bleed_and_rejects_10ms_clicks ... ok
+test voice_dsp::tests::aura_weights_load_and_denoise_cleanly ... ok
+test voice_dsp::tests::strong_mode_suppresses_stationary_noise_deeper_than_balanced ... ok
+test voice_dsp::tests::bad_audio_laptop_mic_secret_sauce_benchmark ... ok
+test voice_dsp::tests::rx_denoiser_adaptive_budget_scales_for_1_to_12_simultaneous_speakers ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 206 filtered out; finished in 3.30s
+

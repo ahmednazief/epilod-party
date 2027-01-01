@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import type {
   DetectedIntro,
   IntroDetectionOutcome,
@@ -83,7 +84,7 @@ export function getEffectiveIntroSegments(
         kind: "intro",
         source: "manual",
         confidence: "high",
-        label: "Skip Intro",
+        label: getLocale() === "ar" ? "تخطي المقدمة" : "Skip Intro",
         similarity: null,
         matchedEpisodes: 1,
       },
@@ -103,12 +104,27 @@ function isValidDetectedSegment(s: unknown): s is DetectedIntro {
   );
 }
 
+let memoryIntroCache: IntroCacheMap | null = null;
+let memoryManualCache: ManualCacheMap | null = null;
+
+function readIntroCache(): IntroCacheMap {
+  if (memoryIntroCache !== null) return memoryIntroCache;
+  memoryIntroCache = readJsonStorage<IntroCacheMap>(INTRO_CACHE_STORAGE_KEY, {});
+  return memoryIntroCache;
+}
+
+function readManualCache(): ManualCacheMap {
+  if (memoryManualCache !== null) return memoryManualCache;
+  memoryManualCache = readJsonStorage<ManualCacheMap>(MANUAL_CACHE_STORAGE_KEY, {});
+  return memoryManualCache;
+}
+
 function loadCachedIntroDataForKey(key: string): {
   segments: DetectedIntro[];
   outro: DetectedIntro | null;
 } {
   if (!key) return { segments: [], outro: null };
-  const cache = readJsonStorage<IntroCacheMap>(INTRO_CACHE_STORAGE_KEY, {});
+  const cache = readIntroCache();
   const entry = cache[key];
   if (!entry) return { segments: [], outro: null };
   const segments = Array.isArray(entry.segments)
@@ -124,7 +140,7 @@ function saveCachedIntroDataForKey(
   outro: DetectedIntro | null,
 ): void {
   if (!key || (segments.length === 0 && !outro)) return;
-  const cache = readJsonStorage<IntroCacheMap>(INTRO_CACHE_STORAGE_KEY, {});
+  const cache = { ...readIntroCache() };
   cache[key] = { segments, outro, updatedAt: Date.now() };
   const keys = Object.keys(cache);
   if (keys.length > MAX_CACHED_VIDEOS) {
@@ -133,12 +149,13 @@ function saveCachedIntroDataForKey(
       delete cache[stale];
     }
   }
+  memoryIntroCache = cache;
   writeJsonStorage(INTRO_CACHE_STORAGE_KEY, cache);
 }
 
 function loadManualForKey(key: string): ManualIntroBounds | null {
   if (!key) return null;
-  const map = readJsonStorage<ManualCacheMap>(MANUAL_CACHE_STORAGE_KEY, {});
+  const map = readManualCache();
   const entry = map[key];
   if (
     !entry ||
@@ -153,7 +170,7 @@ function loadManualForKey(key: string): ManualIntroBounds | null {
 
 function saveManualForKey(key: string, bounds: ManualIntroBounds | null): void {
   if (!key) return;
-  const map = readJsonStorage<ManualCacheMap>(MANUAL_CACHE_STORAGE_KEY, {});
+  const map = { ...readManualCache() };
   if (!bounds || bounds.endSecs === null || bounds.endSecs <= bounds.startSecs + 2) {
     delete map[key];
   } else {
@@ -165,6 +182,7 @@ function saveManualForKey(key: string, bounds: ManualIntroBounds | null): void {
       }
     }
   }
+  memoryManualCache = map;
   writeJsonStorage(MANUAL_CACHE_STORAGE_KEY, map);
 }
 

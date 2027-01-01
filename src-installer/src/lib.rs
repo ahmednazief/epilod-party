@@ -611,6 +611,18 @@ mod windows_app {
         Ok(())
     }
 
+    #[tauri::command]
+    fn reveal_installer_window(app: AppHandle) -> Result<(), String> {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.unminimize();
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.show();
+            }
+            let _ = win.set_focus();
+        }
+        Ok(())
+    }
+
     pub fn run() {
         // SEC-006 (CWE-427): Restrict Windows DLL search order to System32 + application directory.
         unsafe {
@@ -738,6 +750,18 @@ mod windows_app {
                         }
                     }
                 }
+                // Safety fallback: never leave the user with an invisible window if the WebView fails to signal readiness.
+                let app_for_reveal = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if let Some(win) = app_for_reveal.get_webview_window("main") {
+                        if !win.is_visible().unwrap_or(true) {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
                 Ok(())
             })
             .invoke_handler(tauri::generate_handler![
@@ -750,6 +774,7 @@ mod windows_app {
                 start_uninstall,
                 cancel_install,
                 launch_installed_app,
+                reveal_installer_window,
             ])
             .run(tauri::generate_context!())
         {

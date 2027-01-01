@@ -28,11 +28,18 @@ import { decodeFriendCode, normalizeFriendHandle } from "../lib/presence";
 import { readClipboardText } from "../lib/bridge";
 import { presenceReconnect } from "../lib/presence";
 import { playSoundCue } from "../lib/soundEffects";
+import {
+  blobToBase64,
+  createVoiceLevelSampler,
+  resolveSelectedMicConstraint,
+  type VoiceLevelSampler,
+} from "../lib/voiceNoteUtils";
 import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import { resolveEffectiveUsername } from "../lib/syncController";
-import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { useAnimatedPresence, usePresencePayload } from "../lib/useAnimatedPresence";
 import { filterWatchedTogetherSuggestions, formatWatchTogetherDuration } from "../lib/watchTogether";
 import { useAppStore } from "../store/useAppStore";
+import { getLocale, useI18n } from "../i18n";
 import {
   formatMessagePreview,
   useFriendsStore,
@@ -48,6 +55,7 @@ import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
 import { WatchTogetherCard, WatchTogetherStatsPopover } from "./ui/WatchTogetherCard";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { EmojiPickerTray } from "./ui/EmojiPickerTray";
+import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import {
   compressImageToWebP,
   DM_IMAGE_MAX_BYTES,
@@ -85,6 +93,7 @@ import {
   AppShieldBlockIcon,
   AppSpoilerBlurIcon,
   AppSquadGroupIcon,
+  AppStatusCircleIcon,
   AppStickerSparkIcon,
   AppTrashIcon,
   AppUndoArrowIcon,
@@ -145,24 +154,26 @@ function loadHomeDockWidth(): number {
 }
 
 function formatLastSeenShort(ts: number): string {
-  if (!ts) return "Offline";
+  const isAr = getLocale() === "ar";
+  if (!ts) return isAr ? "غير متصل" : "Offline";
   const mins = Math.max(1, Math.floor((Date.now() - ts) / 60_000));
-  if (mins < 60) return `Active ${mins}m ago`;
+  if (mins < 60) return isAr ? `نشط قبل ${mins} د` : `Active ${mins}m ago`;
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `Active ${hrs}h ago`;
+  if (hrs < 24) return isAr ? `نشط قبل ${hrs} س` : `Active ${hrs}h ago`;
   const days = Math.floor(hrs / 24);
-  return `Active ${days}d ago`;
+  return isAr ? `نشط قبل ${days} ي` : `Active ${days}d ago`;
 }
 
 function formatCompactTime(ts: number): string {
+  const isAr = getLocale() === "ar";
   if (!ts) return "";
   const mins = Math.floor((Date.now() - ts) / 60_000);
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
+  if (mins < 1) return isAr ? "الآن" : "now";
+  if (mins < 60) return isAr ? `${mins}د` : `${mins}m`;
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h`;
+  if (hrs < 24) return isAr ? `${hrs}س` : `${hrs}h`;
   const days = Math.floor(hrs / 24);
-  return `${days}d`;
+  return isAr ? `${days}ي` : `${days}d`;
 }
 
 function getBubbleRadiusClass(
@@ -173,50 +184,51 @@ function getBubbleRadiusClass(
     switch (pos) {
       case "solo":
       case "first":
-        return "rounded-[18px] rounded-br-[6px]";
+        return "rounded-[18px] rounded-ee-[6px]";
       case "middle":
-        return "rounded-[18px] rounded-r-[7px]";
+        return "rounded-[18px] rounded-e-[7px]";
       case "last":
-        return "rounded-[18px] rounded-tr-[6px]";
+        return "rounded-[18px] rounded-se-[6px]";
     }
   }
   switch (pos) {
     case "solo":
     case "first":
-      return "rounded-[18px] rounded-bl-[6px]";
+      return "rounded-[18px] rounded-es-[6px]";
     case "middle":
-      return "rounded-[18px] rounded-l-[7px]";
+      return "rounded-[18px] rounded-s-[7px]";
     case "last":
-      return "rounded-[18px] rounded-tl-[6px]";
+      return "rounded-[18px] rounded-ss-[6px]";
   }
 }
 
 function mapFriendErrorReason(reason: string | null | undefined): string {
+  const isAr = getLocale() === "ar";
   switch (reason) {
     case "invalidCode":
-      return "Enter a valid tag like Name#1234.";
+      return isAr ? "يرجى إدخال معرّف صديق صحيح مثل Name#1234." : "Enter a valid tag like Name#1234.";
     case "cannotAddSelf":
-      return "You cannot add yourself.";
+      return isAr ? "لا يمكنك إضافة نفسك." : "You cannot add yourself.";
     case "rateLimited":
-      return "Too many requests — wait a moment.";
+      return isAr ? "طلبات كثيرة — انتظر لحظة." : "Too many requests — wait a moment.";
     case "blocked":
-      return "Unblock this user before adding.";
+      return isAr ? "ألغِ حظر هذا المستخدم أولاً قبل إضافته." : "Unblock this user before adding.";
     case "notFound":
-      return "No Epilod user found with that tag.";
+      return isAr ? "لا يوجد مستخدم بهذا المعرّف." : "No Epilod user found with that tag.";
     case "friendsFull":
-      return "Friend list limit (60) reached.";
+      return isAr ? "وصلت للحد الأقصى لقائمة الأصدقاء (60)." : "Friend list limit (60) reached.";
     case "alreadyFriends":
-      return "You are already friends.";
+      return isAr ? "أنتما أصدقاء بالفعل." : "You are already friends.";
     case "alreadyPending":
-      return "Friend request already pending.";
+      return isAr ? "طلب الصداقة مُرسل بالفعل وبانتظار القبول." : "Friend request already pending.";
     case "declinedCooldown":
-      return "Request was recently declined — try again later.";
+      return isAr ? "تم رفض الطلب مؤخراً — حاول لاحقاً." : "Request was recently declined — try again later.";
     case "unavailable":
-      return "Could not send request to that user.";
+      return isAr ? "تعذّر إرسال الطلب لهذا المستخدم." : "Could not send request to that user.";
     case "offline":
-      return "Offline — check your connection.";
+      return isAr ? "غير متصل — تحقق من اتصالك بالإنترنت." : "Offline — check your connection.";
     default:
-      return reason || "Could not send friend request.";
+      return reason || (isAr ? "تعذّر إرسال طلب الصداقة." : "Could not send friend request.");
   }
 }
 
@@ -271,7 +283,15 @@ function DmMessageTokens({
               className={`px-1.5 py-0.5 rounded-md text-[12px] cursor-pointer ${
                 open ? "bg-white/[0.08] text-white" : "bg-white/20 text-transparent select-none"
               }`}
-              title={open ? "Hide spoiler" : "Reveal spoiler"}
+              title={
+                open
+                  ? getLocale() === "ar"
+                    ? "إخفاء المحتوى المحجوب"
+                    : "Hide spoiler"
+                  : getLocale() === "ar"
+                    ? "كشف المحتوى المحجوب"
+                    : "Reveal spoiler"
+              }
             >
               {tok.value}
             </button>
@@ -285,7 +305,7 @@ function DmMessageTokens({
               e.stopPropagation();
               onOpenExternalLink(tok.href);
             }}
-            className="inline underline decoration-white/40 hover:decoration-accent-bright underline-offset-2 text-white hover:text-accent-bright cursor-pointer text-left transition-colors"
+            className="inline underline decoration-white/40 hover:decoration-accent-bright underline-offset-2 text-white hover:text-accent-bright cursor-pointer text-start transition-colors"
           >
             {tok.label}
           </button>
@@ -314,7 +334,7 @@ function DmReactionBadge({
     <div
       className={`relative z-10 flex flex-wrap items-center gap-1 ${
         isJumboEmoji ? "mt-0.5" : "-mt-2.5"
-      } ${isSelf ? "mr-1.5 justify-end" : "ml-1.5 justify-start"}`}
+      } ${isSelf ? "me-1.5 justify-end" : "ms-1.5 justify-start"}`}
     >
       {entries.map(([emoji, users]) => {
         const selfReacted = users.some((u) => {
@@ -342,22 +362,31 @@ function DmReactionBadge({
 
 const PRIVACY_LABELS: Record<
   PresencePrivacyMode,
-  { label: string; desc: string; dot: string }
+  { label: string; labelAr: string; desc: string; descAr: string; dot: string; dotText: string }
 > = {
   public: {
     label: "Online",
+    labelAr: "متصل",
     desc: "Friends see when you're online & what you're watching",
+    descAr: "يرى أصدقاؤك أنك متصل وما تشاهده",
     dot: "bg-ok",
+    dotText: "text-ok",
   },
   private: {
     label: "Hide Activity",
+    labelAr: "إخفاء النشاط",
     desc: "Online, but hides your room & movie title",
+    descAr: "متصل، لكن مع إخفاء الغرفة واسم الفيلم",
     dot: "bg-warn",
+    dotText: "text-warn",
   },
   invisible: {
     label: "Invisible",
+    labelAr: "مخفي",
     desc: "Appear offline while still receiving DMs",
+    descAr: "تظهر كغير متصل مع استمرار استقبال الرسائل",
     dot: "bg-muted/70",
+    dotText: "text-muted/70",
   },
 };
 
@@ -372,6 +401,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   standalone = false,
   onClose,
 }: FriendsLoungePanelProps) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const activeChatPeerId = useFriendsStore((s) => s.activeChatPeerId);
   const friends = useFriendsStore((s) => s.friends);
   const incomingRequests = useFriendsStore((s) => s.incomingRequests);
@@ -476,6 +507,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [pulsingMsgId, setPulsingMsgId] = useState<string | null>(null);
   const [inviteSentPeerId, setInviteSentPeerId] = useState<string | null>(null);
   const [knockNowMs, setKnockNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const onOpenSquads = () => setSquadsModalOpen(true);
+    window.addEventListener("epilod:open-squads", onOpenSquads);
+    return () => window.removeEventListener("epilod:open-squads", onOpenSquads);
+  }, []);
   const [isScrolledUp, setIsScrolledUp] = useState(false);
   const [unseenWhileScrolledUp, setUnseenWhileScrolledUp] = useState(0);
   const [hubFilter, setHubFilter] = useState<"all" | "online" | "party" | "unread">("all");
@@ -504,16 +540,39 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     friend: FriendItem;
   } | null>(null);
 
-  const emojiPresence = useAnimatedPresence(emojiPickerOpen, 180);
+  const emojiPresence = useAnimatedPresence(emojiPickerOpen || Boolean(reactingToMsgId), 180);
+  const attachMenuPresence = useAnimatedPresence(attachMenuOpen, 170);
+  const contextMenuPresence = usePresencePayload(contextMenu, 170);
+  const friendContextMenuPresence = usePresencePayload(friendContextMenu, 170);
+  const externalLinkPresence = usePresencePayload(externalLinkConfirm, 200);
   const quietPresence = useAnimatedPresence(quietMenuOpen, 160);
-  const privacyPresence = useAnimatedPresence(privacyMenuOpen, 160);
+  const privacyPresence = useAnimatedPresence(privacyMenuOpen, 220);
   const peerMenuPresence = useAnimatedPresence(peerMenuOpen, 160);
 
   const peerMenuRef = useRef<HTMLDivElement | null>(null);
   const quietMenuRef = useRef<HTMLDivElement | null>(null);
   const privacyMenuRef = useRef<HTMLDivElement | null>(null);
+  const privacyCloseTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (privacyMenuOpen && privacyCloseTimerRef.current !== null) {
+      window.clearTimeout(privacyCloseTimerRef.current);
+      privacyCloseTimerRef.current = null;
+    }
+  }, [privacyMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (privacyCloseTimerRef.current !== null) {
+        window.clearTimeout(privacyCloseTimerRef.current);
+        privacyCloseTimerRef.current = null;
+      }
+    };
+  }, []);
   const emojiMenuRef = useRef<HTMLDivElement | null>(null);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
+  const watchStatsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const watchStatsPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Dismiss any open popover on outside pointerdown or Escape
   useEffect(() => {
@@ -521,8 +580,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setAttachMenuOpen(false);
   }, [activeChatPeerId]);
 
+  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
   useEffect(() => {
-    if (!peerMenuOpen && !quietMenuOpen && !privacyMenuOpen && !emojiPickerOpen && !watchStatsOpen && !attachMenuOpen) return;
+    if (
+      !peerMenuOpen &&
+      !quietMenuOpen &&
+      !privacyMenuOpen &&
+      !emojiPickerOpen &&
+      !stickerPickerOpen &&
+      !reactingToMsgId &&
+      !watchStatsOpen &&
+      !attachMenuOpen
+    ) {
+      return;
+    }
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
       if (peerMenuOpen && peerMenuRef.current && !peerMenuRef.current.contains(target)) {
@@ -537,27 +608,39 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       if (emojiPickerOpen && emojiMenuRef.current && !emojiMenuRef.current.contains(target)) {
         setEmojiPickerOpen(false);
       }
+      if (
+        (stickerPickerOpen || reactingToMsgId) &&
+        !(target instanceof Element && target.closest(".ep-glass-submenu"))
+      ) {
+        setStickerPickerOpen(false);
+        setReactingToMsgId(null);
+      }
+      if (
+        watchStatsOpen &&
+        watchStatsPopoverRef.current &&
+        !watchStatsPopoverRef.current.contains(target) &&
+        (!watchStatsBtnRef.current || !watchStatsBtnRef.current.contains(target))
+      ) {
+        setWatchStatsOpen(false);
+      }
       if (attachMenuOpen && attachMenuRef.current && !attachMenuRef.current.contains(target)) {
         setAttachMenuOpen(false);
       }
     };
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setPeerMenuOpen(false);
-        setWatchStatsOpen(false);
-        setQuietMenuOpen(false);
-        setPrivacyMenuOpen(false);
-        setEmojiPickerOpen(false);
-        setAttachMenuOpen(false);
-      }
-    };
     window.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
     };
-  }, [peerMenuOpen, watchStatsOpen, quietMenuOpen, privacyMenuOpen, emojiPickerOpen, attachMenuOpen]);
+  }, [
+    peerMenuOpen,
+    watchStatsOpen,
+    quietMenuOpen,
+    privacyMenuOpen,
+    emojiPickerOpen,
+    stickerPickerOpen,
+    reactingToMsgId,
+    attachMenuOpen,
+  ]);
 
   const feedRef = useRef<HTMLDivElement | null>(null);
   const friendsListRef = useRef<HTMLDivElement | null>(null);
@@ -571,10 +654,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const threadSearchInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceSamplerRef = useRef<VoiceLevelSampler | null>(null);
+  const voiceStartingRef = useRef(false);
+  const voiceUnmountedRef = useRef(false);
   const recordChunksRef = useRef<BlobPart[]>([]);
   const recordTimerRef = useRef<number | null>(null);
   const [composerExpanded, setComposerExpanded] = useState(false);
-  const [stickerPickerOpen, setStickerPickerOpen] = useState(false);
+  const stickerPresence = useAnimatedPresence(stickerPickerOpen, 180);
   const [pendingImage, setPendingImage] = useState<{
     dataB64: string;
     objectUrl: string;
@@ -586,10 +673,45 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const lightboxPresence = usePresencePayload(lightboxUrl, 200);
   const [mediaErr, setMediaErr] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState("");
+  const [customStatusDraft, setCustomStatusDraft] = useState(customStatus);
+  const customStatusTimerRef = useRef<number | null>(null);
   const [profileCardOpen, setProfileCardOpen] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [squadsModalOpen, setSquadsModalOpen] = useState(false);
+
+  useEffect(() => {
+    setCustomStatusDraft(customStatus);
+  }, [customStatus]);
+
+  useEffect(() => {
+    return () => {
+      if (customStatusTimerRef.current !== null) {
+        window.clearTimeout(customStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const prevPendingImgUrlRef = useRef<string | null>(null);
+  useEffect(() => {
+    const prev = prevPendingImgUrlRef.current;
+    const next = pendingImage?.objectUrl ?? null;
+    if (prev && prev !== next) {
+      URL.revokeObjectURL(prev);
+    }
+    prevPendingImgUrlRef.current = next;
+  }, [pendingImage?.objectUrl]);
+
+  useEffect(() => {
+    return () => {
+      if (prevPendingImgUrlRef.current) {
+        URL.revokeObjectURL(prevPendingImgUrlRef.current);
+        prevPendingImgUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const handleAttachImageBlob = async (blob: Blob) => {
     setMediaErr(null);
@@ -604,37 +726,90 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         spoiler: false,
       });
     } catch (err) {
-      setMediaErr(err instanceof Error ? err.message : "Could not compress image.");
+      setMediaErr(
+        err instanceof Error
+          ? err.message
+          : isAr
+            ? "تعذّر ضغط الصورة."
+            : "Could not compress image.",
+      );
     }
   };
+
+  const cancelVoiceRecord = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    voiceSamplerRef.current?.stop();
+    voiceSamplerRef.current = null;
+    const rec = mediaRecorderRef.current;
+    mediaRecorderRef.current = null;
+    if (rec && rec.state !== "inactive") {
+      recordChunksRef.current = [];
+      rec.onstop = null;
+      try {
+        rec.stop();
+      } catch {
+        // Ignore stop errors
+      }
+    }
+    if (voiceStreamRef.current) {
+      voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      voiceStreamRef.current = null;
+    }
+    setRecordingVoice(false);
+    setRecordSeconds(0);
+  };
+
+  useEffect(() => {
+    voiceUnmountedRef.current = false;
+    return () => {
+      voiceUnmountedRef.current = true;
+      cancelVoiceRecord();
+    };
+  }, []);
+
+  const drawerOpen = useFriendsStore((s) => s.drawerOpen);
+  useEffect(() => {
+    if (standalone && !drawerOpen) {
+      cancelVoiceRecord();
+    }
+  }, [drawerOpen, standalone]);
 
   const handleToggleVoiceRecord = async () => {
     if (recordingVoice) {
       mediaRecorderRef.current?.stop();
       return;
     }
-    if (!activeFriend || isPeerRemoved) return;
+    if (
+      !activeFriend ||
+      isPeerRemoved ||
+      voiceStartingRef.current ||
+      typeof MediaRecorder === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      return;
+    }
+    voiceStartingRef.current = true;
     setMediaErr(null);
     let stream: MediaStream | null = null;
-    let audioCtx: AudioContext | null = null;
-    let levelSampler: number | null = null;
+    let sampler: VoiceLevelSampler | null = null;
+    const targetPeerId = activeFriend.watcherId;
     try {
-      const selectedInput = useVoiceStore.getState().inputDevice?.trim();
-      let audioConstraint: MediaTrackConstraints | boolean = true;
-      if (selectedInput && selectedInput.toLowerCase() !== "default" && navigator.mediaDevices.enumerateDevices) {
-        const devs = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-        const want = selectedInput.toLowerCase();
-        const match = devs.find(
-          (d) =>
-            d.kind === "audioinput" &&
-            d.deviceId &&
-            (d.label.toLowerCase().includes(want) || want.includes(d.label.toLowerCase())),
-        );
-        if (match) {
-          audioConstraint = { deviceId: { ideal: match.deviceId } };
-        }
-      }
+      const audioConstraint = await resolveSelectedMicConstraint(
+        useVoiceStore.getState().inputDevice,
+      );
       stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint });
+      if (
+        voiceUnmountedRef.current ||
+        (standalone && !useFriendsStore.getState().drawerOpen) ||
+        useFriendsStore.getState().activeChatPeerId !== targetPeerId
+      ) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      voiceStreamRef.current = stream;
       const candidates = [
         "audio/webm;codecs=opus",
         "audio/webm",
@@ -646,34 +821,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         : new MediaRecorder(stream);
       const actualMime = (rec.mimeType || preferredMime || "audio/webm").split(";")[0];
 
-      // Sample real microphone RMS levels so we build an accurate waveform and reject dead/muted mics.
-      const rmsSamples: number[] = [];
-      let peakRms = 0;
-      try {
-        audioCtx = new AudioContext();
-        if (audioCtx.state === "suspended") {
-          await audioCtx.resume().catch(() => undefined);
-        }
-        const src = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        src.connect(analyser);
-        const pcmBuf = new Float32Array(analyser.fftSize);
-        levelSampler = window.setInterval(() => {
-          if (!audioCtx || audioCtx.state !== "running") return;
-          analyser.getFloatTimeDomainData(pcmBuf);
-          let sum = 0;
-          for (let i = 0; i < pcmBuf.length; i += 1) {
-            sum += pcmBuf[i] * pcmBuf[i];
-          }
-          const rms = Math.sqrt(sum / pcmBuf.length);
-          if (rms > peakRms) peakRms = rms;
-          rmsSamples.push(rms);
-        }, 120);
-      } catch {
-        // Fallback if WebAudio analyser is unavailable; still allow recording.
-        peakRms = 0.05;
-      }
+      sampler = createVoiceLevelSampler(stream);
+      voiceSamplerRef.current = sampler;
 
       recordChunksRef.current = [];
       const startedAt = Date.now();
@@ -681,15 +830,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
       };
       rec.onstop = async () => {
-        if (levelSampler !== null) {
-          window.clearInterval(levelSampler);
-          levelSampler = null;
-        }
-        if (audioCtx) {
-          void audioCtx.close().catch(() => undefined);
-          audioCtx = null;
+        sampler?.stop();
+        if (voiceSamplerRef.current === sampler) {
+          voiceSamplerRef.current = null;
         }
         stream?.getTracks().forEach((t) => t.stop());
+        if (voiceStreamRef.current === stream) {
+          voiceStreamRef.current = null;
+        }
         if (recordTimerRef.current !== null) {
           window.clearInterval(recordTimerRef.current);
           recordTimerRef.current = null;
@@ -698,32 +846,28 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setRecordSeconds(0);
         const durationMs = Math.max(500, Math.min(30_000, Date.now() - startedAt));
         const blob = new Blob(recordChunksRef.current, { type: actualMime });
+        recordChunksRef.current = [];
         if (blob.size < 256) {
-          setMediaErr("Voice note too short.");
+          setMediaErr(isAr ? "الرسالة الصوتية قصيرة جداً." : "Voice note too short.");
           return;
         }
-        if (rmsSamples.length >= 2 && peakRms < 0.0005) {
-          setMediaErr("No audio detected from microphone — check your mic input.");
+        if (sampler && sampler.getSampleCount() >= 2 && sampler.getPeakRms() < 0.0005) {
+          setMediaErr(
+            isAr
+              ? "لم يُلتقط صوت من الميكروفون — تحقّق من مدخل الميكروفون."
+              : "No audio detected from microphone — check your mic input.",
+          );
           return;
         }
         if (blob.size > 125 * 1024) {
-          setMediaErr("Voice note exceeds size cap.");
+          setMediaErr(
+            isAr ? "حجم الرسالة الصوتية يتجاوز الحد المسموح." : "Voice note exceeds size cap.",
+          );
           return;
         }
-        const buf = new Uint8Array(await blob.arrayBuffer());
-        let binary = "";
-        for (let i = 0; i < buf.length; i += 1) binary += String.fromCharCode(buf[i]);
-        const dataB64 = btoa(binary);
-        const waveform = Array.from({ length: 16 }, (_, idx) => {
-          if (rmsSamples.length === 0) return 42;
-          const bucket = Math.min(
-            rmsSamples.length - 1,
-            Math.floor((idx / 16) * rmsSamples.length),
-          );
-          const norm = Math.min(1, rmsSamples[bucket] / Math.max(0.02, peakRms));
-          return Math.round(22 + norm * 74);
-        });
-        void sendDirectMedia(activeFriend.watcherId, {
+        const dataB64 = await blobToBase64(blob);
+        const waveform = sampler ? sampler.buildWaveform(16, 42) : Array(16).fill(42);
+        void sendDirectMedia(targetPeerId, {
           kind: "voice",
           mime: actualMime,
           dataB64,
@@ -731,7 +875,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         });
       };
       mediaRecorderRef.current = rec;
-      rec.start();
+      rec.start(250);
       setRecordingVoice(true);
       setRecordSeconds(0);
       playSoundCue("dmVoiceRecStart");
@@ -741,11 +885,19 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         if (secs >= 30) rec.stop();
       }, 400);
     } catch {
-      if (levelSampler !== null) window.clearInterval(levelSampler);
-      if (audioCtx) void audioCtx.close().catch(() => undefined);
+      sampler?.stop();
+      if (voiceSamplerRef.current === sampler) voiceSamplerRef.current = null;
       stream?.getTracks().forEach((t) => t.stop());
-      setMediaErr("Microphone permission denied or unavailable.");
+      if (voiceStreamRef.current === stream) voiceStreamRef.current = null;
+      setMediaErr(
+        isAr
+          ? "تم رفض إذن الميكروفون أو أنه غير متاح."
+          : "Microphone permission denied or unavailable.",
+      );
       setRecordingVoice(false);
+      setRecordSeconds(0);
+    } finally {
+      voiceStartingRef.current = false;
     }
   };
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -761,7 +913,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       const peerMsg = threadsByPeer[activeChatPeerId]?.messages.find((m) => !m.isSelf);
       return {
         watcherId: activeChatPeerId,
-        username: peerMsg?.sender || "Former Friend",
+        username: peerMsg?.sender || (isAr ? "صديق سابق" : "Former Friend"),
         avatarId: peerMsg?.avatarId || "",
         online: false,
         inRoom: false,
@@ -791,7 +943,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     return list;
   }, [rawActiveMessages, pendingDelete, activeFriend, bookmarksOnly, bookmarkedMsgIdsByPeer]);
 
-  const activeDraft = activeFriend ? draftsByPeer[activeFriend.watcherId] ?? "" : "";
+  const activeDraft = editingMsg
+    ? editDraft
+    : activeFriend
+      ? draftsByPeer[activeFriend.watcherId] ?? ""
+      : "";
   const isPeerTyping = Boolean(activeFriend?.typingAt);
 
   const sortedFriends = useMemo(() => {
@@ -822,6 +978,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   }, [friends, hubFilter, hubSearch, friendPrefsByPeer]);
 
   const onlineCount = useMemo(() => friends.filter((f) => f.online).length, [friends]);
+  const inPartyCount = useMemo(
+    () => friends.filter((f) => f.online && f.inRoom).length,
+    [friends],
+  );
+  const unreadFriendsCount = useMemo(
+    () => friends.filter((f) => f.unreadCount > 0).length,
+    [friends],
+  );
+  const showFilterTabs =
+    onlineCount > 0 || inPartyCount > 0 || unreadFriendsCount > 0 || hubFilter !== "all";
 
   const currentRoomId = useMemo(() => {
     const clean = roomCode.trim();
@@ -887,7 +1053,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     maybeMarkRead();
     window.addEventListener("focus", maybeMarkRead);
     return () => window.removeEventListener("focus", maybeMarkRead);
-  }, [activeFriend?.watcherId, activeMessages.length, markThreadRead]);
+  }, [activeFriend?.watcherId, activeFriend?.online, activeMessages.length, markThreadRead]);
 
   // Commit any pending delete when switching peers or unmounting
   const commitPendingDelete = (item: { peerId: string; msg: DirectMessageEntry; timer: number } | null) => {
@@ -912,6 +1078,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setRevealedSpoilers({});
     setReplyingToMsg(null);
     setEditingMsg(null);
+    setEditDraft("");
     setEmojiPickerOpen(false);
     setReactingToMsgId(null);
     setPeerMenuOpen(false);
@@ -928,9 +1095,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setPendingImage(null);
     setProfileCardOpen(false);
     setMediaErr(null);
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
+    cancelVoiceRecord();
     scrollAnchorRef.current = null;
     prevMsgLenRef.current = 0;
     wasAtBottomRef.current = true;
@@ -988,22 +1153,35 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   // LIFO Escape priority inside Friends & DMs before bubbling to close the drawer
   useEffect(() => {
     const hasInnerLayer =
+      Boolean(lightboxUrl) ||
+      Boolean(externalLinkConfirm) ||
       Boolean(contextMenu) ||
       Boolean(friendContextMenu) ||
       Boolean(reactingToMsgId) ||
       threadSearchOpen ||
+      stickerPickerOpen ||
       emojiPickerOpen ||
       peerMenuOpen ||
+      watchStatsOpen ||
       quietMenuOpen ||
       privacyMenuOpen ||
+      attachMenuOpen ||
       Boolean(replyingToMsg || editingMsg) ||
       addExpanded ||
       Boolean(activeChatPeerId);
-    if (!hasInnerLayer) return;
+    if (!hasInnerLayer || profileCardOpen || qrModalOpen || squadsModalOpen) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopPropagation();
+      if (lightboxUrl) {
+        setLightboxUrl(null);
+        return;
+      }
+      if (externalLinkConfirm) {
+        setExternalLinkConfirm(null);
+        return;
+      }
       if (contextMenu || friendContextMenu) {
         setContextMenu(null);
         setFriendContextMenu(null);
@@ -1019,16 +1197,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         setThreadSearchResults(null);
         return;
       }
-      if (emojiPickerOpen || peerMenuOpen || quietMenuOpen || privacyMenuOpen) {
+      if (stickerPickerOpen) {
+        setStickerPickerOpen(false);
+        return;
+      }
+      if (emojiPickerOpen || peerMenuOpen || watchStatsOpen || quietMenuOpen || privacyMenuOpen || attachMenuOpen) {
         setEmojiPickerOpen(false);
         setPeerMenuOpen(false);
+        setWatchStatsOpen(false);
         setQuietMenuOpen(false);
         setPrivacyMenuOpen(false);
+        setAttachMenuOpen(false);
         return;
       }
       if (replyingToMsg || editingMsg) {
-        if (editingMsg && activeFriend) {
-          setDraft(activeFriend.watcherId, "");
+        if (editingMsg) {
+          setEditDraft("");
         }
         setEditingMsg(null);
         setReplyingToMsg(null);
@@ -1045,21 +1229,27 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [
+    profileCardOpen,
+    qrModalOpen,
+    squadsModalOpen,
+    lightboxUrl,
+    externalLinkConfirm,
     contextMenu,
     friendContextMenu,
     reactingToMsgId,
     threadSearchOpen,
+    stickerPickerOpen,
     emojiPickerOpen,
     peerMenuOpen,
+    watchStatsOpen,
     quietMenuOpen,
     privacyMenuOpen,
+    attachMenuOpen,
     replyingToMsg,
     editingMsg,
-    activeFriend,
     addExpanded,
     activeChatPeerId,
     openChat,
-    setDraft,
   ]);
 
   // Dismiss context menus on outside click
@@ -1133,10 +1323,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       const updated = useFriendsStore.getState().myHandle;
       if (updated) {
         void navigator.clipboard?.writeText(updated);
-        pushNote("success", `Tag reset to ${updated} (copied)`);
+        pushNote(
+          "success",
+          isAr
+            ? `تم تغيير معرّف الصديق إلى ${updated} (تم النسخ)`
+            : `Tag reset to ${updated} (copied)`,
+        );
       }
     } else {
-      setAddFeedback({ ok: false, text: "Could not reset tag — check your connection." });
+      setAddFeedback({
+        ok: false,
+        text: isAr
+          ? "تعذّر تغيير معرّف الصديق — تحقّق من اتصالك."
+          : "Could not reset tag — check your connection.",
+      });
     }
   };
 
@@ -1154,8 +1354,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         .push(
           "warn",
           action === "accept"
-            ? "Could not accept friend request — check your connection or friend limit."
-            : "Could not update friend request — check your connection.",
+            ? isAr
+              ? "تعذّر قبول طلب الصداقة — تحقّق من الاتصال أو حد الأصدقاء."
+              : "Could not accept friend request — check your connection or friend limit."
+            : isAr
+              ? "تعذّر تحديث طلب الصداقة — تحقّق من اتصالك."
+              : "Could not update friend request — check your connection.",
         );
     }
   };
@@ -1170,7 +1374,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     setAddBusy(false);
     if (res.ok) {
       setAddInput("");
-      setAddFeedback({ ok: true, text: "Friend request sent!" });
+      setAddFeedback({
+        ok: true,
+        text: isAr ? "تم إرسال طلب الصداقة!" : "Friend request sent!",
+      });
     } else {
       setAddFeedback({ ok: false, text: mapFriendErrorReason(res.reason) });
     }
@@ -1182,16 +1389,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!text) return;
 
     if (editingMsg) {
+      if (text === editingMsg.text.trim()) {
+        setEditingMsg(null);
+        setEditDraft("");
+        return;
+      }
       const ok = editDirectMessage(activeFriend.watcherId, editingMsg.id, text);
       if (ok) {
         setEditingMsg(null);
-        setDraft(activeFriend.watcherId, "");
+        setEditDraft("");
       }
       return;
     }
 
     const replyId = replyingToMsg?.id;
     setDraft(activeFriend.watcherId, "");
+    notifyTyping(activeFriend.watcherId, false);
     setReplyingToMsg(null);
     setEmojiPickerOpen(false);
     wasAtBottomRef.current = true;
@@ -1214,11 +1427,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
   const handleComposerChange = (value: string) => {
     if (!activeFriend) return;
+    if (editingMsg) {
+      setEditDraft(value);
+      return;
+    }
     setDraft(activeFriend.watcherId, value);
     const now = Date.now();
-    if (value.trim() && !editingMsg && now - lastTypingPingRef.current > 2400) {
+    if (!value.trim()) {
+      lastTypingPingRef.current = 0;
+      notifyTyping(activeFriend.watcherId, false);
+    } else if (now - lastTypingPingRef.current > 2400) {
       lastTypingPingRef.current = now;
-      notifyTyping(activeFriend.watcherId);
+      notifyTyping(activeFriend.watcherId, true);
     }
   };
 
@@ -1226,7 +1446,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!activeFriend) return;
     pushRecentEmoji(emoji);
     const input = composerRef.current;
-    const current = draftsByPeer[activeFriend.watcherId] ?? "";
+    const current = editingMsg ? editDraft : draftsByPeer[activeFriend.watcherId] ?? "";
     const start = input?.selectionStart ?? current.length;
     const end = input?.selectionEnd ?? current.length;
     const next = `${current.slice(0, start)}${emoji}${current.slice(end)}`;
@@ -1257,9 +1477,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       if (editingMsg) {
         e.stopPropagation();
         setEditingMsg(null);
-        if (activeFriend) {
-          setDraft(activeFriend.watcherId, "");
-        }
+        setEditDraft("");
       } else if (replyingToMsg) {
         e.stopPropagation();
         setReplyingToMsg(null);
@@ -1279,7 +1497,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     if (!activeFriend || !msg.isSelf || msg.kind !== "text") return;
     setReplyingToMsg(null);
     setEditingMsg(msg);
-    setDraft(activeFriend.watcherId, msg.text);
+    setEditDraft(msg.text);
     setContextMenu(null);
     setTimeout(() => composerRef.current?.focus(), 20);
   };
@@ -1324,9 +1542,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
     const subtitle = activeFriend.online
       ? activeFriend.inRoom
         ? activeFriend.mediaLabel
-          ? `Watching ${activeFriend.mediaLabel}`
-          : "In a party"
-        : "Online"
+          ? isAr
+            ? `يشاهد ${activeFriend.mediaLabel}`
+            : `Watching ${activeFriend.mediaLabel}`
+          : isAr
+            ? "في جلسة مشاهدة"
+            : "In a party"
+        : isAr
+          ? "متصل"
+          : "Online"
       : formatLastSeenShort(activeFriend.lastSeenAt);
 
     return (
@@ -1343,7 +1567,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               "--duo-right-rgb": resolveAvatarAccentRgb(peerAvatar),
             } as CSSProperties
           }
-          className={`ep-dm-header-zone border-b border-white/[0.06] px-3.5 pb-2.5 flex flex-col shrink-0 ${
+          className={`ep-dm-header-zone border-b border-white/[0.06] px-4 pb-2.5 flex flex-col shrink-0 ${
             standalone ? "pt-[52px]" : "pt-2.5"
           }`}
         >
@@ -1352,16 +1576,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <button
               type="button"
               onClick={() => openChat(null)}
-              aria-label="Back to friends"
+              aria-label={isAr ? "العودة للأصدقاء" : "Back to friends"}
               className="ep-bar-icon-btn h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.1] flex items-center justify-center text-secondary hover:text-white cursor-pointer shrink-0"
             >
-              <AppChevronIcon size={13} direction="left" />
+              <AppChevronIcon size={13} direction="left" className="rtl:-scale-x-100" />
             </button>
             <button
               type="button"
               onClick={() => setProfileCardOpen(true)}
-              title="View friend profile & shared watchlist"
-              className="flex items-center gap-2.5 min-w-0 text-left rounded-xl px-1 py-0.5 -ml-1 hover:bg-white/[0.06] transition-colors cursor-pointer"
+              className="flex items-center gap-2.5 min-w-0 text-start rounded-xl px-1 py-0.5 -ms-1 hover:bg-white/[0.06] transition-colors cursor-pointer"
             >
               <FriendAvatar
                 avatarId={peerAvatar}
@@ -1380,10 +1603,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       label={
                         activeFriend.peerMarkedCloseFriend &&
                         (activeFriend.isCloseFriend || friendPrefsByPeer[activeFriend.watcherId]?.closeFriend)
-                          ? "Mutual Close Friends"
+                          ? isAr
+                            ? "أصدقاء مقربون متبادلون"
+                            : "Mutual Close Friends"
                           : activeFriend.peerMarkedCloseFriend
-                            ? "Added you to Close Friends"
-                            : "In your Close Friends"
+                            ? isAr
+                              ? "أضافك للأصدقاء المقربين"
+                              : "Added you to Close Friends"
+                            : isAr
+                              ? "في أصدقائك المقربين"
+                              : "In your Close Friends"
                       }
                     >
                       <AppCloseFriendStarIcon
@@ -1404,13 +1633,23 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </button>
           </div>
 
-          <div ref={peerMenuRef} className="flex items-center gap-1 shrink-0 relative">
+          <div ref={peerMenuRef} className="flex items-center gap-0.5 shrink-0 relative">
             {(bookmarkedMsgIdsByPeer[activeFriend.watcherId]?.length ?? 0) > 0 && (
-              <GlassHoverTip label={bookmarksOnly ? "Show all messages" : "Saved bookmarks"}>
+              <GlassHoverTip
+                label={
+                  bookmarksOnly
+                    ? isAr
+                      ? "عرض كل الرسائل"
+                      : "Show all messages"
+                    : isAr
+                      ? "الرسائل المحفوظة"
+                      : "Saved bookmarks"
+                }
+              >
                 <button
                   type="button"
                   onClick={() => setBookmarksOnly((v) => !v)}
-                  aria-label="Filter bookmarked messages"
+                  aria-label={isAr ? "تصفية الرسائل المحفوظة" : "Filter bookmarked messages"}
                   className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
                     bookmarksOnly ? "text-warn bg-warn/15" : "text-secondary hover:text-white"
                   }`}
@@ -1421,17 +1660,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             )}
             {watchStats && watchStats.totalSeconds >= 60 && (
               <GlassHoverTip
-                label="Watched together"
+                label={isAr ? "شاهدتما معاً" : "Watched together"}
                 detail={formatWatchTogetherDuration(watchStats.totalSeconds)}
               >
                 <button
+                  ref={watchStatsBtnRef}
                   type="button"
                   onClick={() => {
                     setPeerMenuOpen(false);
                     setWatchStatsOpen((v) => !v);
                   }}
-                  aria-label="Watched together"
-                  className={`h-7 w-7 inline-flex items-center justify-center cursor-pointer transition-colors ${
+                  aria-label={isAr ? "شاهدتما معاً" : "Watched together"}
+                  className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer transition-colors ${
                     watchStatsOpen ? "text-accent-bright" : "text-secondary hover:text-white"
                   }`}
                 >
@@ -1442,66 +1682,94 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
             {/* Contextual Action: Ask to join 👋 if peer is in room, else Invite if we are in room */}
             {activeFriend.online && activeFriend.inRoom && (
-              <button
-                type="button"
-                disabled={activeKnockCooldownMs > 0}
-                onClick={() => {
-                  if (sendKnock(activeFriend.watcherId)) {
-                    setKnockNowMs(Date.now());
-                  }
-                }}
-                className="ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60"
-                title={
+              <GlassHoverTip
+                label={
                   activeKnockCooldownMs > 0
-                    ? `Wait ${Math.ceil(activeKnockCooldownMs / 1000)}s`
-                    : `Ask ${activeFriend.username} to invite you`
+                    ? isAr
+                      ? `انتظر ${Math.ceil(activeKnockCooldownMs / 1000)} ث`
+                      : `Wait ${Math.ceil(activeKnockCooldownMs / 1000)}s`
+                    : isAr
+                      ? `اطلب من ${activeFriend.username} دعوتك`
+                      : `Ask ${activeFriend.username} to invite you`
                 }
               >
-                <AppHandWaveKnockIcon size={12} className="text-accent-bright" />
-                <span>
-                  {activeKnockCooldownMs > 0
-                    ? `Knocked (${Math.ceil(activeKnockCooldownMs / 1000)}s)`
-                    : "Join"}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  disabled={activeKnockCooldownMs > 0}
+                  onClick={() => {
+                    if (sendKnock(activeFriend.watcherId)) {
+                      setKnockNowMs(Date.now());
+                    }
+                  }}
+                  className="ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                >
+                  <AppHandWaveKnockIcon size={12} className="text-accent-bright" />
+                  <span>
+                    {activeKnockCooldownMs > 0
+                      ? isAr
+                        ? `تم الطلب (${Math.ceil(activeKnockCooldownMs / 1000)}ث)`
+                        : `Knocked (${Math.ceil(activeKnockCooldownMs / 1000)}s)`
+                      : isAr
+                        ? "انضمام"
+                        : "Join"}
+                  </span>
+                </button>
+              </GlassHoverTip>
             )}
 
-            {(!activeFriend.inRoom || !activeFriend.online || !inActiveRoom) && (
-              <button
-                type="button"
-                title={
+            {(!activeFriend.inRoom || !activeFriend.online) && (
+              <GlassHoverTip
+                label={
                   inActiveRoom
-                    ? `Invite ${activeFriend.username} to this party`
-                    : `Start a watch party and invite ${activeFriend.username}`
+                    ? isAr
+                      ? `دعوة ${activeFriend.username} لهذه الجلسة`
+                      : `Invite ${activeFriend.username} to this party`
+                    : isAr
+                      ? `ابدأ جلسة مشاهدة وادعُ ${activeFriend.username}`
+                      : `Start a watch party and invite ${activeFriend.username}`
                 }
-                onClick={() => {
-                  void sendPartyInviteInDm(activeFriend.watcherId).then((ok) => {
-                    if (ok) {
-                      setInviteSentPeerId(activeFriend.watcherId);
-                      setTimeout(
-                        () =>
-                          setInviteSentPeerId((prev) =>
-                            prev === activeFriend.watcherId ? null : prev,
-                          ),
-                        2000,
-                      );
-                    }
-                  });
-                }}
-                className="ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer"
               >
-                {inviteSentPeerId === activeFriend.watcherId ? (
-                  <>
-                    <AppCheckIcon size={11} className="text-ok" />
-                    <span>Sent</span>
-                  </>
-                ) : (
-                  <>
-                    <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
-                    <span>{inActiveRoom ? "Invite" : "Party"}</span>
-                  </>
-                )}
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void sendPartyInviteInDm(activeFriend.watcherId).then((ok) => {
+                      if (ok) {
+                        setInviteSentPeerId(activeFriend.watcherId);
+                        setTimeout(
+                          () =>
+                            setInviteSentPeerId((prev) =>
+                              prev === activeFriend.watcherId ? null : prev,
+                            ),
+                          2000,
+                        );
+                      }
+                    });
+                  }}
+                  className="ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer whitespace-nowrap"
+                >
+                  {inviteSentPeerId === activeFriend.watcherId ? (
+                    <>
+                      <AppCheckIcon size={11} className="text-ok" />
+                      <span>{isAr ? "أُرسلت" : "Sent"}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
+                      {!(activeFriend.online && activeFriend.inRoom) && (
+                        <span>
+                          {inActiveRoom
+                            ? isAr
+                              ? "دعوة"
+                              : "Invite"
+                            : isAr
+                              ? "جلسة"
+                              : "Party"}
+                        </span>
+                      )}
+                    </>
+                  )}
+                </button>
+              </GlassHoverTip>
             )}
 
             <button
@@ -1510,7 +1778,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 setWatchStatsOpen(false);
                 setPeerMenuOpen((v) => !v);
               }}
-              aria-label="Friend actions"
+              aria-label={isAr ? "خيارات الصديق" : "Friend actions"}
               className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
             >
               <AppMoreHorizontalIcon size={14} />
@@ -1520,7 +1788,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <div
                 className={`ep-glass-submenu ${
                   peerMenuPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-                } absolute right-0 top-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl`}
+                } absolute end-0 top-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl`}
               >
                 <button
                   type="button"
@@ -1529,10 +1797,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setThreadSearchOpen((v) => !v);
                     requestAnimationFrame(() => threadSearchInputRef.current?.focus());
                   }}
-                  className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
                 >
                   <AppSearchIcon size={13} className="text-secondary" />
-                  <span>{threadSearchOpen ? "Hide search" : "Search messages"}</span>
+                  <span>
+                    {threadSearchOpen
+                      ? isAr
+                        ? "إخفاء البحث"
+                        : "Hide search"
+                      : isAr
+                        ? "بحث في الرسائل"
+                        : "Search messages"}
+                  </span>
                 </button>
                 {inActiveRoom && activeFriend.online && activeFriend.inRoom && (
                   <button
@@ -1541,10 +1817,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       setPeerMenuOpen(false);
                       void sendPartyInviteInDm(activeFriend.watcherId);
                     }}
-                    className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                    className="w-full px-2.5 py-2 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
                   >
                     <AppWatchInviteTicketIcon size={13} className="text-accent-bright" />
-                    <span>Invite to my room</span>
+                    <span>{isAr ? "دعوة إلى غرفتي" : "Invite to my room"}</span>
                   </button>
                 )}
                 <button
@@ -1554,10 +1830,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setFriendPref(activeFriend.watcherId, { muted: !curMuted });
                     setPeerMenuOpen(false);
                   }}
-                  className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
                 >
                   <AppMuteFriendIcon size={13} muted={!friendPrefsByPeer[activeFriend.watcherId]?.muted} className="text-muted" />
-                  <span>{friendPrefsByPeer[activeFriend.watcherId]?.muted ? "Unmute notifications" : "Mute notifications"}</span>
+                  <span>
+                    {friendPrefsByPeer[activeFriend.watcherId]?.muted
+                      ? isAr
+                        ? "إلغاء الكتم"
+                        : "Unmute notifications"
+                      : isAr
+                        ? "كتم الإشعارات"
+                        : "Mute notifications"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1565,10 +1849,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setPeerMenuOpen(false);
                     markThreadUnread(activeFriend.watcherId);
                   }}
-                  className="w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                  className="w-full px-2.5 py-2 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
                 >
                   <AppMarkUnreadIcon size={13} className="text-muted" />
-                  <span>Mark as unread</span>
+                  <span>{isAr ? "تحديد كغير مقروء" : "Mark as unread"}</span>
                 </button>
                 <button
                   type="button"
@@ -1580,16 +1864,24 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setPeerMenuOpen(false);
                     setConfirmClearChat(false);
                     clearFriendChat(activeFriend.watcherId);
-                    pushNote("info", "Chat history cleared");
+                    pushNote("info", isAr ? "تم مسح سجل الدردشة" : "Chat history cleared");
                   }}
-                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                  className={`w-full px-2.5 py-2 rounded-xl text-start text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
                     confirmClearChat
                       ? "bg-warn/15 text-warn font-medium"
                       : "text-white/90 hover:bg-white/[0.08]"
                   }`}
                 >
                   <AppTrashIcon size={13} className={confirmClearChat ? "text-warn" : "text-muted"} />
-                  <span>{confirmClearChat ? "Confirm clear?" : "Clear chat"}</span>
+                  <span>
+                    {confirmClearChat
+                      ? isAr
+                        ? "تأكيد المسح؟"
+                        : "Confirm clear?"
+                      : isAr
+                        ? "مسح الدردشة"
+                        : "Clear chat"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1602,14 +1894,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setConfirmPeerAction(null);
                     void removeOrBlockFriend(activeFriend.watcherId, false);
                   }}
-                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                  className={`w-full px-2.5 py-2 rounded-xl text-start text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
                     confirmPeerAction === "remove"
                       ? "bg-warn/15 text-warn font-medium"
                       : "text-white/90 hover:bg-white/[0.08]"
                   }`}
                 >
                   <AppUserRemoveIcon size={13} className={confirmPeerAction === "remove" ? "text-warn" : "text-muted"} />
-                  <span>{confirmPeerAction === "remove" ? "Confirm remove?" : "Remove friend"}</span>
+                  <span>
+                    {confirmPeerAction === "remove"
+                      ? isAr
+                        ? "تأكيد الحذف؟"
+                        : "Confirm remove?"
+                      : isAr
+                        ? "إزالة الصديق"
+                        : "Remove friend"}
+                  </span>
                 </button>
                 <button
                   type="button"
@@ -1622,14 +1922,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setConfirmPeerAction(null);
                     void removeOrBlockFriend(activeFriend.watcherId, true);
                   }}
-                  className={`w-full px-2.5 py-2 rounded-xl text-left text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
+                  className={`w-full px-2.5 py-2 rounded-xl text-start text-[12px] flex items-center gap-2 cursor-pointer transition-colors ${
                     confirmPeerAction === "block"
                       ? "bg-bad/20 text-bad font-semibold"
                       : "text-bad hover:bg-bad/10"
                   }`}
                 >
                   <AppShieldBlockIcon size={13} />
-                  <span>{confirmPeerAction === "block" ? "Confirm block?" : "Block user"}</span>
+                  <span>
+                    {confirmPeerAction === "block"
+                      ? isAr
+                        ? "تأكيد الحظر؟"
+                        : "Confirm block?"
+                      : isAr
+                        ? "حظر المستخدم"
+                        : "Block user"}
+                  </span>
                 </button>
               </div>
             )}
@@ -1638,9 +1946,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
           {watchStats && watchStats.totalSeconds >= 60 && (
             <AnimatedCollapse open={watchStatsOpen} variant="liquid" durationMs={260}>
-              <WatchTogetherStatsPopover
+              <div ref={watchStatsPopoverRef}>
+                <WatchTogetherStatsPopover
                 record={watchStats}
-                myName={myUsername || "You"}
+                myName={myUsername || (isAr ? "أنت" : "You")}
                 myAvatarId={myAvatarId}
                 peerName={activeFriend.username}
                 peerAvatarId={peerAvatar}
@@ -1662,7 +1971,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     }
                   });
                 }}
-              />
+                />
+              </div>
             </AnimatedCollapse>
           )}
         </header>
@@ -1671,12 +1981,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         {presenceConnectionState === "offline" && (
           <div className="mx-3.5 mt-2 rounded-xl bg-warn/10 border border-warn/20 px-3 py-1.5 flex items-center gap-2 text-[11px] text-warn shrink-0">
             <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
-            <span>Offline — messages will fail until reconnected</span>
+            <span>
+              {isAr
+                ? "غير متصل — لن تُرسل الرسائل حتى يعود الاتصال"
+                : "Offline — messages will fail until reconnected"}
+            </span>
           </div>
         )}
 
         <AnimatedCollapse open={threadSearchOpen} variant="liquid" durationMs={190}>
-          <div className="px-3.5 pt-2 pb-1 shrink-0 space-y-1.5">
+          <div className="px-4 pt-2 pb-1 shrink-0 space-y-1.5">
             <div className="ep-add-capsule h-8 rounded-full px-3 flex items-center gap-2">
               <AppSearchIcon size={12} className="text-muted shrink-0" />
               <input
@@ -1684,8 +1998,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 type="text"
                 value={threadSearchQuery}
                 onChange={(e) => setThreadSearchQuery(e.target.value)}
-                placeholder="Search in conversation…"
-                aria-label="Search in conversation"
+                placeholder={isAr ? "بحث في المحادثة…" : "Search in conversation…"}
+                aria-label={isAr ? "بحث في المحادثة" : "Search in conversation"}
                 className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-white placeholder:text-muted/70"
               />
               {threadSearchQuery && (
@@ -1695,7 +2009,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setThreadSearchQuery("");
                     setThreadSearchResults(null);
                   }}
-                  aria-label="Clear search"
+                  aria-label={isAr ? "مسح البحث" : "Clear search"}
                   className="text-muted hover:text-white cursor-pointer"
                 >
                   <AppCloseIcon size={10} />
@@ -1705,7 +2019,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             {threadSearchResults !== null && (
               <div className="ep-menu-scroll max-h-36 overflow-y-auto rounded-xl bg-white/[0.04] p-1 space-y-0.5">
                 {threadSearchResults.length === 0 ? (
-                  <div className="px-2.5 py-2 text-[11px] text-muted text-center">No matching messages</div>
+                  <div className="px-2.5 py-2 text-[11px] text-muted text-center">
+                    {isAr ? "لا توجد رسائل مطابقة" : "No matching messages"}
+                  </div>
                 ) : (
                   threadSearchResults.map((res) => (
                     <button
@@ -1719,10 +2035,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           pushNote("info", `${res.sender}: ${res.text.slice(0, 80)}`);
                         }
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] text-left cursor-pointer space-y-0.5"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] text-start cursor-pointer space-y-0.5"
                     >
                       <div className="flex items-center justify-between text-[10px] text-muted">
-                        <span className="font-medium text-white/80">{res.isSelf ? "You" : res.sender}</span>
+                        <span className="font-medium text-white/80">
+                          {res.isSelf ? (isAr ? "أنت" : "You") : res.sender}
+                        </span>
                         <span
                           title={formatChatFullDateTime(res.timestampMs)}
                           className="num"
@@ -1762,7 +2080,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               void loadOlderMessages(activeFriend.watcherId);
             }
           }}
-          className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 pt-3 pb-4"
+          className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto px-4 pt-3 pb-4"
         >
           {activeThread?.hasMore && (
             <div className="text-center pb-2">
@@ -1776,16 +2094,22 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 }}
                 className="ep-bar-pill h-6.5 px-3 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer disabled:opacity-50"
               >
-                {activeThread.loadingMore ? "Loading…" : "Load earlier messages"}
+                {activeThread.loadingMore
+                  ? isAr
+                    ? "جارٍ التحميل…"
+                    : "Loading…"
+                  : isAr
+                    ? "تحميل الرسائل الأقدم"
+                    : "Load earlier messages"}
               </button>
             </div>
           )}
 
           {!activeThread?.loaded && activeMessages.length === 0 ? (
-            <div className="space-y-3 py-4 px-1 animate-pulse">
-              <div className="h-9 w-2/3 rounded-2xl bg-white/[0.05]" />
-              <div className="h-9 w-1/2 rounded-2xl bg-white/[0.07] ml-auto" />
-              <div className="h-12 w-3/4 rounded-2xl bg-white/[0.05]" />
+            <div className="space-y-3 py-4 px-1">
+              <div className="ep-glass-shimmer h-9 w-2/3 rounded-2xl bg-white/[0.055]" />
+              <div className="ep-glass-shimmer h-9 w-1/2 rounded-2xl bg-white/[0.07] ms-auto" />
+              <div className="ep-glass-shimmer h-12 w-3/4 rounded-2xl bg-white/[0.055]" />
             </div>
           ) : activeMessages.length === 0 ? (
             <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center px-6 py-8">
@@ -1796,21 +2120,31 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 inRoom={activeFriend.inRoom}
               />
               <p className="text-[13px] font-medium text-white/90 mt-3">
-                {bookmarksOnly ? "No bookmarked messages" : `Say hi to ${activeFriend.username}`}
+                {bookmarksOnly
+                  ? isAr
+                    ? "لا توجد رسائل محفوظة"
+                    : "No bookmarked messages"
+                  : isAr
+                    ? `سلّم على ${activeFriend.username}`
+                    : `Say hi to ${activeFriend.username}`}
               </p>
               <p className="text-[11.5px] text-muted mt-1 max-w-[220px]">
                 {bookmarksOnly
-                  ? "Bookmark important messages to find them quickly here."
-                  : "Direct messages are private and fast."}
+                  ? isAr
+                    ? "احفظ الرسائل المهمة للوصول إليها بسرعة هنا."
+                    : "Bookmark important messages to find them quickly here."
+                  : isAr
+                    ? "الرسائل الخاصة سريعة وآمنة."
+                    : "Direct messages are private and fast."}
               </p>
               {!bookmarksOnly && (
                 <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void sendDirectMessage(activeFriend.watcherId, "Hey! 👋")}
+                    onClick={() => void sendDirectMessage(activeFriend.watcherId, isAr ? "أهلاً! 👋" : "Hey! 👋")}
                     className="ep-bar-pill ep-press h-7.5 px-3 rounded-full text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
                   >
-                    👋 Say hi
+                    {isAr ? "👋 أهلاً" : "👋 Say hi"}
                   </button>
                   <button
                     type="button"
@@ -1818,7 +2152,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     className="ep-glass-pill ep-press h-7.5 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer"
                   >
                     <AppWatchInviteTicketIcon size={12} className="text-accent-bright" />
-                    <span>Start Watch Party</span>
+                    <span>{isAr ? "بدء جلسة مشاهدة" : "Start Watch Party"}</span>
                   </button>
                 </div>
               )}
@@ -1826,10 +2160,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           ) : (
             groupMessagesByDay(activeMessages).map((dayGroup) => (
               <div key={dayGroup.dayKey} className="relative">
-                <div className="sticky top-1.5 z-20 my-2.5 flex items-center justify-center pointer-events-none select-none">
+                <div className="my-2 flex items-center justify-center select-none">
                   <span
                     title={formatChatFullDate(dayGroup.dayTimestampMs)}
-                    className="ep-chat-day-pill ep-bar-pill pointer-events-auto px-3 py-0.5 rounded-full text-[10.5px] font-medium text-secondary/95 shadow-sm"
+                    className="ep-chat-day-pill px-3 py-0.5 rounded-full text-[10.5px] font-medium text-white/85 shadow-sm"
                   >
                     {formatChatDayLabel(dayGroup.dayTimestampMs)}
                   </span>
@@ -1889,7 +2223,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     <div className="my-2.5 flex items-center gap-2 select-none">
                       <span className="h-px flex-1 bg-accent/35" />
                       <span className="px-2 py-0.5 rounded-full bg-accent/20 text-[10px] font-semibold uppercase tracking-wider text-accent-bright">
-                        New
+                        {isAr ? "جديد" : "New"}
                       </span>
                       <span className="h-px flex-1 bg-accent/35" />
                     </div>
@@ -1920,13 +2254,13 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         <button
                           type="button"
                           onClick={() => scrollToMsg(replyParent.id)}
-                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-left text-[11px] text-secondary truncate cursor-pointer flex items-center gap-1.5 ${
+                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.05] hover:bg-white/[0.09] text-start text-[11px] text-secondary truncate cursor-pointer flex items-center gap-1.5 ${
                             msg.isSelf ? "self-end" : "self-start"
                           }`}
                         >
                           <PlayerReplyIcon size={10} className="text-accent-bright shrink-0" />
                           <span className="font-medium text-white/80 shrink-0">
-                            {replyParent.isSelf ? "You" : activeFriend.username}:
+                            {replyParent.isSelf ? (isAr ? "أنت" : "You") : activeFriend.username}:
                           </span>
                           <span dir="auto" className="truncate">
                             {formatMessagePreview(replyParent) || replyParent.text}
@@ -1936,27 +2270,28 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         <button
                           type="button"
                           onClick={() => void loadOlderMessages(activeFriend.watcherId)}
-                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-left text-[10.5px] text-muted italic truncate cursor-pointer flex items-center gap-1.5 ${
+                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] text-start text-[10.5px] text-muted italic truncate cursor-pointer flex items-center gap-1.5 ${
                             msg.isSelf ? "self-end" : "self-start"
                           }`}
                         >
                           <PlayerReplyIcon size={10} className="text-muted shrink-0" />
-                          <span>Older message · Load earlier</span>
+                          <span>
+                            {isAr ? "رسالة أقدم · تحميل السابق" : "Older message · Load earlier"}
+                          </span>
                         </button>
                       ) : (
                         <div
-                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.035] text-left text-[10.5px] text-muted/80 italic truncate flex items-center gap-1.5 select-none ${
+                          className={`mb-1 max-w-[82%] px-2.5 py-1 rounded-xl bg-white/[0.035] text-start text-[10.5px] text-muted/80 italic truncate flex items-center gap-1.5 select-none ${
                             msg.isSelf ? "self-end" : "self-start"
                           }`}
                         >
                           <PlayerReplyIcon size={10} className="text-muted/70 shrink-0" />
-                          <span>Original message deleted</span>
+                          <span>{isAr ? "تم حذف الرسالة الأصلية" : "Original message deleted"}</span>
                         </div>
                       )
                     )}
 
                     <div
-                      title={formatChatFullDateTime(msg.timestampMs)}
                       className={`relative max-w-[84%] ${msg.isSelf ? "self-end" : "self-start"}`}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -1967,7 +2302,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       <div
                         className={`opacity-0 group-hover/msg:opacity-100 pointer-events-none group-hover/msg:pointer-events-auto transition-opacity duration-150 delay-100 group-hover/msg:delay-0 absolute ${
                           idx === 0 ? "top-full pt-1.5" : "-top-8 pb-2"
-                        } ${msg.isSelf ? "right-0" : "left-0"} z-20`}
+                        } ${msg.isSelf ? "end-0" : "start-0"} z-20`}
                       >
                       <div className="ep-chat-hover-pill h-7 px-1.5 rounded-full flex items-center gap-0.5">
                         {chatQuickReactions.slice(0, 3).map((em) => (
@@ -1982,17 +2317,23 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         ))}
                         <button
                           type="button"
-                          aria-label="More reactions"
-                          onClick={() => setReactingToMsgId((cur) => (cur === msg.id ? null : msg.id))}
+                          aria-label={isAr ? "المزيد من التفاعلات" : "More reactions"}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => {
+                            setEmojiPickerOpen(false);
+                            setStickerPickerOpen(false);
+                            setReactingToMsgId((cur) => (cur === msg.id ? null : msg.id));
+                          }}
                           className="h-5 w-5 rounded-full hover:bg-white/[0.12] text-secondary hover:text-white flex items-center justify-center cursor-pointer"
                         >
                           <AppPlusIcon size={10} />
                         </button>
                         <button
                           type="button"
-                          aria-label="Reply"
+                          aria-label={isAr ? "رد" : "Reply"}
                           onClick={() => {
                             setEditingMsg(null);
+                            setEditDraft("");
                             setReplyingToMsg(msg);
                             composerRef.current?.focus();
                           }}
@@ -2003,7 +2344,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         {msg.isSelf && msg.kind === "text" && (
                           <button
                             type="button"
-                            aria-label="Edit"
+                            aria-label={isAr ? "تعديل" : "Edit"}
                             onClick={() => handleStartEdit(msg)}
                             className="h-5 w-5 rounded-full hover:bg-white/[0.12] text-secondary hover:text-white flex items-center justify-center cursor-pointer"
                           >
@@ -2013,7 +2354,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         {msg.isSelf && (
                           <button
                             type="button"
-                            aria-label="Delete"
+                            aria-label={isAr ? "حذف" : "Delete"}
                             onClick={() => handleScheduleUndoDelete(activeFriend.watcherId, msg)}
                             className="h-5 w-5 rounded-full hover:bg-bad/20 text-secondary hover:text-bad flex items-center justify-center cursor-pointer"
                           >
@@ -2026,7 +2367,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       {msg.kind === "watchTogetherCard" && msg.watchCard ? (
                         <WatchTogetherCard
                           card={msg.watchCard}
-                          myName={myUsername || "You"}
+                          myName={myUsername || (isAr ? "أنت" : "You")}
                           myAvatarId={myAvatarId}
                           peerName={activeFriend.username}
                           peerAvatarId={peerAvatar}
@@ -2055,12 +2396,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         <DmStickerBubble stickerId={msg.stickerId} />
                       ) : (
                         <div
-                          title={`${formatChatFullDateTime(msg.timestampMs)} · Double-click to ❤️`}
+                          title={
+                            isAr
+                              ? `${formatChatFullDateTime(msg.timestampMs)} · نقر مزدوج لـ ❤️`
+                              : `${formatChatFullDateTime(msg.timestampMs)} · Double-click to ❤️`
+                          }
                           onDoubleClick={(e) => {
                             if ((e.target as HTMLElement).closest("button")) return;
                             toggleDmReaction(activeFriend.watcherId, msg.id, "❤️");
                           }}
-                          dir="auto"
                           className={`max-w-full min-w-0 break-words whitespace-pre-wrap select-text ${
                             isJumboEmoji
                               ? `px-1 py-0.5 text-[32px] leading-[1.15] ep-chat-jumbo-in cursor-default ${
@@ -2078,14 +2422,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                                 } ${pulsingMsgId === msg.id ? "ep-chat-target-pulse" : ""}`
                           }`}
                         >
-                          <DmMessageTokens
-                            text={msg.text}
-                            revealedSpoilers={revealedSpoilers}
-                            onRevealSpoiler={(k) =>
-                              setRevealedSpoilers((prev) => ({ ...prev, [k]: !prev[k] }))
-                            }
-                            onOpenExternalLink={handleOpenExternalLink}
-                          />
+                          <div dir="auto" className="[unicode-bidi:isolate]">
+                            <DmMessageTokens
+                              text={msg.text}
+                              revealedSpoilers={revealedSpoilers}
+                              onRevealSpoiler={(k) =>
+                                setRevealedSpoilers((prev) => ({ ...prev, [k]: !prev[k] }))
+                              }
+                              onOpenExternalLink={handleOpenExternalLink}
+                            />
+                          </div>
                           <DmLinkPreviewCard text={msg.text} onOpenUrl={handleOpenExternalLink} />
                         </div>
                       )}
@@ -2103,51 +2449,55 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     {(msg.editedAtMs || isLastSelf || msg.delivery === "failed") && (
                       <div
                         className={`mt-0.5 flex items-center gap-1.5 text-[10px] text-muted select-none ${
-                          msg.isSelf ? "justify-end pr-0.5" : "justify-start pl-0.5"
+                          msg.isSelf ? "justify-end pe-0.5" : "justify-start ps-0.5"
                         }`}
                       >
                         {msg.editedAtMs && (
-                          <span title={`Edited ${formatChatFullDateTime(msg.editedAtMs)}`}>
-                            Edited
+                          <span title={`${isAr ? "تم التعديل" : "Edited"} ${formatChatFullDateTime(msg.editedAtMs)}`}>
+                            {isAr ? "معدّل" : "Edited"}
                           </span>
                         )}
                         {msg.delivery === "failed" && (
                           <span className="inline-flex items-center gap-1.5">
-                            <span className="text-bad">Failed to send</span>
+                            <span className="text-bad">
+                              {isAr ? "فشل الإرسال" : "Failed to send"}
+                            </span>
                             <button
                               type="button"
                               onClick={() => void retryDirectMessage(activeFriend.watcherId, msg.id)}
                               className="inline-flex items-center gap-0.5 text-accent-bright hover:text-white cursor-pointer font-medium"
                             >
                               <AppRetryCircularIcon size={10} />
-                              <span>Retry</span>
+                              <span>{isAr ? "إعادة" : "Retry"}</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => discardFailedMessage(activeFriend.watcherId, msg.id)}
                               className="text-muted hover:text-bad cursor-pointer"
                             >
-                              Discard
+                              {isAr ? "تجاهل" : "Discard"}
                             </button>
                           </span>
                         )}
                         {isLastSelf && msg.delivery !== "failed" && (
                           <>
-                            {msg.delivery === "sending" && <span>Sending…</span>}
+                            {msg.delivery === "sending" && (
+                              <span>{isAr ? "جارٍ الإرسال…" : "Sending…"}</span>
+                            )}
                             {msg.delivery !== "sending" &&
                               (isPeerSeen ? (
                                 <span className="text-accent-bright/90">
-                                  Seen by {activeFriend.username}
+                                  {isAr ? `قرأها ${activeFriend.username}` : `Seen by ${activeFriend.username}`}
                                 </span>
                               ) : msg.delivery === "queued" ? (
                                 <span className="inline-flex items-center gap-1 text-secondary">
                                   <AppQueuedClockIcon size={10} />
-                                  <span>Sent (Offline)</span>
+                                  <span>{isAr ? "معلّقة (غير متصل)" : "Sent (Offline)"}</span>
                                 </span>
                               ) : (
                                 <span className="inline-flex items-center gap-1">
                                   <PlayerMessageReceiptIcon size={10} />
-                                  <span>Delivered</span>
+                                  <span>{isAr ? "وصلت" : "Delivered"}</span>
                                 </span>
                               ))}
                           </>
@@ -2181,8 +2531,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         {isScrolledUp && (
           <button
             type="button"
-            aria-label="Jump to latest messages"
-            title="Jump to latest"
+            aria-label={isAr ? "الانتقال لآخر الرسائل" : "Jump to latest messages"}
+            title={isAr ? "الانتقال لآخر الرسائل" : "Jump to latest"}
             onClick={() => {
               const el = feedRef.current;
               if (!el) return;
@@ -2195,21 +2545,21 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 markThreadRead(activeFriend.watcherId);
               }
             }}
-            className={`ep-glass-liquid-pill ep-press anim-pop-in absolute bottom-3 right-3.5 z-10 h-8 rounded-full flex items-center justify-center gap-1.5 text-white/90 hover:text-white cursor-pointer ${
+            className={`ep-glass-liquid-pill ep-press anim-pop-in absolute bottom-3 end-3.5 z-10 h-8 rounded-full flex items-center justify-center gap-1.5 text-white/90 hover:text-white cursor-pointer ${
               unseenWhileScrolledUp > 0 ? "px-3" : "w-8"
             }`}
           >
             {unseenWhileScrolledUp > 0 && (
-              <span className="text-[11px] font-semibold text-accent-bright num">
-                {unseenWhileScrolledUp} new
+              <span className="text-[11px] font-semibold text-accent-bright num whitespace-nowrap">
+                {isAr ? `${unseenWhileScrolledUp} جديد` : `${unseenWhileScrolledUp} new`}
               </span>
             )}
             <AppChevronIcon size={14} direction="down" />
           </button>
         )}
         {pendingDelete && activeFriend && pendingDelete.peerId === activeFriend.watcherId && (
-          <div className="absolute bottom-3 left-3.5 z-10 ep-glass-submenu anim-pop-in h-8 px-3 rounded-full inline-flex items-center gap-2 text-[11.5px] shadow-xl">
-            <span className="text-secondary">Message deleted</span>
+          <div className="absolute bottom-3 start-3.5 z-10 ep-glass-submenu anim-pop-in h-8 px-3 rounded-full inline-flex items-center gap-2 text-[11.5px] shadow-xl">
+            <span className="text-secondary">{isAr ? "تم حذف الرسالة" : "Message deleted"}</span>
             <button
               type="button"
               onClick={() => {
@@ -2217,10 +2567,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 setPendingDelete(null);
                 playSoundCue("dmDeleteUndo");
               }}
-              className="inline-flex items-center gap-1 font-semibold text-accent-bright hover:text-white cursor-pointer"
+              className="inline-flex items-center gap-1 font-semibold text-accent-bright hover:text-white cursor-pointer whitespace-nowrap"
             >
               <AppUndoArrowIcon size={12} />
-              <span>Undo</span>
+              <span>{isAr ? "تراجع" : "Undo"}</span>
             </button>
           </div>
         )}
@@ -2230,7 +2580,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         {isPeerRemoved ? (
           <div className="px-4 pb-5 pt-2.5 shrink-0">
             <div className="rounded-2xl bg-white/[0.04] border border-white/[0.06] px-3.5 py-2.5 text-center text-[11.5px] text-muted">
-              You are no longer friends — conversation is read-only.
+              {isAr
+                ? "لم تعودا صديقين — المحادثة للقراءة فقط."
+                : "You are no longer friends — conversation is read-only."}
             </div>
           </div>
         ) : (
@@ -2241,14 +2593,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 {editingMsg ? (
                   <>
                     <AppEditIcon size={11} className="text-accent-bright shrink-0" />
-                    <span className="text-accent-bright font-medium shrink-0">Editing:</span>
+                    <span className="text-accent-bright font-medium shrink-0">
+                      {isAr ? "تعديل:" : "Editing:"}
+                    </span>
                     <span dir="auto" className="text-secondary truncate">{editingMsg.text}</span>
                   </>
                 ) : replyingToMsg ? (
                   <>
                     <PlayerReplyIcon size={11} className="text-accent-bright shrink-0" />
                     <span className="text-accent-bright font-medium shrink-0">
-                      {replyingToMsg.isSelf ? "You" : activeFriend.username}:
+                      {replyingToMsg.isSelf ? (isAr ? "أنت" : "You") : activeFriend.username}:
                     </span>
                     <span dir="auto" className="text-secondary truncate">
                       {formatMessagePreview(replyingToMsg) || replyingToMsg.text}
@@ -2258,13 +2612,13 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               </div>
               <button
                 type="button"
-                aria-label="Cancel"
+                aria-label={isAr ? "إلغاء" : "Cancel"}
                 onClick={() => {
-                  setEditingMsg(null);
-                  setReplyingToMsg(null);
-                  if (editingMsg && activeFriend) {
-                    setDraft(activeFriend.watcherId, "");
+                  if (editingMsg) {
+                    setEditingMsg(null);
+                    setEditDraft("");
                   }
+                  setReplyingToMsg(null);
                 }}
                 className="text-muted hover:text-white cursor-pointer shrink-0"
               >
@@ -2273,11 +2627,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             </div>
           </AnimatedCollapse>
 
-          {(emojiPresence.mounted || Boolean(reactingToMsgId)) && (
+          {emojiPresence.mounted && (
             <div
               className={`ep-glass-submenu ${
-                emojiPresence.exiting && !reactingToMsgId ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-              } absolute bottom-18 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl`}
+                emojiPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              } absolute bottom-full mb-2 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl`}
             >
               <EmojiPickerTray
                 onSelectEmoji={(em) => {
@@ -2288,15 +2642,19 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     handleInsertEmoji(em);
                   }
                 }}
-                categoryAriaLabel="Friend chat emoji category"
+                categoryAriaLabel={isAr ? "فئة رموز الدردشة" : "Friend chat emoji category"}
                 searchInputId="dm-emoji-search"
                 searchInputName="dmEmojiSearch"
               />
             </div>
           )}
 
-          {stickerPickerOpen && (
-            <div className="ep-glass-submenu anim-pop-in absolute bottom-18 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl">
+          {stickerPresence.mounted && (
+            <div
+              className={`ep-glass-submenu ${
+                stickerPresence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+              } absolute bottom-full mb-2 left-4 right-4 z-30 p-2.5 rounded-2xl shadow-xl`}
+            >
               <div className="grid grid-cols-4 gap-1.5">
                 {DM_MOVIE_STICKERS.map((st) => (
                   <button
@@ -2323,12 +2681,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 <div className="flex flex-1 items-center gap-2 min-w-0">
                   <img
                     src={pendingImage.objectUrl}
-                    alt="Pending upload"
+                    alt={isAr ? "صورة معلّقة للرفع" : "Pending upload"}
                     className={`h-10 w-10 rounded-lg object-cover ${pendingImage.spoiler ? "blur-sm" : ""}`}
                   />
                   <div className="min-w-0">
                     <div className="text-[11px] font-medium text-white truncate">
-                      Ephemeral Photo · {Math.round(pendingImage.byteLen / 1024)} KB
+                      {isAr
+                        ? `صورة مؤقتة · ${Math.round(pendingImage.byteLen / 1024)} KB`
+                        : `Ephemeral Photo · ${Math.round(pendingImage.byteLen / 1024)} KB`}
                     </div>
                     <button
                       type="button"
@@ -2340,7 +2700,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       }`}
                     >
                       <AppSpoilerBlurIcon size={10} />
-                      <span>{pendingImage.spoiler ? "Spoiler ON" : "Mark as Spoiler"}</span>
+                      <span>
+                        {pendingImage.spoiler
+                          ? isAr
+                            ? "تحذير حرق مفعّل"
+                            : "Spoiler ON"
+                          : isAr
+                            ? "تحديد كحرق"
+                            : "Mark as Spoiler"}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -2362,14 +2730,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         },
                       });
                     }}
-                    className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
+                    className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer whitespace-nowrap"
                   >
-                    Send Photo
+                    {isAr ? "إرسال الصورة" : "Send Photo"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setPendingImage(null)}
-                    aria-label="Cancel photo"
+                    aria-label={isAr ? "إلغاء الصورة" : "Cancel photo"}
                     className="h-7 w-7 rounded-full hover:bg-white/[0.08] flex items-center justify-center text-muted hover:text-white cursor-pointer"
                   >
                     <AppCloseIcon size={10} />
@@ -2413,53 +2781,59 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               data-expanded={composerExpanded || Boolean(replyingToMsg || editingMsg) ? "true" : "false"}
               className="ep-chat-composer-surface flex-1 min-w-0 flex items-end gap-1 p-1.5"
             >
-              <button
-                type="button"
-                aria-label="Emojis"
-                aria-pressed={emojiPickerOpen}
-                title="Emoji"
-                onClick={() => {
-                  setStickerPickerOpen(false);
-                  setEmojiPickerOpen((v) => !v);
-                }}
-                className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
-                  emojiPickerOpen
-                    ? "text-accent-soft bg-white/[0.09]"
-                    : "text-muted hover:text-white hover:bg-white/[0.06]"
-                }`}
-              >
-                <PlayerSmileIcon size={15} />
-              </button>
-              <div ref={attachMenuRef} className="relative shrink-0">
+              <GlassHoverTip label={isAr ? "رموز تعبيرية" : "Emoji"}>
                 <button
                   type="button"
-                  aria-label="More attachments"
-                  aria-expanded={attachMenuOpen}
-                  title="Send photo or Movie Stickers"
+                  aria-label={isAr ? "رموز تعبيرية" : "Emojis"}
+                  aria-pressed={emojiPickerOpen}
                   onClick={() => {
-                    setEmojiPickerOpen(false);
-                    setAttachMenuOpen((v) => !v);
+                    setStickerPickerOpen(false);
+                    setEmojiPickerOpen((v) => !v);
                   }}
                   className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
-                    attachMenuOpen || stickerPickerOpen
+                    emojiPickerOpen
                       ? "text-accent-soft bg-white/[0.09]"
                       : "text-muted hover:text-white hover:bg-white/[0.06]"
                   }`}
                 >
-                  <AppPlusIcon size={14} />
+                  <PlayerSmileIcon size={15} />
                 </button>
-                {attachMenuOpen && (
-                  <div className="ep-glass-submenu anim-pop-in absolute left-0 bottom-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl space-y-0.5">
+              </GlassHoverTip>
+              <div ref={attachMenuRef} className="relative shrink-0">
+                <GlassHoverTip label={isAr ? "إرسال صورة أو ملصقات أفلام" : "Send photo or Movie Stickers"}>
+                  <button
+                    type="button"
+                    aria-label={isAr ? "مرفقات إضافية" : "More attachments"}
+                    aria-expanded={attachMenuOpen}
+                    onClick={() => {
+                      setEmojiPickerOpen(false);
+                      setAttachMenuOpen((v) => !v);
+                    }}
+                    className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
+                      attachMenuOpen || stickerPickerOpen
+                        ? "text-accent-soft bg-white/[0.09]"
+                        : "text-muted hover:text-white hover:bg-white/[0.06]"
+                    }`}
+                  >
+                    <AppPlusIcon size={14} />
+                  </button>
+                </GlassHoverTip>
+                {attachMenuPresence.mounted && (
+                  <div
+                    className={`ep-glass-submenu ${
+                      attachMenuPresence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+                    } absolute start-0 bottom-9 z-40 w-44 rounded-2xl p-1.5 shadow-xl space-y-0.5`}
+                  >
                     <button
                       type="button"
                       onClick={() => {
                         setAttachMenuOpen(false);
                         fileInputRef.current?.click();
                       }}
-                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:text-white flex items-center gap-2 cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-start text-[12px] text-white/90 hover:text-white flex items-center gap-2 cursor-pointer"
                     >
                       <AppPlusIcon size={13} className="text-accent-soft shrink-0" />
-                      <span>Send photo</span>
+                      <span>{isAr ? "إرسال صورة" : "Send photo"}</span>
                     </button>
                     <button
                       type="button"
@@ -2468,10 +2842,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         setEmojiPickerOpen(false);
                         setStickerPickerOpen((v) => !v);
                       }}
-                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-left text-[12px] text-white/90 hover:text-white flex items-center gap-2 cursor-pointer"
+                      className="ep-menu-row ep-press w-full px-2.5 py-2 rounded-xl text-start text-[12px] text-white/90 hover:text-white flex items-center gap-2 cursor-pointer"
                     >
                       <AppStickerSparkIcon size={13} className="text-accent-soft shrink-0" />
-                      <span>Movie Stickers</span>
+                      <span>{isAr ? "ملصقات أفلام" : "Movie Stickers"}</span>
                     </button>
                   </div>
                 )}
@@ -2483,6 +2857,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 value={activeDraft}
                 maxLength={1000}
                 onChange={(e) => handleComposerChange(e.target.value)}
+                onBlur={() => {
+                  if (activeFriend && !editingMsg) {
+                    lastTypingPingRef.current = 0;
+                    notifyTyping(activeFriend.watcherId, false);
+                  }
+                }}
                 onKeyDown={handleComposerKeyDown}
                 onPaste={(e) => {
                   const items = e.clipboardData?.items;
@@ -2500,10 +2880,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 }}
                 placeholder={
                   recordingVoice
-                    ? `Recording voice… ${recordSeconds}s / 30s`
-                    : `Message ${activeFriend.username}`
+                    ? (isAr ? `جارٍ تسجيل صوت… ${recordSeconds}ث / 30ث` : `Recording voice… ${recordSeconds}s / 30s`)
+                    : (isAr ? `راسل ${activeFriend.username}` : `Message ${activeFriend.username}`)
                 }
-                aria-label={`Message ${activeFriend.username}`}
+                aria-label={isAr ? `راسل ${activeFriend.username}` : `Message ${activeFriend.username}`}
                 className={`flex-1 min-w-0 bg-transparent resize-none text-[13.5px] leading-[1.45] py-1 px-0.5 text-primary placeholder:text-muted/65 focus:outline-none max-h-[112px] ep-menu-scroll select-text ${
                   !activeDraft ? "whitespace-nowrap overflow-hidden text-ellipsis" : ""
                 }`}
@@ -2517,14 +2897,41 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   {activeDraft.length}/1000
                 </span>
               )}
+              {recordingVoice && (
+                <button
+                  type="button"
+                  aria-label={isAr ? "إلغاء الرسالة الصوتية" : "Cancel voice note"}
+                  title={isAr ? "إلغاء التسجيل" : "Cancel recording"}
+                  onClick={cancelVoiceRecord}
+                  className="h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer text-muted hover:text-white hover:bg-white/[0.08] transition-colors duration-150"
+                >
+                  <AppCloseIcon size={12} />
+                </button>
+              )}
               <button
                 type="button"
-                aria-label={recordingVoice ? "Stop & send voice note" : "Record voice note"}
-                title={recordingVoice ? "Stop & send (max 30s)" : "Voice note (max 30s)"}
+                aria-label={
+                  recordingVoice
+                    ? isAr
+                      ? "إيقاف وإرسال الرسالة الصوتية"
+                      : "Stop & send voice note"
+                    : isAr
+                      ? "تسجيل رسالة صوتية"
+                      : "Record voice note"
+                }
+                title={
+                  recordingVoice
+                    ? isAr
+                      ? "إيقاف وإرسال (بحد أقصى 30 ثانية)"
+                      : "Stop & send (max 30s)"
+                    : isAr
+                      ? "رسالة صوتية (بحد أقصى 30 ثانية)"
+                      : "Voice note (max 30s)"
+                }
                 onClick={() => void handleToggleVoiceRecord()}
                 className={`h-7 w-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition-colors duration-150 ${
                   recordingVoice
-                    ? "text-bad bg-bad/20 animate-pulse"
+                    ? "text-bad bg-bad/20 ep-rec-halo"
                     : "text-muted hover:text-white hover:bg-white/[0.06]"
                 }`}
               >
@@ -2537,30 +2944,50 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               disabled={!activeDraft.trim()}
               onClick={handleSendComposer}
               data-ready={activeDraft.trim().length > 0 ? "true" : "false"}
-              aria-label={editingMsg ? "Save edit" : "Send message"}
-              title={editingMsg ? "Save" : "Send"}
+              aria-label={
+                editingMsg
+                  ? isAr
+                    ? "حفظ التعديل"
+                    : "Save edit"
+                  : isAr
+                    ? "إرسال الرسالة"
+                    : "Send message"
+              }
+              title={
+                editingMsg
+                  ? isAr
+                    ? "حفظ"
+                    : "Save"
+                  : isAr
+                    ? "إرسال"
+                    : "Send"
+              }
               className={`ep-chat-send-btn h-11 w-11 rounded-full flex items-center justify-center shrink-0 ${
                 activeDraft.trim().length > 0
                   ? "text-white cursor-pointer"
                   : "text-muted/55 cursor-default"
               }`}
             >
-              <PlayerSendIcon size={18} />
+              <PlayerSendIcon size={18} className="rtl:-scale-x-100" />
             </button>
           </div>
         </div>
         )}
 
         {/* Right-click context menu */}
-        {contextMenu &&
+        {contextMenuPresence.mounted &&
+          contextMenuPresence.value &&
           createPortal(
             <div
+              dir={dir}
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                left: Math.max(8, Math.min(contextMenu.x, window.innerWidth - 190)),
-                top: Math.max(8, Math.min(contextMenu.y, window.innerHeight - 210)),
+                left: Math.max(8, Math.min(contextMenuPresence.value.x, window.innerWidth - 190)),
+                top: Math.max(8, Math.min(contextMenuPresence.value.y, window.innerHeight - 210)),
               }}
-              className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
+              className={`ep-glass-submenu fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl ${
+                contextMenuPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              }`}
             >
               <div className="flex items-center justify-between px-1.5 py-1">
                 {chatQuickReactions.slice(0, 5).map((em) => (
@@ -2568,7 +2995,8 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     key={em}
                     type="button"
                     onClick={() => {
-                      toggleDmReaction(activeFriend.watcherId, contextMenu.msg.id, em);
+                      if (!contextMenuPresence.value) return;
+                      toggleDmReaction(activeFriend.watcherId, contextMenuPresence.value.msg.id, em);
                       setContextMenu(null);
                     }}
                     className="h-6 w-6 rounded-full hover:bg-white/[0.12] text-[13px] flex items-center justify-center cursor-pointer"
@@ -2578,9 +3006,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 ))}
                 <button
                   type="button"
-                  aria-label="More reactions"
+                  aria-label={isAr ? "المزيد من التفاعلات" : "More reactions"}
                   onClick={() => {
-                    setReactingToMsgId(contextMenu.msg.id);
+                    if (!contextMenuPresence.value) return;
+                    setReactingToMsgId(contextMenuPresence.value.msg.id);
                     setContextMenu(null);
                   }}
                   className="h-6 w-6 rounded-full hover:bg-white/[0.12] text-secondary hover:text-white flex items-center justify-center cursor-pointer"
@@ -2591,68 +3020,81 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => {
-                  toggleBookmark(activeFriend.watcherId, contextMenu.msg.id);
+                  if (!contextMenuPresence.value) return;
+                  toggleBookmark(activeFriend.watcherId, contextMenuPresence.value.msg.id);
                   setContextMenu(null);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
                 <AppBookmarkStarIcon
                   size={12}
-                  active={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id)}
-                  className={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id) ? "text-warn" : ""}
+                  active={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenuPresence.value.msg.id)}
+                  className={(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenuPresence.value.msg.id) ? "text-warn" : ""}
                 />
                 <span>
-                  {(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenu.msg.id)
-                    ? "Remove bookmark"
-                    : "Bookmark"}
+                  {(bookmarkedMsgIdsByPeer[activeFriend.watcherId] ?? []).includes(contextMenuPresence.value.msg.id)
+                    ? isAr
+                      ? "إزالة من المحفوظات"
+                      : "Remove bookmark"
+                    : isAr
+                      ? "حفظ الرسالة"
+                      : "Bookmark"}
                 </span>
               </button>
               <button
                 type="button"
                 onClick={() => {
+                  if (!contextMenuPresence.value) return;
                   setEditingMsg(null);
-                  setReplyingToMsg(contextMenu.msg);
+                  setEditDraft("");
+                  setReplyingToMsg(contextMenuPresence.value.msg);
                   setContextMenu(null);
                   composerRef.current?.focus();
                 }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
                 <PlayerReplyIcon size={12} />
-                <span>Reply</span>
+                <span>{isAr ? "رد" : "Reply"}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(contextMenu.msg.text);
-                  setContextMenu(null);
-                  pushNote("info", "Message copied");
-                }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
-              >
-                <PartyCopyIcon size={12} />
-                <span>Copy text</span>
-              </button>
-              {contextMenu.msg.isSelf && contextMenu.msg.kind === "text" && (
-                <button
-                  type="button"
-                  onClick={() => handleStartEdit(contextMenu.msg)}
-                  className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
-                >
-                  <AppEditIcon size={12} />
-                  <span>Edit message</span>
-                </button>
-              )}
-              {contextMenu.msg.isSelf && (
+              {Boolean(contextMenuPresence.value.msg.text?.trim()) && (
                 <button
                   type="button"
                   onClick={() => {
-                    handleScheduleUndoDelete(activeFriend.watcherId, contextMenu.msg);
+                    if (!contextMenuPresence.value) return;
+                    void navigator.clipboard?.writeText(contextMenuPresence.value.msg.text);
+                    setContextMenu(null);
+                    pushNote("info", isAr ? "تم نسخ الرسالة" : "Message copied");
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                >
+                  <PartyCopyIcon size={12} />
+                  <span>{isAr ? "نسخ النص" : "Copy text"}</span>
+                </button>
+              )}
+              {contextMenuPresence.value.msg.isSelf && contextMenuPresence.value.msg.kind === "text" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (contextMenuPresence.value) handleStartEdit(contextMenuPresence.value.msg);
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                >
+                  <AppEditIcon size={12} />
+                  <span>{isAr ? "تعديل الرسالة" : "Edit message"}</span>
+                </button>
+              )}
+              {contextMenuPresence.value.msg.isSelf && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!contextMenuPresence.value) return;
+                    handleScheduleUndoDelete(activeFriend.watcherId, contextMenuPresence.value.msg);
                     setContextMenu(null);
                   }}
-                  className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
+                  className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
                 >
                   <AppTrashIcon size={12} />
-                  <span>Delete message</span>
+                  <span>{isAr ? "حذف الرسالة" : "Delete message"}</span>
                 </button>
               )}
             </div>,
@@ -2665,66 +3107,91 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           onClose={() => setProfileCardOpen(false)}
         />
 
-        {lightboxUrl &&
+        {lightboxPresence.mounted &&
+          lightboxPresence.value &&
           createPortal(
             <div
-              onPointerDown={() => setLightboxUrl(null)}
-              className="fixed inset-0 z-[115] bg-black/85 flex items-center justify-center p-6"
+              onPointerDown={() => {
+                if (!lightboxPresence.exiting) setLightboxUrl(null);
+              }}
+              className="fixed inset-0 z-[115] flex items-center justify-center p-6"
             >
+              <div
+                aria-hidden="true"
+                className={`fixed inset-0 bg-black/85 ${
+                  lightboxPresence.exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+                }`}
+              />
               <img
-                src={lightboxUrl}
-                alt="Expanded photo"
+                src={lightboxPresence.value}
+                alt={isAr ? "صورة مكبّرة" : "Expanded photo"}
                 onPointerDown={(e) => e.stopPropagation()}
-                className="max-w-full max-h-full rounded-2xl border border-white/15 shadow-2xl object-contain anim-pop-in"
+                className={`relative z-10 max-w-full max-h-full rounded-2xl border border-white/15 shadow-2xl object-contain ${
+                  lightboxPresence.exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
+                }`}
               />
             </div>,
             document.body,
           )}
 
-        {externalLinkConfirm &&
+        {externalLinkPresence.mounted &&
+          externalLinkPresence.value &&
           createPortal(
             <div
-              onPointerDown={() => setExternalLinkConfirm(null)}
-              className="fixed inset-0 z-[110] bg-black/60 flex items-center justify-center p-4"
+              dir={dir}
+              onPointerDown={() => {
+                if (!externalLinkPresence.exiting) setExternalLinkConfirm(null);
+              }}
+              className="fixed inset-0 z-[110] flex items-center justify-center p-4"
             >
               <div
+                aria-hidden="true"
+                className={`fixed inset-0 bg-black/60 ${
+                  externalLinkPresence.exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+                }`}
+              />
+              <div
                 onPointerDown={(e) => e.stopPropagation()}
-                className="ep-glass-submenu anim-pop-in w-full max-w-[340px] rounded-2xl p-4 shadow-2xl space-y-3"
+                className={`ep-glass-submenu relative z-10 w-full max-w-[340px] rounded-2xl p-4 shadow-2xl space-y-3 ${
+                  externalLinkPresence.exiting ? "anim-modal-out pointer-events-none" : "anim-modal-in"
+                }`}
               >
                 <div className="flex items-center gap-2 text-[13px] font-semibold text-white">
                   <AppExternalLinkSafeIcon size={15} className="text-accent-bright shrink-0" />
-                  <span>Open external link?</span>
+                  <span>{isAr ? "فتح رابط خارجي؟" : "Open external link?"}</span>
                 </div>
                 <div className="rounded-xl bg-white/[0.05] px-3 py-2 space-y-0.5">
                   <div className="text-[11.5px] font-semibold text-accent-soft truncate">
-                    {externalLinkConfirm.host}
+                    {externalLinkPresence.value.host}
                   </div>
                   <div className="text-[11px] text-secondary break-all line-clamp-2">
-                    {externalLinkConfirm.url}
+                    {externalLinkPresence.value.url}
                   </div>
                 </div>
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      void navigator.clipboard?.writeText(externalLinkConfirm.url);
+                      if (!externalLinkPresence.value) return;
+                      void navigator.clipboard?.writeText(externalLinkPresence.value.url);
                       setExternalLinkConfirm(null);
-                      pushNote("info", "Link copied");
+                      pushNote("info", isAr ? "تم نسخ الرابط" : "Link copied");
                     }}
-                    className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+                    className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer whitespace-nowrap"
                   >
-                    Copy Link
+                    {isAr ? "نسخ الرابط" : "Copy Link"}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      const targetUrl = externalLinkConfirm.url;
+                      if (!externalLinkPresence.value) return;
+                      const targetUrl = externalLinkPresence.value.url;
                       setExternalLinkConfirm(null);
                       window.open(targetUrl, "_blank", "noopener,noreferrer");
                     }}
-                    className="ep-glass-primary-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] font-semibold text-white cursor-pointer"
+                    className="ep-glass-primary-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] font-semibold text-white cursor-pointer whitespace-nowrap"
                   >
-                    Open
+                    {isAr ? "فتح" : "Open"}
                   </button>
                 </div>
               </div>
@@ -2736,97 +3203,146 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
   }
 
   // ── FRIENDS HUB VIEW ───────────────────────────────────────────────────
+  const addFriendButton = (
+    <GlassHoverTip
+      label={
+        addExpanded
+          ? isAr
+            ? "إغلاق إضافة صديق"
+            : "Close add friend"
+          : isAr
+            ? "إضافة صديق"
+            : "Add friend"
+      }
+    >
+      <button
+        type="button"
+        onClick={() => {
+          const next = !addExpanded;
+          setAddExpanded(next);
+          setAddFeedback(null);
+          setConfirmRotate(false);
+          setClipboardSuggestion(null);
+          if (next) {
+            requestAnimationFrame(() => addInputRef.current?.focus({ preventScroll: true }));
+            void readClipboardText()
+              .then((clip) => {
+                const trimmedClip = (clip || "").trim();
+                if (!trimmedClip) return;
+                const norm = normalizeFriendHandle(trimmedClip);
+                if (norm) {
+                  const myNorm = normalizeFriendHandle(myHandle);
+                  if (!myNorm || myNorm !== norm) {
+                    setClipboardSuggestion({ raw: trimmedClip, label: norm });
+                  }
+                  return;
+                }
+                const dec = decodeFriendCode(trimmedClip);
+                if (dec) {
+                  setClipboardSuggestion({
+                    raw: trimmedClip,
+                    label: isAr ? "معرّف صديق Epilod" : "Epilod Friend Code",
+                  });
+                }
+              })
+              .catch(() => undefined);
+          }
+        }}
+        aria-label={isAr ? "إضافة صديق" : "Add friend"}
+        className={`ep-press h-7 ${standalone ? "px-2" : "px-2.5"} rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer whitespace-nowrap ${
+          addExpanded
+            ? "ep-glass-primary-pill text-white"
+            : "ep-bar-pill text-secondary hover:text-white"
+        }`}
+      >
+        <AppUserAddIcon size={12} />
+        <span>{isAr ? "إضافة" : "Add"}</span>
+      </button>
+    </GlassHoverTip>
+  );
+
   return (
-    <div key="friends-hub" className="flex-1 min-h-0 flex flex-col relative ep-pane-pop-in">
+    <div key="friends-hub" className="@container flex-1 min-h-0 flex flex-col relative ep-pane-pop-in">
       {/* Header (shown in standalone HomeScreen dock; in WatchRoom, ChatSidebar hosts the top switcher) */}
       <header
-        className={`px-4 pb-2 flex items-center justify-between gap-2 shrink-0 ${
+        className={`px-3.5 pb-2 flex items-center justify-between gap-1.5 shrink-0 ${
           standalone ? "pt-[52px]" : "pt-2.5"
         }`}
       >
-        <div className="flex items-center gap-2 min-w-0">
-          {standalone && (
-            <h2 className="text-[14px] font-semibold text-white tracking-tight">Friends</h2>
-          )}
-          {onlineCount > 0 && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-secondary num">
-              <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
-              <span>{onlineCount} online</span>
-            </span>
+        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+          {standalone ? (
+            <>
+              <h2 className="text-[14px] font-semibold text-white tracking-tight whitespace-nowrap shrink-0">
+                {isAr ? "الأصدقاء" : "Friends"}
+              </h2>
+              {onlineCount > 0 && (
+                <GlassHoverTip
+                  label={isAr ? `${onlineCount} متصل الآن` : `${onlineCount} friends online`}
+                  accent="ok"
+                  className="inline-flex items-center shrink-0"
+                >
+                  <span
+                    aria-label={isAr ? `${onlineCount} متصل` : `${onlineCount} online`}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-medium text-secondary num whitespace-nowrap shrink-0"
+                  >
+                    <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
+                    <span>{onlineCount > 999 ? "999+" : onlineCount}</span>
+                    <span className="hidden @[365px]:inline">
+                      {isAr ? "متصل" : "online"}
+                    </span>
+                  </span>
+                </GlassHoverTip>
+              )}
+            </>
+          ) : (
+            addFriendButton
           )}
         </div>
 
-        <div ref={quietMenuRef} className="flex items-center gap-1 shrink-0 relative">
-          <GlassHoverTip label="Watch Squads">
+        <div ref={quietMenuRef} className="flex items-center gap-0.5 shrink-0 relative">
+          <GlassHoverTip label={isAr ? "مجموعات المشاهدة" : "Watch Squads"}>
             <button
               type="button"
               onClick={() => setSquadsModalOpen(true)}
-              aria-label="Watch Squads"
+              aria-label={isAr ? "مجموعات المشاهدة" : "Watch Squads"}
               className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
             >
               <AppSquadGroupIcon size={14} />
             </button>
           </GlassHoverTip>
           {myHandle && (
-            <GlassHoverTip label="Share QR & Friend Link">
+            <GlassHoverTip label={isAr ? "مشاركة QR ورابط الصديق" : "Share QR & Friend Link"}>
               <button
                 type="button"
                 onClick={() => setQrModalOpen(true)}
-                aria-label="Share QR & Friend Link"
+                aria-label={isAr ? "مشاركة QR ورابط الصديق" : "Share QR & Friend Link"}
                 className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
               >
                 <AppQrCodeCrystalIcon size={13} />
               </button>
             </GlassHoverTip>
           )}
-          <GlassHoverTip label={addExpanded ? "Close add friend" : "Add friend"}>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !addExpanded;
-                setAddExpanded(next);
-                setAddFeedback(null);
-                setConfirmRotate(false);
-                setClipboardSuggestion(null);
-                if (next) {
-                  requestAnimationFrame(() => addInputRef.current?.focus({ preventScroll: true }));
-                  void readClipboardText()
-                    .then((clip) => {
-                      const trimmedClip = (clip || "").trim();
-                      if (!trimmedClip) return;
-                      const norm = normalizeFriendHandle(trimmedClip);
-                      if (norm) {
-                        const myNorm = normalizeFriendHandle(myHandle);
-                        if (!myNorm || myNorm !== norm) {
-                          setClipboardSuggestion({ raw: trimmedClip, label: norm });
-                        }
-                        return;
-                      }
-                      const dec = decodeFriendCode(trimmedClip);
-                      if (dec) {
-                        setClipboardSuggestion({ raw: trimmedClip, label: "Epilod Friend Code" });
-                      }
-                    })
-                    .catch(() => undefined);
-                }
-              }}
-              aria-label="Add friend"
-              className={`ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium transition-all cursor-pointer ${
-                addExpanded
-                  ? "ep-glass-primary-pill text-white"
-                  : "ep-bar-pill text-secondary hover:text-white"
-              }`}
-            >
-              <AppUserAddIcon size={12} />
-              <span>Add</span>
-            </button>
-          </GlassHoverTip>
+          {standalone && addFriendButton}
 
-          <GlassHoverTip label={dmMuted ? "DM popups paused" : dmSoundsMuted ? "DM sounds muted" : "Sound & quiet options"}>
+          <GlassHoverTip
+            label={
+              dmMuted
+                ? isAr
+                  ? "إشعارات الرسائل متوقفة"
+                  : "DM popups paused"
+                : dmSoundsMuted
+                  ? isAr
+                    ? "أصوات الرسائل مكتومة"
+                    : "DM sounds muted"
+                  : isAr
+                    ? "خيارات الصوت والهدوء"
+                    : "Sound & quiet options"
+            }
+          >
             <button
               type="button"
               onClick={() => setQuietMenuOpen((v) => !v)}
-              aria-label="Notification preferences"
+              aria-label={isAr ? "تفضيلات الإشعارات" : "Notification preferences"}
               className={`ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center cursor-pointer ${
                 dmMuted || dmSoundsMuted || quietWhilePlaying ? "text-warn" : "text-secondary hover:text-white"
               }`}
@@ -2839,7 +3355,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Close friends panel"
+              aria-label={isAr ? "إغلاق لوحة الأصدقاء" : "Close friends panel"}
               className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
             >
               <AppCloseIcon size={11} />
@@ -2850,58 +3366,52 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <div
               className={`ep-glass-submenu ${
                 quietPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-              } absolute right-0 top-9 z-40 w-60 rounded-2xl p-2 shadow-xl space-y-1`}
+              } absolute end-0 top-9 z-40 w-60 rounded-2xl p-2 shadow-xl space-y-1`}
             >
               <button
                 type="button"
                 onClick={() => setQuietWhilePlaying(!quietWhilePlaying)}
-                className="w-full px-2.5 py-2 rounded-xl text-left hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                className="w-full px-2.5 py-2 rounded-xl text-start hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div>
-                  <div className="text-[12px] font-medium text-white">Quiet while playing</div>
-                  <div className="text-[10.5px] text-muted">Keep movie audio clean</div>
+                  <div className="text-[12px] font-medium text-white">
+                    {isAr ? "هدوء أثناء المشاهدة" : "Quiet while playing"}
+                  </div>
+                  <div className="text-[10.5px] text-muted">
+                    {isAr ? "إبقاء صوت الفيلم صافياً" : "Keep movie audio clean"}
+                  </div>
                 </div>
-                <span
-                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
-                    quietWhilePlaying ? "bg-accent justify-end" : "bg-white/15 justify-start"
-                  }`}
-                >
-                  <span className="h-3 w-3 rounded-full bg-white" />
-                </span>
+                <GlassSwitchTrack checked={quietWhilePlaying} size="sm" />
               </button>
               <button
                 type="button"
                 onClick={() => setDmSoundsMuted(!dmSoundsMuted)}
-                className="w-full px-2.5 py-2 rounded-xl text-left hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                className="w-full px-2.5 py-2 rounded-xl text-start hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div>
-                  <div className="text-[12px] font-medium text-white">Mute DM sounds</div>
-                  <div className="text-[10.5px] text-muted">Silence chimes, keep popups</div>
+                  <div className="text-[12px] font-medium text-white">
+                    {isAr ? "كتم أصوات الرسائل" : "Mute DM sounds"}
+                  </div>
+                  <div className="text-[10.5px] text-muted">
+                    {isAr ? "كتم النغمات وإبقاء الإشعارات" : "Silence chimes, keep popups"}
+                  </div>
                 </div>
-                <span
-                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
-                    dmSoundsMuted ? "bg-warn justify-end" : "bg-white/15 justify-start"
-                  }`}
-                >
-                  <span className="h-3 w-3 rounded-full bg-white" />
-                </span>
+                <GlassSwitchTrack checked={dmSoundsMuted} size="sm" />
               </button>
               <button
                 type="button"
                 onClick={() => setDmMuted(!dmMuted)}
-                className="w-full px-2.5 py-2 rounded-xl text-left hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
+                className="w-full px-2.5 py-2 rounded-xl text-start hover:bg-white/[0.06] flex items-center justify-between gap-2 cursor-pointer"
               >
                 <div>
-                  <div className="text-[12px] font-medium text-white">Pause DM popups</div>
-                  <div className="text-[10.5px] text-muted">Hide peeks &amp; desktop toasts</div>
+                  <div className="text-[12px] font-medium text-white">
+                    {isAr ? "إيقاف نوافذ الرسائل" : "Pause DM popups"}
+                  </div>
+                  <div className="text-[10.5px] text-muted">
+                    {isAr ? "إخفاء المعاينات وإشعارات سطح المكتب" : "Hide peeks & desktop toasts"}
+                  </div>
                 </div>
-                <span
-                  className={`h-4 w-7 rounded-full p-0.5 flex items-center ${
-                    dmMuted ? "bg-warn justify-end" : "bg-white/15 justify-start"
-                  }`}
-                >
-                  <span className="h-3 w-3 rounded-full bg-white" />
-                </span>
+                <GlassSwitchTrack checked={dmMuted} size="sm" />
               </button>
             </div>
           )}
@@ -2911,19 +3421,19 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
       {/* Scrollable Body (zero dividing lines, zero collapse-unmount margin snap) */}
       <div
         ref={friendsListRef}
-        className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-3.5 py-2 flex flex-col"
+        className="ep-menu-scroll ep-chat-feed-mask flex-1 min-h-0 overflow-y-auto px-4 py-2 flex flex-col"
       >
         {void timeTick}
         {presenceConnectionState === "offline" && (
           <div className="mb-2.5 rounded-xl bg-warn/10 border border-warn/20 px-3 py-2 flex items-center gap-2 text-[11.5px] text-warn">
             <span className="h-2 w-2 rounded-full bg-warn shrink-0 shadow-[0_0_8px_rgba(245,158,11,0.55)]" />
-            <span>Offline — reconnecting to Friends &amp; DMs…</span>
+            <span>{isAr ? "غير متصل — جارٍ إعادة الاتصال…" : "Offline — reconnecting to Friends & DMs…"}</span>
           </div>
         )}
         {/* Inline Collapsible Add Friend Capsule */}
         <AnimatedCollapse open={addExpanded} durationMs={190}>
           <div className="pb-3 space-y-1.5">
-            <div className="ep-add-capsule h-10 rounded-full pl-3.5 pr-1.5 flex items-center gap-2">
+            <div className="ep-add-capsule h-10 rounded-full ps-3.5 pe-1.5 flex items-center gap-2">
               <AppUserAddIcon size={13} className="text-secondary shrink-0" />
               <input
                 ref={addInputRef}
@@ -2940,21 +3450,25 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     setAddExpanded(false);
                   }
                 }}
-                placeholder="Friend's Name#1234 (e.g. Mina#4821)"
-                aria-label="Friend tag"
+                placeholder={
+                  isAr
+                    ? "معرّف الصديق مثل Mina#4821"
+                    : "Friend's Name#1234 (e.g. Mina#4821)"
+                }
+                aria-label={isAr ? "معرّف الصديق" : "Friend tag"}
                 className="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none focus:ring-0 text-[12.5px] text-white placeholder:text-muted/70"
               />
               <button
                 type="button"
                 disabled={addBusy || !addInput.trim()}
                 onClick={() => void handleSubmitAddCode()}
-                className={`ep-press h-7 px-3.5 rounded-full text-[11px] font-semibold shrink-0 ${
+                className={`ep-press h-7 px-3.5 rounded-full text-[11px] font-semibold shrink-0 whitespace-nowrap ${
                   addInput.trim()
                     ? "ep-glass-primary-pill text-white cursor-pointer"
                     : "bg-white/[0.08] text-muted cursor-default"
                 }`}
               >
-                {addBusy ? "…" : "Send"}
+                {addBusy ? "…" : isAr ? "إرسال" : "Send"}
               </button>
             </div>
 
@@ -2964,7 +3478,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   {addFeedback.text}
                 </span>
               ) : (
-                <span className="text-muted">Case-insensitive · Name#1234</span>
+                <span className="text-muted">
+                  {isAr ? "غير حساس لحالة الأحرف · Name#1234" : "Case-insensitive · Name#1234"}
+                </span>
               )}
             </div>
             {clipboardSuggestion && (
@@ -2976,7 +3492,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   void sendFriendRequest({ code: clipboardSuggestion.raw }).then((res) => {
                     if (res.ok) {
                       setAddInput("");
-                      setAddFeedback({ ok: true, text: "Friend request sent!" });
+                      setAddFeedback({
+                        ok: true,
+                        text: isAr ? "تم إرسال طلب الصداقة!" : "Friend request sent!",
+                      });
                     } else {
                       setAddFeedback({ ok: false, text: mapFriendErrorReason(res.reason) });
                     }
@@ -2985,9 +3504,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 className="w-full px-3 py-1.5 rounded-xl bg-accent/15 hover:bg-accent/25 border border-accent/25 flex items-center justify-between gap-2 text-[11.5px] text-white cursor-pointer transition-colors"
               >
                 <span className="truncate">
-                  From clipboard: <strong className="text-accent-bright">{clipboardSuggestion.label}</strong>
+                  {isAr ? "منسوخ: " : "From clipboard: "}
+                  <strong className="text-accent-bright">{clipboardSuggestion.label}</strong>
                 </span>
-                <span className="text-[10.5px] font-semibold text-accent-bright shrink-0">Add?</span>
+                <span className="text-[10.5px] font-semibold text-accent-bright shrink-0 whitespace-nowrap">
+                  {isAr ? "إضافة؟" : "Add?"}
+                </span>
               </button>
             )}
           </div>
@@ -3002,7 +3524,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         >
           <section className="rounded-2xl bg-white/[0.035] p-1.5 space-y-1">
             <div className="px-1.5 pt-1 flex items-center justify-between text-[11px] font-medium text-muted">
-              <span>Requests</span>
+              <span>{isAr ? "طلبات الصداقة" : "Requests"}</span>
               <span className="num text-accent-bright">{incomingRequests.length}</span>
             </div>
             {incomingRequests.map((req) => (
@@ -3032,18 +3554,18 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   <button
                     type="button"
                     disabled={reqBusyId === req.fromWatcherId}
-                    aria-label={`Block ${req.fromUsername}`}
-                    title="Block user"
+                    aria-label={isAr ? `حظر ${req.fromUsername}` : `Block ${req.fromUsername}`}
+                    title={isAr ? "حظر المستخدم" : "Block user"}
                     onClick={() => void handleRespondRequest(req.fromWatcherId, "block")}
-                    className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 flex ep-bar-icon-btn ep-press h-7 w-7 rounded-full items-center justify-center text-muted hover:text-bad cursor-pointer disabled:opacity-50"
+                    className="hidden group-hover:inline-flex group-focus-within:inline-flex focus-visible:inline-flex ep-bar-icon-btn ep-press h-7 w-7 rounded-full items-center justify-center text-muted hover:text-bad cursor-pointer disabled:opacity-50"
                   >
                     <AppShieldBlockIcon size={11} />
                   </button>
                   <button
                     type="button"
                     disabled={reqBusyId === req.fromWatcherId}
-                    aria-label={`Decline ${req.fromUsername}`}
-                    title="Decline"
+                    aria-label={isAr ? `رفض ${req.fromUsername}` : `Decline ${req.fromUsername}`}
+                    title={isAr ? "رفض" : "Decline"}
                     onClick={() => void handleRespondRequest(req.fromWatcherId, "decline")}
                     className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer disabled:opacity-50"
                   >
@@ -3055,7 +3577,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     onClick={() => void handleRespondRequest(req.fromWatcherId, "accept")}
                     className="ep-glass-pill ep-press h-7 px-3 rounded-full text-[11px] font-medium text-white cursor-pointer disabled:opacity-50"
                   >
-                    {reqBusyId === req.fromWatcherId ? "…" : "Accept"}
+                    {reqBusyId === req.fromWatcherId ? "…" : (isAr ? "قبول" : "Accept")}
                   </button>
                 </div>
               </div>
@@ -3067,7 +3589,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         <AnimatedCollapse open={outgoingRequests.length > 0} durationMs={190}>
           <section className="space-y-1 pb-2.5">
             <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">
-              Sent Requests ({outgoingRequests.length})
+              {isAr
+                ? `الطلبات المُرسلة (${outgoingRequests.length})`
+                : `Sent Requests (${outgoingRequests.length})`}
             </div>
             {outgoingRequests.map((req) => (
               <div
@@ -3096,7 +3620,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         size="xs"
                       />
                     </div>
-                    <div className="text-[10.5px] text-muted">Pending</div>
+                    <div className="text-[10.5px] text-muted">
+                      {isAr ? "بانتظار القبول" : "Pending"}
+                    </div>
                   </div>
                 </div>
                 <button
@@ -3107,15 +3633,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     try {
                       const ok = await cancelOutgoingRequest(req.targetWatcherId);
                       if (!ok) {
-                        pushNote("warn", "Could not cancel request — check your connection.");
+                        pushNote(
+                          "warn",
+                          isAr
+                            ? "تعذّر إلغاء الطلب — تحقّق من اتصالك."
+                            : "Could not cancel request — check your connection.",
+                        );
                       }
                     } finally {
                       setReqBusyId(null);
                     }
                   }}
-                  className="ep-bar-pill ep-press h-7 px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-bad cursor-pointer disabled:opacity-50 shrink-0"
+                  className="ep-bar-pill ep-press h-7 px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-bad cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
                 >
-                  {reqBusyId === req.targetWatcherId ? "…" : "Cancel"}
+                  {reqBusyId === req.targetWatcherId ? "…" : isAr ? "إلغاء" : "Cancel"}
                 </button>
               </div>
             ))}
@@ -3123,7 +3654,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         </AnimatedCollapse>
 
         {/* Search & Filter Tabs */}
-        {friends.length > 0 && (
+        {friends.length > 0 && (friends.length >= 5 || showFilterTabs) && (
           <div className="pb-2.5 space-y-2 shrink-0">
             {friends.length >= 5 && (
               <div className="ep-add-capsule h-8.5 rounded-full px-3 flex items-center gap-2">
@@ -3132,15 +3663,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   type="text"
                   value={hubSearch}
                   onChange={(e) => setHubSearch(e.target.value)}
-                  placeholder="Filter friends…"
-                  aria-label="Filter friends"
+                  placeholder={isAr ? "تصفية الأصدقاء…" : "Filter friends…"}
+                  aria-label={isAr ? "تصفية الأصدقاء" : "Filter friends"}
                   className="flex-1 min-w-0 bg-transparent border-0 outline-none text-[12px] text-white placeholder:text-muted/70"
                 />
                 {hubSearch && (
                   <button
                     type="button"
                     onClick={() => setHubSearch("")}
-                    aria-label="Clear filter"
+                    aria-label={isAr ? "مسح التصفية" : "Clear filter"}
                     className="text-muted hover:text-white cursor-pointer"
                   >
                     <AppCloseIcon size={10} />
@@ -3148,22 +3679,52 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                 )}
               </div>
             )}
-            <SegmentedTabs<"all" | "online" | "party" | "unread">
-              ariaLabel="Filter friends list"
-              size="sm"
-              fullWidth
-              value={hubFilter}
-              onChange={(next) => {
-                setHubFilter(next);
-                playSoundCue("tabSlide");
-              }}
-              items={[
-                { value: "all", label: "All" },
-                { value: "online", label: "Online" },
-                { value: "party", label: "In Party" },
-                { value: "unread", label: "Unread" },
-              ]}
-            />
+            <AnimatedCollapse open={showFilterTabs} variant="liquid" durationMs={220}>
+              <SegmentedTabs<"all" | "online" | "party" | "unread">
+                ariaLabel={isAr ? "تصفية قائمة الأصدقاء" : "Filter friends list"}
+                size="sm"
+                fullWidth
+                proportional
+                className="ep-glass-tray-borderless"
+                value={hubFilter}
+                onChange={(next) => {
+                  setHubFilter(next);
+                  playSoundCue("tabSlide");
+                }}
+                items={[
+                  { value: "all", label: isAr ? "الكل" : "All" },
+                  {
+                    value: "online",
+                    label: isAr ? "متصل" : "Online",
+                    badge: onlineCount > 0 ? (onlineCount > 99 ? "99+" : onlineCount) : undefined,
+                    muted: onlineCount === 0,
+                    tipLabel: onlineCount === 0
+                      ? (isAr ? "لا يوجد أصدقاء متصلون" : "No friends online")
+                      : (isAr ? `${onlineCount} متصل` : `${onlineCount} online`),
+                  },
+                  {
+                    value: "party",
+                    label: isAr ? "في غرفة" : "In Party",
+                    badge: inPartyCount > 0 ? (inPartyCount > 99 ? "99+" : inPartyCount) : undefined,
+                    muted: inPartyCount === 0,
+                    tipLabel:
+                      inPartyCount === 0
+                        ? (isAr ? "لا يوجد أصدقاء في غرفة" : "No friends in a party")
+                        : (isAr ? `${inPartyCount} في غرفة` : `${inPartyCount} in a party`),
+                  },
+                  {
+                    value: "unread",
+                    label: isAr ? "غير مقروء" : "Unread",
+                    badge: unreadFriendsCount > 0 ? (unreadFriendsCount > 99 ? "99+" : unreadFriendsCount) : undefined,
+                    muted: unreadFriendsCount === 0,
+                    tipLabel:
+                      unreadFriendsCount === 0
+                        ? (isAr ? "لا توجد رسائل غير مقروءة" : "No unread messages")
+                        : (isAr ? `${unreadFriendsCount} غير مقروء` : `${unreadFriendsCount} unread`),
+                  },
+                ]}
+              />
+            </AnimatedCollapse>
           </div>
         )}
 
@@ -3180,48 +3741,80 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               />
               <span>
                 {presenceConnectionState === "connecting"
-                  ? "Syncing your friends list…"
-                  : "Offline — waiting to sync friends"}
+                  ? isAr
+                    ? "جارٍ مزامنة قائمة الأصدقاء…"
+                    : "Syncing your friends list…"
+                  : isAr
+                    ? "غير متصل — بانتظار المزامنة"
+                    : "Offline — waiting to sync friends"}
               </span>
             </div>
             <p className="text-[11.5px] text-muted">
               {presenceConnectionState === "connecting"
-                ? "Connecting to Epilod Friends & DMs."
-                : "Your friends list will appear automatically once reconnected."}
+                ? isAr
+                  ? "جارٍ الاتصال بالأصدقاء والرسائل…"
+                  : "Connecting to Epilod Friends & DMs."
+                : isAr
+                  ? "ستظهر قائمة أصدقائك تلقائياً عند عودة الاتصال."
+                  : "Your friends list will appear automatically once reconnected."}
             </p>
             {presenceConnectionState === "offline" && (
               <div className="pt-1">
                 <button
                   type="button"
                   onClick={() => void presenceReconnect().catch(() => undefined)}
-                  className="ep-glass-pill ep-press h-8 px-4 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer"
+                  className="ep-glass-pill ep-press h-8 px-4 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer whitespace-nowrap"
                 >
-                  Retry
+                  {isAr ? "إعادة" : "Retry"}
                 </button>
               </div>
             )}
           </div>
         ) : friends.length === 0 ? (
           <div className="py-10 px-4 text-center space-y-3">
-            <p className="text-[13px] font-medium text-white/90">No friends added yet</p>
+            <p className="text-[13px] font-medium text-white/90">
+              {isAr ? "لا يوجد أصدقاء بعد" : "No friends added yet"}
+            </p>
             <p className="text-[11.5px] text-muted">
-              Share your{" "}
-              <span className="font-mono text-white/80">{myHandle || "Name#1234"}</span> tag or click
-              Add above.
+              {isAr ? (
+                <>
+                  شارك معرّف الصديق{" "}
+                  <span dir="ltr" className="font-mono text-white/80">
+                    {myHandle || "Name#1234"}
+                  </span>{" "}
+                  أو اضغط إضافة أعلاه.
+                </>
+              ) : (
+                <>
+                  Share your{" "}
+                  <span className="font-mono text-white/80">{myHandle || "Name#1234"}</span> tag or
+                  click Add above.
+                </>
+              )}
             </p>
             {parsedMyHandle && (
               <div className="flex flex-col items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={handleCopyMyHandle}
-                  className="ep-glass-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer"
+                  className="ep-glass-pill ep-press h-8 px-3.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white cursor-pointer whitespace-nowrap"
                 >
                   {copiedHandle ? <AppCheckIcon size={12} className="text-ok" /> : <PartyCopyIcon size={12} />}
-                  <span>{copiedHandle ? "Copied tag!" : "Copy my tag"}</span>
+                  <span>
+                    {copiedHandle
+                      ? isAr
+                        ? "تم نسخ المعرّف!"
+                        : "Copied tag!"
+                      : isAr
+                        ? "نسخ معرّف الصديق"
+                        : "Copy my tag"}
+                  </span>
                 </button>
                 {(!myUsername.trim() || myUsername.trim().toLowerCase() === "watcher") && (
                   <span className="text-[10.5px] text-warn/85">
-                    Tip: Set your display name on Home so friends recognize you!
+                    {isAr
+                      ? "نصيحة: اختر اسمك من الرئيسية ليتعرّف عليك أصدقاؤك بسهولة."
+                      : "Tip: Set your display name on Home so friends recognize you!"}
                   </span>
                 )}
               </div>
@@ -3229,12 +3822,14 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
           </div>
         ) : sortedFriends.length === 0 ? (
           <div className="py-8 px-4 text-center text-[12px] text-muted">
-            No friends match this filter.
+            {isAr ? "لا يوجد أصدقاء مطابقون للتصفية." : "No friends match this filter."}
           </div>
         ) : (
           <section className="space-y-1">
             {(incomingRequests.length > 0 || outgoingRequests.length > 0) && (
-              <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">Friends</div>
+              <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">
+                {isAr ? "الأصدقاء" : "Friends"}
+              </div>
             )}
             {sortedFriends.map((f) => {
               const av = resolvePeerAvatarId(
@@ -3248,17 +3843,29 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               const displayName = prefs?.nickname?.trim() || f.username;
               const draftText = draftsByPeer[f.watcherId]?.trim() || "";
               const isWatchingLive = f.online && f.inRoom;
-              const watchingText = f.mediaLabel ? `Watching ${f.mediaLabel}` : "In a party";
+              const watchingText = f.mediaLabel
+                ? isAr
+                  ? `يشاهد ${f.mediaLabel}`
+                  : `Watching ${f.mediaLabel}`
+                : isAr
+                  ? "في جلسة مشاهدة"
+                  : "In a party";
               const subLine = f.typingAt
-                ? "Typing…"
+                ? isAr
+                  ? "يكتب…"
+                  : "Typing…"
                 : draftText
-                  ? `Draft: ${draftText}`
+                  ? isAr
+                    ? `مسودة: ${draftText}`
+                    : `Draft: ${draftText}`
                   : isWatchingLive
                     ? watchingText
                     : f.lastMessagePreview
                       ? f.lastMessagePreview
                       : f.online
-                        ? "Online"
+                        ? isAr
+                          ? "متصل"
+                          : "Online"
                         : formatLastSeenShort(f.lastSeenAt);
 
               return (
@@ -3276,7 +3883,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       friendsListScrollTopRef.current = friendsListRef.current?.scrollTop ?? 0;
                       openChat(f.watcherId);
                     }}
-                    className="flex-1 flex items-center gap-2.5 min-w-0 text-left cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 rounded-xl"
+                    className="flex-1 flex items-center gap-2.5 min-w-0 text-start cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 rounded-xl"
                   >
                     <FriendAvatar
                       avatarId={av}
@@ -3296,10 +3903,16 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                           <GlassHoverTip
                             label={
                               f.peerMarkedCloseFriend && (f.isCloseFriend || prefs?.closeFriend)
-                                ? "Mutual Close Friends"
+                                ? isAr
+                                  ? "أصدقاء مقربون متبادلون"
+                                  : "Mutual Close Friends"
                                 : f.peerMarkedCloseFriend
-                                  ? "Added you to Close Friends"
-                                  : "In your Close Friends"
+                                  ? isAr
+                                    ? "أضافك للأصدقاء المقربين"
+                                    : "Added you to Close Friends"
+                                  : isAr
+                                    ? "في أصدقائك المقربين"
+                                    : "In your Close Friends"
                             }
                           >
                             <AppCloseFriendStarIcon
@@ -3324,7 +3937,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       </div>
                       <div
                         dir="auto"
-                        className={`[unicode-bidi:isolate] text-[11.5px] truncate ${
+                        className={`[unicode-bidi:isolate] text-[11.5px] truncate ${isAr ? "text-right" : "text-left"} ${
                           f.typingAt
                             ? "text-accent-bright font-medium"
                             : draftText
@@ -3339,7 +3952,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                         {subLine}
                       </div>
                       {isWatchingLive && f.lastMessagePreview && !f.typingAt && !draftText && (
-                        <div dir="auto" className="[unicode-bidi:isolate] text-[10.5px] text-muted truncate">
+                        <div dir="auto" className={`[unicode-bidi:isolate] text-[10.5px] text-muted truncate ${isAr ? "text-right" : "text-left"}`}>
                           {f.lastMessagePreview}
                         </div>
                       )}
@@ -3348,15 +3961,15 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     {f.online && f.inRoom && (
-                      <GlassHoverTip label="Ask to join">
+                      <GlassHoverTip label={isAr ? "طلب الانضمام" : "Ask to join"}>
                         <button
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
                             if (sendKnock(f.watcherId)) setKnockNowMs(Date.now());
                           }}
-                          aria-label={`Ask ${f.username} to join`}
-                          className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
+                          aria-label={isAr ? `طلب الانضمام إلى ${f.username}` : `Ask ${f.username} to join`}
+                          className="hidden group-hover:inline-flex group-focus-within:inline-flex focus-visible:inline-flex ep-bar-icon-btn h-7 w-7 rounded-full items-center justify-center text-accent-bright hover:bg-white/[0.1] cursor-pointer"
                         >
                           <AppHandWaveKnockIcon size={13} />
                         </button>
@@ -3364,7 +3977,17 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     )}
 
                     {inActiveRoom && (!f.inRoom || !f.online) && (
-                      <GlassHoverTip label={quickInvitedIds[f.watcherId] ? "Invite sent" : "Invite to room"}>
+                      <GlassHoverTip
+                        label={
+                          quickInvitedIds[f.watcherId]
+                            ? isAr
+                              ? "تمت الدعوة"
+                              : "Invite sent"
+                            : isAr
+                              ? "دعوة للغرفة"
+                              : "Invite to room"
+                        }
+                      >
                         <button
                           type="button"
                           onClick={(e) => {
@@ -3372,7 +3995,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                             void sendPartyInviteInDm(f.watcherId).then((ok) => {
                               if (ok) {
                                 setQuickInvitedIds((prev) => ({ ...prev, [f.watcherId]: true }));
-                                pushNote("success", `Invited ${f.username} to room`);
+                                pushNote(
+                                  "success",
+                                  isAr
+                                    ? `تمت دعوة ${f.username} للغرفة`
+                                    : `Invited ${f.username} to room`,
+                                );
                                 setTimeout(() => {
                                   setQuickInvitedIds((prev) => {
                                     const next = { ...prev };
@@ -3383,12 +4011,12 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                               }
                             });
                           }}
-                          aria-label={`Invite ${f.username}`}
+                          aria-label={isAr ? `دعوة ${f.username}` : `Invite ${f.username}`}
                           className={`${
                             quickInvitedIds[f.watcherId]
-                              ? "opacity-100 text-ok"
-                              : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 text-accent-bright"
-                          } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center hover:bg-white/[0.1] cursor-pointer`}
+                              ? "inline-flex text-ok"
+                              : "hidden group-hover:inline-flex group-focus-within:inline-flex focus-visible:inline-flex text-accent-bright"
+                          } ep-bar-icon-btn h-7 w-7 rounded-full items-center justify-center hover:bg-white/[0.1] cursor-pointer`}
                         >
                           {quickInvitedIds[f.watcherId] ? (
                             <AppCheckIcon size={12} />
@@ -3420,7 +4048,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         {/* Watched Together Suggestions */}
         {recentSuggestions.length > 0 && (
           <section className="space-y-1 pt-3">
-            <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">Watched together</div>
+            <div className="px-2.5 pb-0.5 text-[11px] font-medium text-muted">
+              {isAr ? "شاهدتما معاً" : "Watched together"}
+            </div>
             {recentSuggestions.map((w) => (
               <div
                 key={w.watcherId}
@@ -3450,23 +4080,28 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                       inviteCap: w.inviteCap,
                     }).then((res) => {
                       if (res.ok) {
-                        pushNote("success", `Friend request sent to ${w.username}`);
+                        pushNote(
+                          "success",
+                          isAr
+                            ? `تم إرسال طلب صداقة إلى ${w.username}`
+                            : `Friend request sent to ${w.username}`,
+                        );
                       } else {
                         pushNote("warn", mapFriendErrorReason(res.reason));
                       }
                     });
                   }}
-                  className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/85 hover:text-white cursor-pointer disabled:opacity-60 shrink-0"
+                  className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/85 hover:text-white cursor-pointer disabled:opacity-60 shrink-0 whitespace-nowrap"
                 >
                   {outgoingPendingIds[w.watcherId] ? (
                     <>
                       <AppCheckIcon size={11} className="text-ok" />
-                      <span>Sent</span>
+                      <span>{isAr ? "أُرسل" : "Sent"}</span>
                     </>
                   ) : (
                     <>
                       <AppUserAddIcon size={11} className="text-accent-bright" />
-                      <span>Add</span>
+                      <span>{isAr ? "إضافة" : "Add"}</span>
                     </>
                   )}
                 </button>
@@ -3483,7 +4118,11 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               onClick={() => setBlockedExpanded((v) => !v)}
               className="w-full px-2 py-1 rounded-xl flex items-center justify-between text-[11px] font-medium text-muted hover:text-white cursor-pointer"
             >
-              <span>Blocked ({blockedUsers.length})</span>
+              <span>
+                {isAr
+                  ? `المحظورون (${blockedUsers.length})`
+                  : `Blocked (${blockedUsers.length})`}
+              </span>
               <AppChevronIcon size={11} direction={blockedExpanded ? "up" : "down"} />
             </button>
             <AnimatedCollapse open={blockedExpanded} variant="liquid" durationMs={200}>
@@ -3499,9 +4138,9 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                     <button
                       type="button"
                       onClick={() => void unblockUser(b.watcherId)}
-                      className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-white/85 cursor-pointer shrink-0"
+                      className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-white/85 cursor-pointer shrink-0 whitespace-nowrap"
                     >
-                      Unblock
+                      {isAr ? "إلغاء الحظر" : "Unblock"}
                     </button>
                   </div>
                 ))}
@@ -3511,62 +4150,86 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
         )}
 
         {/* Friend Row Right-Click Context Menu */}
-        {friendContextMenu &&
+        {friendContextMenuPresence.mounted &&
+          friendContextMenuPresence.value &&
           createPortal(
             <div
+              dir={dir}
               onPointerDown={(e) => e.stopPropagation()}
               style={{
-                left: Math.max(8, Math.min(friendContextMenu.x, window.innerWidth - 190)),
-                top: Math.max(8, Math.min(friendContextMenu.y, window.innerHeight - 180)),
+                left: Math.max(8, Math.min(friendContextMenuPresence.value.x, window.innerWidth - 190)),
+                top: Math.max(8, Math.min(friendContextMenuPresence.value.y, window.innerHeight - 180)),
               }}
-              className="ep-glass-submenu anim-pop-in fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl"
+              className={`ep-glass-submenu fixed z-[100] w-44 rounded-2xl p-1.5 shadow-2xl ${
+                friendContextMenuPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
+              }`}
             >
               <button
                 type="button"
                 onClick={() => {
-                  const wid = friendContextMenu.friend.watcherId;
+                  if (!friendContextMenuPresence.value) return;
+                  const wid = friendContextMenuPresence.value.friend.watcherId;
                   setFriendPref(wid, { pinned: !friendPrefsByPeer[wid]?.pinned });
                   setFriendContextMenu(null);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
-                <AppPinIcon size={12} pinned={Boolean(friendPrefsByPeer[friendContextMenu.friend.watcherId]?.pinned)} />
-                <span>{friendPrefsByPeer[friendContextMenu.friend.watcherId]?.pinned ? "Unpin friend" : "Pin to top"}</span>
+                <AppPinIcon size={12} pinned={Boolean(friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.pinned)} />
+                <span>
+                  {friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.pinned
+                    ? isAr
+                      ? "إلغاء التثبيت"
+                      : "Unpin friend"
+                    : isAr
+                      ? "تثبيت في الأعلى"
+                      : "Pin to top"}
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  const wid = friendContextMenu.friend.watcherId;
+                  if (!friendContextMenuPresence.value) return;
+                  const wid = friendContextMenuPresence.value.friend.watcherId;
                   setFriendPref(wid, { muted: !friendPrefsByPeer[wid]?.muted });
                   setFriendContextMenu(null);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
-                <AppMuteFriendIcon size={12} muted={!friendPrefsByPeer[friendContextMenu.friend.watcherId]?.muted} />
-                <span>{friendPrefsByPeer[friendContextMenu.friend.watcherId]?.muted ? "Unmute" : "Mute notifications"}</span>
+                <AppMuteFriendIcon size={12} muted={!friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.muted} />
+                <span>
+                  {friendPrefsByPeer[friendContextMenuPresence.value.friend.watcherId]?.muted
+                    ? isAr
+                      ? "إلغاء الكتم"
+                      : "Unmute"
+                    : isAr
+                      ? "كتم الإشعارات"
+                      : "Mute notifications"}
+                </span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  markThreadUnread(friendContextMenu.friend.watcherId);
+                  if (!friendContextMenuPresence.value) return;
+                  markThreadUnread(friendContextMenuPresence.value.friend.watcherId);
                   setFriendContextMenu(null);
                 }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-white/90 hover:bg-white/[0.08] flex items-center gap-2 cursor-pointer"
               >
                 <AppMarkUnreadIcon size={12} />
-                <span>Mark as unread</span>
+                <span>{isAr ? "تحديد كغير مقروء" : "Mark as unread"}</span>
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  clearFriendChat(friendContextMenu.friend.watcherId);
+                  if (!friendContextMenuPresence.value) return;
+                  clearFriendChat(friendContextMenuPresence.value.friend.watcherId);
                   setFriendContextMenu(null);
-                  pushNote("info", "Chat history cleared");
+                  pushNote("info", isAr ? "تم مسح سجل الدردشة" : "Chat history cleared");
                 }}
-                className="w-full px-2.5 py-1.5 rounded-xl text-left text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
+                className="w-full px-2.5 py-1.5 rounded-xl text-start text-[12px] text-bad hover:bg-bad/10 flex items-center gap-2 cursor-pointer"
               >
                 <AppTrashIcon size={12} />
-                <span>Clear chat</span>
+                <span>{isAr ? "مسح الدردشة" : "Clear chat"}</span>
               </button>
             </div>,
             document.body,
@@ -3580,10 +4243,10 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
             <button
               type="button"
               onClick={handleCopyMyHandle}
-              title="Copy your Epilod tag"
+              title={isAr ? "نسخ معرّف الصديق" : "Copy your Epilod tag"}
               className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] cursor-pointer min-w-0"
             >
-              <span className="inline-flex items-center min-w-0">
+              <span dir="ltr" className="inline-flex items-center min-w-0 [unicode-bidi:isolate]">
                 <span className="font-medium text-white/90 truncate">{parsedMyHandle.name}</span>
                 <span className="font-mono text-accent-bright shrink-0">#{parsedMyHandle.tag}</span>
               </span>
@@ -3599,16 +4262,20 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
                   type="button"
                   disabled={rotateBusy}
                   onClick={() => void handleRotateTag()}
-                  title="Changes your shareable Name#1234 tag (existing friends stay connected)"
+                  title={
+                    isAr
+                      ? "يغيّر معرّف الصديق Name#1234 (يبقى الأصدقاء الحاليون متصلين)"
+                      : "Changes your shareable Name#1234 tag (existing friends stay connected)"
+                  }
                   className="ep-bar-pill ep-press h-7 px-2 rounded-full text-[10.5px] font-medium text-warn hover:text-white cursor-pointer"
                 >
-                  {rotateBusy ? "…" : "Reset?"}
+                  {rotateBusy ? "…" : (isAr ? "تأكيد؟" : "Reset?")}
                 </button>
                 <button
                   type="button"
                   disabled={rotateBusy}
                   onClick={() => setConfirmRotate(false)}
-                  aria-label="Cancel tag reset"
+                  aria-label={isAr ? "إلغاء إعادة التعيين" : "Cancel tag reset"}
                   className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
                 >
                   <AppCloseIcon size={9} />
@@ -3618,83 +4285,135 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
               <button
                 type="button"
                 onClick={() => setConfirmRotate(true)}
-                title="Reset your shareable #1234 tag (old links stop working; existing friends stay connected)"
+                title={
+                  isAr
+                    ? "تغيير معرّف الصديق #1234 (الروابط القديمة تتوقف، والأصدقاء الحاليون يبقون)"
+                    : "Reset your shareable #1234 tag (old links stop working; existing friends stay connected)"
+                }
                 className="ep-bar-pill ep-press h-7 px-2 rounded-full text-[10.5px] font-medium text-muted hover:text-white cursor-pointer shrink-0"
               >
-                Reset
+                {isAr ? "تغيير" : "Reset"}
               </button>
             )}
           </div>
         ) : (
-          <span className="text-[11px] text-muted">Connecting…</span>
+          <span className="text-[11px] text-muted">{isAr ? "جارٍ الاتصال…" : "Connecting…"}</span>
         )}
 
         <button
           type="button"
           onClick={() => setPrivacyMenuOpen((v) => !v)}
-          className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/90 cursor-pointer shrink-0"
+          className="ep-bar-pill ep-press h-7.5 px-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/90 cursor-pointer shrink-0 whitespace-nowrap"
         >
-          <span className={`h-1.5 w-1.5 rounded-full ${privacyMeta.dot}`} />
-          <AppEyePrivacyIcon size={12} mode={presencePrivacy} className="text-secondary" />
-          <span>{privacyMeta.label}</span>
+          <AppStatusCircleIcon size={7} className={privacyMeta.dotText} />
+          <AppEyePrivacyIcon size={12} mode={presencePrivacy} className="text-secondary shrink-0" />
+          <span>{isAr ? privacyMeta.labelAr : privacyMeta.label}</span>
         </button>
 
         {privacyPresence.mounted && (
           <div
-            className={`ep-glass-submenu ${
-              privacyPresence.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-            } absolute right-3.5 bottom-11 z-40 w-60 rounded-2xl p-1.5 shadow-xl space-y-0.5`}
+            style={{ transformOrigin: isAr ? "bottom left" : "bottom right" }}
+            className={`${
+              privacyPresence.exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+            } ep-glass-submenu absolute end-3.5 bottom-11 z-40 w-[276px] rounded-2xl p-2.5 space-y-1`}
           >
-            {(["public", "private", "invisible"] as PresencePrivacyMode[]).map((mode) => {
-              const info = PRIVACY_LABELS[mode];
-              const active = presencePrivacy === mode;
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  onClick={() => {
-                    setPresencePrivacy(mode);
-                    setPrivacyMenuOpen(false);
-                  }}
-                  className={`w-full px-2.5 py-2 rounded-xl text-left flex items-start gap-2.5 cursor-pointer ${
-                    active ? "bg-white/[0.09]" : "hover:bg-white/[0.05]"
-                  }`}
-                >
-                  <span className={`mt-1.5 h-2 w-2 rounded-full shrink-0 ${info.dot}`} />
-                  <div className="min-w-0">
-                    <div className="text-[12px] font-medium text-white flex items-center gap-1.5">
-                      <span>{info.label}</span>
-                      {active && <AppCheckIcon size={11} className="text-accent-bright" />}
+            <div className="space-y-0.5">
+              {(["public", "private", "invisible"] as PresencePrivacyMode[]).map((mode) => {
+                const info = PRIVACY_LABELS[mode];
+                const active = presencePrivacy === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setPresencePrivacy(mode);
+                      if (privacyCloseTimerRef.current !== null) {
+                        window.clearTimeout(privacyCloseTimerRef.current);
+                      }
+                      privacyCloseTimerRef.current = window.setTimeout(() => {
+                        privacyCloseTimerRef.current = null;
+                        setPrivacyMenuOpen(false);
+                      }, 85);
+                    }}
+                    className={`w-full px-3 py-2 rounded-xl text-start flex items-center justify-between gap-3 cursor-pointer transition-colors duration-150 ${
+                      privacyPresence.exiting && active
+                        ? "bg-white/[0.06]"
+                        : "hover:bg-white/[0.06] active:bg-white/[0.09]"
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-[12px] font-medium text-white">
+                        <AppStatusCircleIcon size={8} className={info.dotText} />
+                        <span>{isAr ? info.labelAr : info.label}</span>
+                      </div>
+                      <div className="mt-0.5 ps-4 text-[11px] text-white/45 leading-snug">
+                        {isAr ? info.descAr : info.desc}
+                      </div>
                     </div>
-                    <div className="text-[10.5px] text-muted leading-snug">{info.desc}</div>
-                  </div>
-                </button>
-              );
-            })}
-            <div className="mt-1.5 pt-1.5 border-t border-white/[0.08] px-1.5 space-y-1.5">
-              <div className="flex items-center gap-1">
+                    {active && <AppCheckIcon size={13} className="text-white/90 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-2 space-y-2">
+              <div className="bg-black/35 p-[3px] rounded-xl flex items-center gap-0.5">
                 {(["online", "dnd", "idle"] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
                     onClick={() => setAvailabilityMode(m)}
-                    className={`flex-1 h-6 rounded-lg text-[10.5px] font-medium cursor-pointer transition-colors ${
+                    className={`flex-1 h-7 rounded-lg text-[11px] font-medium cursor-pointer transition-colors duration-150 ${
                       availabilityMode === m
-                        ? "bg-white/[0.14] text-white"
-                        : "bg-white/[0.04] text-muted hover:text-white"
+                        ? "bg-white/[0.11] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]"
+                        : "text-white/50 hover:text-white/85"
                     }`}
                   >
-                    {m === "dnd" ? "DND" : m === "idle" ? "Idle" : "Active"}
+                    {m === "dnd"
+                      ? (isAr ? "عدم الإزعاج" : "DND")
+                      : m === "idle"
+                        ? (isAr ? "خامل" : "Idle")
+                        : (isAr ? "نشط" : "Active")}
                   </button>
                 ))}
               </div>
               <input
                 type="text"
                 maxLength={48}
-                value={customStatus}
-                onChange={(e) => setCustomStatus(e.target.value)}
-                placeholder="Set custom status (max 48)…"
-                className="ep-glass-input w-full h-7 px-2 rounded-lg text-[11px] text-white placeholder:text-muted/70 focus:outline-none"
+                value={customStatusDraft}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setCustomStatusDraft(next);
+                  if (customStatusTimerRef.current !== null) {
+                    window.clearTimeout(customStatusTimerRef.current);
+                  }
+                  customStatusTimerRef.current = window.setTimeout(() => {
+                    customStatusTimerRef.current = null;
+                    setCustomStatus(next);
+                  }, 500);
+                }}
+                onBlur={() => {
+                  if (customStatusTimerRef.current !== null) {
+                    window.clearTimeout(customStatusTimerRef.current);
+                    customStatusTimerRef.current = null;
+                  }
+                  if (customStatusDraft.trim() !== customStatus) {
+                    setCustomStatus(customStatusDraft);
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    if (customStatusTimerRef.current !== null) {
+                      window.clearTimeout(customStatusTimerRef.current);
+                      customStatusTimerRef.current = null;
+                    }
+                    setCustomStatus(customStatusDraft);
+                    e.currentTarget.blur();
+                  }
+                }}
+                placeholder={isAr ? "اكتب حالة مخصصة (حتى 48 حرفاً)…" : "Set custom status (max 48)…"}
+                className="w-full h-8.5 px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] transition-[background-color,box-shadow] duration-150 text-[11.5px] text-white placeholder:text-white/38 focus:outline-none"
               />
             </div>
           </div>
@@ -3718,6 +4437,7 @@ export const FriendsLoungePanel = memo(function FriendsLoungePanel({
  * HomeScreen's zero-backdrop docked right lounge (pushes main content smoothly).
  */
 export const FriendsHomeDock = memo(function FriendsHomeDock() {
+  const { dir } = useI18n();
   const drawerOpen = useFriendsStore((s) => s.drawerOpen);
   const closeDrawer = useFriendsStore((s) => s.closeDrawer);
 
@@ -3747,8 +4467,17 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawerOpen, closeDrawer]);
 
+  const resizeCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.();
+      resizeCleanupRef.current = null;
+    };
+  }, []);
+
   const startResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault();
+    resizeCleanupRef.current?.();
     setResizing(true);
     const startX = e.clientX;
     const startW = width;
@@ -3759,6 +4488,12 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
       latestW = next;
       setWidth(next);
     };
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      resizeCleanupRef.current = null;
+    };
     const onUp = () => {
       setResizing(false);
       try {
@@ -3766,16 +4501,25 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
       } catch {
         // ignore
       }
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
+      cleanup();
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    resizeCleanupRef.current = cleanup;
   };
 
-  if (!presence.mounted && !drawerOpen) return null;
-
   const isOpenSlot = drawerOpen && entered && !presence.exiting;
+
+  useEffect(() => {
+    const offset = isOpenSlot ? `${width}px` : "0px";
+    document.documentElement.style.setProperty("--ep-right-dock-offset", offset);
+    return () => {
+      document.documentElement.style.setProperty("--ep-right-dock-offset", "0px");
+    };
+  }, [isOpenSlot, width]);
+
+  if (!presence.mounted && !drawerOpen) return null;
 
   return (
     <div
@@ -3785,7 +4529,8 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
       style={{ width: isOpenSlot ? width : 0 }}
     >
       <aside
-        aria-label="Friends lounge"
+        aria-label={dir === "rtl" ? "قائمة الأصدقاء" : "Friends lounge"}
+        dir={dir}
         className={`ep-chat-sidebar ep-chat-dock-panel h-full relative flex flex-col ${
           resizing ? "ep-chat-sidebar-resizing" : ""
         }`}
@@ -3795,7 +4540,7 @@ export const FriendsHomeDock = memo(function FriendsHomeDock() {
         <div
           onPointerDown={startResize}
           className="absolute inset-y-0 left-0 w-2 -ml-1 z-30 cursor-ew-resize group flex items-center justify-center"
-          title="Drag to resize"
+          title={dir === "rtl" ? "اسحب لتغيير العرض" : "Drag to resize"}
         >
           <div className="h-10 w-1 rounded-full bg-white/0 group-hover:bg-white/25" />
         </div>

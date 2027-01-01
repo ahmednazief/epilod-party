@@ -29,6 +29,10 @@ pub struct MpvTrack {
     pub forced: bool,
     #[serde(default, rename = "ff-index", skip_serializing_if = "Option::is_none")]
     pub ff_index: Option<u64>,
+    #[serde(default, rename = "demux-w", skip_serializing_if = "Option::is_none")]
+    pub demux_w: Option<u64>,
+    #[serde(default, rename = "demux-h", skip_serializing_if = "Option::is_none")]
+    pub demux_h: Option<u64>,
     #[serde(
         default,
         rename = "external-filename",
@@ -51,6 +55,7 @@ pub enum MpvEvent {
     Duration(f64),
     Paused(bool),
     PausedForCache(bool),
+    DecoderFrameDropCount(u64),
     EofReached(bool),
     VoConfigured(bool),
     VideoReconfig,
@@ -303,6 +308,81 @@ pub fn set_secondary_sub_delay_cmd(request_id: u64, delay_secs: f64) -> String {
     set_property_cmd(request_id, "secondary-sub-delay", json!(clamped))
 }
 
+/// Configures `mpv` v0.42.0 properties required for the local P2P loopback HLS server.
+/// These options are NOT `[file]`-scoped in `mpv` v0.42.0, so callers MUST invoke this under
+/// the load lock immediately before `loadfile`, and MUST invoke `reset_p2p_stream_mpv_props_cmds`
+/// when leaving P2P stream mode.
+pub fn set_p2p_stream_mpv_props_cmds(
+    first_request_id: u64,
+    token: &str,
+    start_secs: f64,
+) -> Vec<String> {
+    let safe_start = if start_secs.is_finite() && start_secs > 0.0 {
+        format!("{:.3}", start_secs)
+    } else {
+        "0.000".to_string()
+    };
+    vec![
+        set_property_cmd(first_request_id, "access-references", json!(true)),
+        set_property_cmd(
+            first_request_id + 1,
+            "http-header-fields",
+            json!([format!("X-Epilod-Token: {token}")]),
+        ),
+        set_property_cmd(first_request_id + 2, "demuxer-readahead-secs", json!(15.0)),
+        set_property_cmd(first_request_id + 3, "demuxer-max-bytes", json!("40MiB")),
+        set_property_cmd(
+            first_request_id + 4,
+            "demuxer-max-back-bytes",
+            json!("15MiB"),
+        ),
+        set_property_cmd(first_request_id + 5, "start", json!(safe_start)),
+    ]
+}
+
+/// Restores hardened default `mpv` properties after leaving P2P loopback stream mode.
+pub fn reset_p2p_stream_mpv_props_cmds(first_request_id: u64) -> Vec<String> {
+    vec![
+        set_property_cmd(first_request_id, "access-references", json!(false)),
+        set_property_cmd(first_request_id + 1, "http-header-fields", json!([])),
+        set_property_cmd(first_request_id + 2, "demuxer-readahead-secs", json!(1.0)),
+        set_property_cmd(first_request_id + 3, "demuxer-max-bytes", json!("150MiB")),
+        set_property_cmd(
+            first_request_id + 4,
+            "demuxer-max-back-bytes",
+            json!("50MiB"),
+        ),
+        set_property_cmd(first_request_id + 5, "start", json!("none")),
+    ]
+}
+
+/// Applies or resets lightweight client-side `mpv` Cinema Restore filtering
+/// (`deband` + `spline36`) for low-bitrate P2P streams (`<= 480p`).
+pub fn set_p2p_cinema_restore_cmds(first_request_id: u64, enabled: bool) -> Vec<String> {
+    if enabled {
+        vec![
+            set_property_cmd(first_request_id, "deband", json!(true)),
+            set_property_cmd(first_request_id + 1, "deband-iterations", json!(2)),
+            set_property_cmd(first_request_id + 2, "scale", json!("spline36")),
+        ]
+    } else {
+        vec![
+            set_property_cmd(first_request_id, "deband", json!(false)),
+            set_property_cmd(first_request_id + 1, "scale", json!("spline36")),
+        ]
+    }
+}
+
+/// Sets `glsl-shaders` using a JSON array so Windows paths with `;`, spaces, or non-ASCII
+/// usernames are never mis-parsed as separator lists.
+pub fn set_glsl_shaders_cmd(request_id: u64, paths: &[String]) -> String {
+    set_property_cmd(request_id, "glsl-shaders", json!(paths))
+}
+
+pub fn set_hwdec_cmd(request_id: u64, mode: &str) -> String {
+    set_property_cmd(request_id, "hwdec", json!(mode))
+}
+
 pub fn show_osd_text_cmd(request_id: u64, text: &str, duration_ms: u32) -> String {
     let clean: String = text
         .chars()
@@ -448,6 +528,11 @@ pub fn parse_line(line: &str) -> Result<MpvMessage, MpvParseError> {
                             return Ok(MpvMessage::Event(MpvEvent::PausedForCache(b)));
                         }
                     }
+                    "decoder-frame-drop-count" => {
+                        if let Some(c) = data.and_then(|v| v.as_u64()) {
+                            return Ok(MpvMessage::Event(MpvEvent::DecoderFrameDropCount(c)));
+                        }
+                    }
                     "eof-reached" => {
                         if let Some(eof) = data.and_then(|v| v.as_bool()) {
                             return Ok(MpvMessage::Event(MpvEvent::EofReached(eof)));
@@ -535,6 +620,8 @@ fn parse_track_list(arr: &[Value]) -> Vec<MpvTrack> {
                     .unwrap_or(false),
                 forced: obj.get("forced").and_then(|v| v.as_bool()).unwrap_or(false),
                 ff_index: obj.get("ff-index").and_then(|v| v.as_u64()),
+                demux_w: obj.get("demux-w").and_then(|v| v.as_u64()),
+                demux_h: obj.get("demux-h").and_then(|v| v.as_u64()),
                 external_filename: obj
                     .get("external-filename")
                     .and_then(|v| v.as_str())
@@ -687,10 +774,12 @@ struct PendingSeekState {
     outstanding_seeks: u32,
     active_mpv_seeks: u32,
     saw_seeking_true: bool,
+    saw_seeking_false: bool,
     saw_restart_after_seek: bool,
     latest_req_acked: bool,
     saw_seek_after_latest_ack: bool,
     restarted: bool,
+    last_observed_pos: Option<f64>,
     req_ids: VecDeque<u64>,
 }
 
@@ -746,10 +835,12 @@ impl PendingSeekTracker {
                 s.started_at = now;
                 s.outstanding_seeks = s.outstanding_seeks.saturating_add(1);
                 s.saw_seeking_true = false;
+                s.saw_seeking_false = false;
                 s.saw_restart_after_seek = false;
                 s.latest_req_acked = false;
                 s.saw_seek_after_latest_ack = false;
                 s.restarted = false;
+                s.last_observed_pos = None;
                 if let Some(id) = req_id {
                     s.req_ids.push_back(id);
                 }
@@ -766,10 +857,12 @@ impl PendingSeekTracker {
             outstanding_seeks: 1,
             active_mpv_seeks: 0,
             saw_seeking_true: false,
+            saw_seeking_false: false,
             saw_restart_after_seek: false,
             latest_req_acked: false,
             saw_seek_after_latest_ack: false,
             restarted: false,
+            last_observed_pos: None,
             req_ids,
         });
     }
@@ -806,6 +899,9 @@ impl PendingSeekTracker {
                 s.saw_seek_after_latest_ack = true;
             }
             s.restarted = false;
+            // New seek cycle: drop stale state from an older overlapping seek.
+            s.saw_seeking_false = false;
+            s.last_observed_pos = None;
         }
     }
 
@@ -836,28 +932,51 @@ impl PendingSeekTracker {
         let s = self.active.as_mut()?;
         if seeking {
             s.saw_seeking_true = true;
+            s.saw_seeking_false = false;
+            s.last_observed_pos = None;
             return None;
         }
+        s.saw_seeking_false = true;
         if s.restarted
             || (s.outstanding_seeks == 0
                 && s.active_mpv_seeks == 0
                 && s.saw_seeking_true
                 && s.saw_restart_after_seek)
         {
-            let target = s.target;
+            let pos = s.last_observed_pos.unwrap_or(s.target);
             self.active = None;
-            return Some(target);
+            return Some(pos);
+        }
+        None
+    }
+
+    /// Returns the settled position immediately on `playback-restart` when `seeking=false`
+    /// already arrived (clearing `active`), or leaves `active` in place when `seeking=false`
+    /// has not yet fired so the next `time-pos` still triggers `AcceptAfterSeek`.
+    pub fn take_settled_position_on_restart(&mut self) -> Option<f64> {
+        let s = self.active.as_ref()?;
+        if !s.restarted {
+            return None;
+        }
+        if s.saw_seeking_false {
+            let pos = s.last_observed_pos.unwrap_or(s.target);
+            self.active = None;
+            return Some(pos);
         }
         None
     }
 
     pub fn filter_time_pos(&mut self, position: f64, now: Instant) -> TimePosDecision {
-        let Some(ref s) = self.active else {
+        let Some(ref mut s) = self.active else {
             return TimePosDecision::Accept(position);
         };
         if now.duration_since(s.started_at) >= Self::effective_timeout(s) || s.restarted {
             self.active = None;
             return TimePosDecision::AcceptAfterSeek(position);
+        }
+        if (s.active_mpv_seeks > 0 || s.saw_seeking_true) && position.is_finite() && position >= 0.0
+        {
+            s.last_observed_pos = Some(position);
         }
         TimePosDecision::Drop
     }
@@ -1098,19 +1217,35 @@ impl MpvIpcLoadTracker {
     }
 }
 
-/// Defers `TrackList` and `ChapterList` metadata events that arrive after `start-file`
+/// Defers `TrackList`, `ChapterList`, and `TimePos` events that arrive after `start-file`
 /// and before `file-loaded` while `loading_media` is true, and discards them if the
 /// load is superseded, fails, or becomes stale.
 #[derive(Debug, Clone, Default)]
 pub struct DeferredLoadMetadata {
     tracks: Option<Vec<MpvTrack>>,
     chapters: Option<Vec<MpvChapter>>,
+    time_pos: Option<f64>,
 }
 
 impl DeferredLoadMetadata {
     pub fn clear(&mut self) {
         self.tracks = None;
         self.chapters = None;
+        self.time_pos = None;
+    }
+
+    pub fn on_time_pos(&mut self, position: f64, stale_load: bool, loading_media: bool) {
+        if stale_load {
+            self.clear();
+            return;
+        }
+        if loading_media && position.is_finite() && position >= 0.0 {
+            self.time_pos = Some(position);
+        }
+    }
+
+    pub fn take_time_pos_on_file_loaded(&mut self) -> Option<f64> {
+        self.time_pos.take()
     }
 
     pub fn on_tracks(
@@ -2461,6 +2596,8 @@ mod tests {
             is_default: true,
             forced: false,
             ff_index: None,
+            demux_w: None,
+            demux_h: None,
             external_filename: None,
         }];
         let b_chapters = vec![MpvChapter {
@@ -2505,5 +2642,106 @@ mod tests {
         assert!(t.on_start_file(Some(40), 4));
         assert!(!t.is_stale_for_events(4));
         assert!(t.accepts_end_file(Some(40), 4));
+    }
+
+    #[test]
+    fn parses_decoder_frame_drop_count_and_builds_p2p_stream_prop_cmds() {
+        let parsed = parse_line(
+            r#"{"event":"property-change","id":10,"name":"decoder-frame-drop-count","data":17}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            parsed,
+            MpvMessage::Event(MpvEvent::DecoderFrameDropCount(17))
+        );
+
+        let enter = set_p2p_stream_mpv_props_cmds(100, "secret_hex", 2699.717);
+        assert_eq!(enter.len(), 6);
+        assert!(enter[0].contains("\"access-references\",true"));
+        assert!(enter[1].contains("[\"X-Epilod-Token: secret_hex\"]"));
+        assert!(enter[3].contains("\"40MiB\""));
+        assert!(enter[5].contains("\"2699.717\""));
+
+        let reset = reset_p2p_stream_mpv_props_cmds(200);
+        assert_eq!(reset.len(), 6);
+        assert!(reset[0].contains("\"access-references\",false"));
+        assert!(reset[1].contains("[]"));
+        assert!(reset[3].contains("\"150MiB\""));
+        assert!(reset[5].contains("\"none\""));
+
+        let restore_on = set_p2p_cinema_restore_cmds(250, true);
+        assert_eq!(restore_on.len(), 3);
+        assert!(restore_on[0].contains("\"deband\",true"));
+        assert!(restore_on[1].contains("\"deband-iterations\",2"));
+        assert!(restore_on[2].contains("\"scale\",\"spline36\""));
+
+        let restore_off = set_p2p_cinema_restore_cmds(260, false);
+        assert_eq!(restore_off.len(), 2);
+        assert!(restore_off[0].contains("\"deband\",false"));
+        assert!(restore_off[1].contains("\"scale\",\"spline36\""));
+
+        let shader = set_glsl_shaders_cmd(300, &[r"C:\Users\أحمد;test\cache\CAS.glsl".to_string()]);
+        let val: Value = serde_json::from_str(&shader).unwrap();
+        assert_eq!(val["command"][1], "glsl-shaders");
+        assert!(val["command"][2].is_array());
+    }
+
+    #[test]
+    fn deferred_load_metadata_captures_time_pos_during_loading_and_flushes_on_file_loaded() {
+        let mut meta = DeferredLoadMetadata::default();
+        meta.on_time_pos(125.5, false, true);
+        meta.on_time_pos(126.0, false, true);
+        assert_eq!(meta.take_time_pos_on_file_loaded(), Some(126.0));
+        assert_eq!(meta.take_time_pos_on_file_loaded(), None);
+
+        // Stale load clears any previously captured time_pos.
+        meta.on_time_pos(200.0, false, true);
+        meta.on_time_pos(10.0, true, true);
+        assert_eq!(meta.take_time_pos_on_file_loaded(), None);
+    }
+
+    #[test]
+    fn pending_seek_emits_position_when_seeking_false_precedes_playback_restart() {
+        let mut tracker = PendingSeekTracker::new();
+        let t0 = Instant::now();
+        tracker.note_dispatched_seek(540.0, Some(91), t0);
+        tracker.on_reply_success(91);
+        tracker.on_seek_event();
+        assert_eq!(tracker.on_seeking_prop(true), None);
+        assert_eq!(
+            tracker.filter_time_pos(540.12, t0 + Duration::from_millis(50)),
+            TimePosDecision::Drop
+        );
+        // seeking=false arrives before playback-restart
+        assert_eq!(tracker.on_seeking_prop(false), None);
+        assert!(tracker.on_playback_restart());
+        assert_eq!(tracker.take_settled_position_on_restart(), Some(540.12));
+        assert!(!tracker.is_active());
+    }
+
+    #[test]
+    fn overlapping_seeks_do_not_settle_on_older_seek_position() {
+        let mut tracker = PendingSeekTracker::new();
+        let t0 = Instant::now();
+        tracker.note_dispatched_seek(100.0, Some(1), t0);
+        tracker.on_reply_success(1);
+        tracker.on_seek_event();
+        assert_eq!(tracker.on_seeking_prop(true), None);
+        assert_eq!(
+            tracker.filter_time_pos(100.2, t0 + Duration::from_millis(10)),
+            TimePosDecision::Drop
+        );
+        assert_eq!(tracker.on_seeking_prop(false), None);
+        // Second seek issued before the first fully settled; no time-pos in between.
+        tracker.note_dispatched_seek(500.0, Some(2), t0 + Duration::from_millis(20));
+        tracker.on_reply_success(2);
+        tracker.on_seek_event();
+        assert_eq!(tracker.on_seeking_prop(true), None);
+        let _ = tracker.on_playback_restart();
+        let _ = tracker.on_playback_restart();
+        let settled = tracker
+            .on_seeking_prop(false)
+            .or_else(|| tracker.take_settled_position_on_restart());
+        assert_eq!(settled, Some(500.0));
     }
 }

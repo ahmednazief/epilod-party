@@ -1,20 +1,24 @@
 import { getCurrentWindow, LogicalSize, PhysicalSize } from "@tauri-apps/api/window";
 import {
+  AppBugReportIcon,
   AppCloseIcon,
-  AppDownloadIcon,
   AppMaximizeIcon,
   AppMinimizeIcon,
   AppMiniPlayerIcon,
   AppPinIcon,
   AppResetIcon,
+  AppUpdateArrowIcon,
   AppUpdateProgressIcon,
 } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { isDesktop } from "../lib/bridge";
+import { openBugReport } from "../lib/errorCapture";
 import { windowDragFromMaximized } from "../lib/mpv";
+import { playSoundCue } from "../lib/soundEffects";
 import { useAppStore } from "../store/useAppStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
+import { useI18n } from "../i18n";
 
 function isTitleBarInteractiveTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
@@ -37,6 +41,8 @@ interface TitleBarProps {
 }
 
 export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls = false }: TitleBarProps) {
+  const { t, locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [isMaximized, setIsMaximized] = useState(false);
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -63,6 +69,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
     }
   };
 
+  const showUpdatePill = screen === "home";
   const availableRelease = updateStatus?.availableRelease ?? null;
   const availability = updateStatus?.availability;
   const rawPercent = Math.max(0, Math.min(100, Math.round(updateProgress?.percent ?? 0)));
@@ -141,6 +148,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
   const handleToggleMiniMode = async () => {
     const next = !miniMode;
     setMiniMode(next);
+    playSoundCue("miniModeSnap");
     if (!isDesktop()) return;
     try {
       const win = getCurrentWindow();
@@ -183,6 +191,18 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [screen, miniMode]);
+
+  useEffect(() => {
+    const onSetMini = (e: Event) => {
+      const enabled = Boolean((e as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+      if (enabled !== miniMode) {
+        void handleToggleMiniMode();
+      }
+    };
+    window.addEventListener("epilod:set-mini-mode", onSetMini);
+    return () => window.removeEventListener("epilod:set-mini-mode", onSetMini);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [miniMode]);
 
   const handleMaximizedTitleMouseDown = (e: ReactMouseEvent<HTMLElement>) => {
     if (!isDesktop() || !isMaximized || e.button !== 0 || isTitleBarInteractiveTarget(e.target)) {
@@ -237,7 +257,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
       onMouseDown={handleMaximizedTitleMouseDown}
       className="h-[46px] shrink-0 flex items-center select-none px-4 pt-1"
     >
-      <div className="flex items-center gap-2.5 min-w-0 pr-3 h-full">
+      <div className="flex items-center gap-2.5 min-w-0 shrink overflow-hidden pe-3 h-full">
         {leftSlot}
       </div>
 
@@ -247,129 +267,204 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
       />
 
       <div className="flex items-center gap-2 h-full shrink-0">
-        {isDownloadingUpdate ? (
-          <button
-            type="button"
-            data-glass-region={glassControls ? "true" : undefined}
-            onClick={handleOpenUpdates}
-            aria-label={
-              isVerifying
-                ? "Updating — Verifying package 100%"
-                : `Updating${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
-            }
-            title={updateProgress?.message || "Downloading update in background"}
-            className="ep-glass-pill ep-update-pill ep-press relative overflow-hidden h-7 pl-2 pr-2.5 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white cursor-pointer"
-          >
-            <AppUpdateProgressIcon
-              progress={progressFraction}
-              verifying={isVerifying}
-              size={16}
-              className="shrink-0"
-            />
-            <span className="text-[11.5px] font-medium text-white whitespace-nowrap">
-              {isVerifying ? (
-                <>
-                  <span className="hidden sm:inline">Verifying Update</span>
-                  <span className="sm:hidden">Verifying</span>
-                </>
-              ) : (
-                <>
-                  <span className="hidden sm:inline">
-                    {`Updating${availableRelease ? ` v${availableRelease.version}` : ""}`}
-                  </span>
-                  <span className="sm:hidden">
-                    {availableRelease ? `v${availableRelease.version}` : "Updating"}
-                  </span>
-                </>
-              )}
-            </span>
-            <span
-              className="hidden sm:inline-flex h-1.5 w-14 rounded-full bg-white/12 overflow-hidden shrink-0"
-              aria-hidden="true"
-            >
-              <span
-                className="ep-scrubber-fill h-full w-full origin-left transition-transform duration-150 ease-out"
-                style={{ transform: `scaleX(${isVerifying ? 1 : progressFraction})` }}
-              />
-            </span>
-            <span className="num text-[11px] font-semibold text-accent-soft shrink-0">
-              {isVerifying ? 100 : rawPercent}%
-            </span>
-          </button>
-        ) : availability === "downloadedReady" && availableRelease ? (
-          <div
-            data-glass-region={glassControls ? "true" : undefined}
-            className="ep-glass-pill ep-update-pill h-7 pl-2.5 pr-[2px] rounded-full inline-flex items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={handleOpenUpdates}
-              title={`View Epilod Party v${availableRelease.version} release details`}
-              className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
-            >
-              <span className="h-1.5 w-1.5 rounded-full bg-ok shadow-[0_0_6px_rgba(34,197,94,0.7)] shrink-0" />
-              <span className="whitespace-nowrap">
-                <span className="hidden sm:inline">Update Ready · </span>v{availableRelease.version}
-              </span>
-            </button>
-            <button
-              type="button"
-              disabled={isApplyingUpdate}
-              onClick={() => void applyAndRestartUpdate()}
-              title={`Restart now and install Epilod Party v${availableRelease.version}`}
-              className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer disabled:opacity-60 shrink-0"
-            >
-              <AppResetIcon clockwise size={12} className={isApplyingUpdate ? "animate-spin" : ""} />
-              <span>{isApplyingUpdate ? "Restarting..." : "Restart"}</span>
-            </button>
-          </div>
-        ) : availability === "updateAvailable" && availableRelease ? (
-          <div
-            data-glass-region={glassControls ? "true" : undefined}
-            className="ep-glass-pill ep-update-pill h-7 pl-2.5 pr-[2px] rounded-full inline-flex items-center gap-2"
-          >
-            <button
-              type="button"
-              onClick={handleOpenUpdates}
-              title={`Update available: Epilod Party v${availableRelease.version}`}
-              className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white hover:text-accent-soft cursor-pointer"
-            >
-              <AppDownloadIcon size={14} className="text-accent-soft shrink-0" />
-              <span className="whitespace-nowrap">
-                {isUpdatePaused ? (
-                  <>
-                    <span className="hidden sm:inline">Update Paused · </span>v{availableRelease.version}
-                  </>
-                ) : updateError ? (
-                  <>
-                    <span className="hidden sm:inline">Update Retry · </span>v{availableRelease.version}
-                  </>
-                ) : (
-                  <>
-                    <span className="hidden sm:inline">Update Available · </span>v{availableRelease.version}
-                  </>
-                )}
-              </span>
-              {isUpdatePaused && rawPercent > 0 && (
-                <span className="num text-[11px] font-semibold text-accent-soft shrink-0">
-                  {rawPercent}%
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => void startUpdateDownload()}
-              title={
-                isUpdatePaused
-                  ? `Resume downloading Epilod Party v${availableRelease.version}`
-                  : `Download Epilod Party v${availableRelease.version} now`
+        {showUpdatePill && (
+          isDownloadingUpdate ? (
+            <GlassHoverTip
+              placement="bottom"
+              label={
+                isAr
+                  ? isVerifying
+                    ? "جارٍ التحقق من حزمة التحديث"
+                    : "جارٍ تحميل التحديث في الخلفية"
+                  : updateProgress?.message || "Downloading update in background"
               }
-              className="ep-glass-primary-pill ep-press h-5.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-semibold text-white cursor-pointer shrink-0"
+              className="inline-flex items-center shrink-0"
             >
-              <span>{isUpdatePaused ? "Resume" : "Update"}</span>
-            </button>
-          </div>
-        ) : null}
+              <button
+                type="button"
+                data-glass-region={glassControls ? "true" : undefined}
+                onClick={handleOpenUpdates}
+                dir={dir}
+                aria-label={
+                  isVerifying
+                    ? isAr
+                      ? "جارٍ التحقق من التحديث 100%"
+                      : "Updating — Verifying package 100%"
+                    : isAr
+                      ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
+                      : `Updating${availableRelease ? ` v${availableRelease.version}` : ""} (${rawPercent}%)`
+                }
+                className="ep-glass-pill ep-update-pill ep-press relative overflow-hidden h-7 ps-2 pe-2.5 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+              >
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-0 bg-sky-300/[0.12] ${isAr ? "origin-right" : "origin-left"} transition-transform duration-150 ease-out`}
+                  style={{ transform: `scaleX(${isVerifying ? 1 : progressFraction})` }}
+                />
+                <AppUpdateProgressIcon
+                  progress={progressFraction}
+                  verifying={isVerifying}
+                  size={15}
+                  className="relative z-10 text-sky-200/90 shrink-0"
+                />
+                <span className="relative z-10 whitespace-nowrap">
+                  {isVerifying ? (
+                    <>
+                      <span className="hidden sm:inline">
+                        {isAr ? "جارٍ التحقق" : "Verifying Update"}
+                      </span>
+                      <span className="sm:hidden">{isAr ? "تحقق" : "Verifying"}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="hidden sm:inline">
+                        {isAr
+                          ? `جارٍ التحديث${availableRelease ? ` v${availableRelease.version}` : ""}`
+                          : `Updating${availableRelease ? ` v${availableRelease.version}` : ""}`}
+                      </span>
+                      <span className="sm:hidden">
+                        {availableRelease
+                          ? `v${availableRelease.version}`
+                          : isAr
+                            ? "تحديث"
+                            : "Updating"}
+                      </span>
+                    </>
+                  )}
+                </span>
+                <span className="relative z-10 num text-[11px] font-medium text-white/60 shrink-0">
+                  {isVerifying ? 100 : rawPercent}%
+                </span>
+              </button>
+            </GlassHoverTip>
+          ) : availability === "downloadedReady" && availableRelease ? (
+            <div
+              dir={dir}
+              data-glass-region={glassControls ? "true" : undefined}
+              data-update-state="ready"
+              className="ep-glass-pill ep-update-pill h-7 ps-2.5 pe-[3px] rounded-full inline-flex items-center gap-1.5"
+            >
+              <GlassHoverTip
+                placement="bottom"
+                label={
+                  isAr
+                    ? `عرض تفاصيل الإصدار v${availableRelease.version}`
+                    : `View v${availableRelease.version} release details`
+                }
+                className="inline-flex items-center"
+              >
+                <button
+                  type="button"
+                  onClick={handleOpenUpdates}
+                  className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    <span className="hidden sm:inline">
+                      {isAr ? "تحديث جاهز · " : "Update Ready · "}
+                    </span>
+                    <span className="num text-white/65">v{availableRelease.version}</span>
+                  </span>
+                </button>
+              </GlassHoverTip>
+              <GlassHoverTip
+                placement="bottom"
+                label={
+                  isAr
+                    ? `إعادة التشغيل وتثبيت v${availableRelease.version}`
+                    : `Restart & install v${availableRelease.version}`
+                }
+                className="inline-flex items-center shrink-0"
+              >
+                <button
+                  type="button"
+                  disabled={isApplyingUpdate}
+                  onClick={() => void applyAndRestartUpdate()}
+                  className="ep-update-action ep-press h-[22px] px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer disabled:opacity-60 shrink-0"
+                >
+                  <AppResetIcon clockwise size={11} className={isApplyingUpdate ? "animate-spin" : ""} />
+                  <span className="whitespace-nowrap">
+                    {isApplyingUpdate
+                      ? isAr
+                        ? "جارٍ الإعادة…"
+                        : "Restarting..."
+                      : isAr
+                        ? "إعادة التشغيل"
+                        : "Restart"}
+                  </span>
+                </button>
+              </GlassHoverTip>
+            </div>
+          ) : availability === "updateAvailable" && availableRelease ? (
+            <div
+              dir={dir}
+              data-glass-region={glassControls ? "true" : undefined}
+              className="ep-glass-pill ep-update-pill h-7 ps-2.5 pe-[3px] rounded-full inline-flex items-center gap-1.5"
+            >
+              <GlassHoverTip
+                placement="bottom"
+                label={
+                  isAr
+                    ? `تحديث متاح: v${availableRelease.version}`
+                    : `Update available: v${availableRelease.version}`
+                }
+                className="inline-flex items-center"
+              >
+                <button
+                  type="button"
+                  onClick={handleOpenUpdates}
+                  className="ep-press inline-flex items-center gap-1.5 text-[11.5px] font-medium text-white/90 hover:text-white cursor-pointer"
+                >
+                  <AppUpdateArrowIcon size={13} className="text-sky-200/85 shrink-0" />
+                  <span className="whitespace-nowrap">
+                    {isUpdatePaused ? (
+                      <>
+                        <span className="hidden sm:inline">{t("title.updatePaused")} · </span>
+                        <span className="num text-white/65">v{availableRelease.version}</span>
+                      </>
+                    ) : updateError ? (
+                      <>
+                        <span className="hidden sm:inline">{t("title.updateRetry")} · </span>
+                        <span className="num text-white/65">v{availableRelease.version}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="hidden sm:inline">{t("title.updateAvailable")} · </span>
+                        <span className="num text-white/65">v{availableRelease.version}</span>
+                      </>
+                    )}
+                  </span>
+                  {isUpdatePaused && rawPercent > 0 && (
+                    <span className="num text-[11px] font-medium text-white/60 shrink-0">
+                      {rawPercent}%
+                    </span>
+                  )}
+                </button>
+              </GlassHoverTip>
+              <GlassHoverTip
+                placement="bottom"
+                label={
+                  isUpdatePaused
+                    ? isAr
+                      ? `استكمال تحميل v${availableRelease.version}`
+                      : `Resume downloading v${availableRelease.version}`
+                    : isAr
+                      ? `تحميل v${availableRelease.version} الآن`
+                      : `Download v${availableRelease.version} now`
+                }
+                className="inline-flex items-center shrink-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => void startUpdateDownload()}
+                  className="ep-update-action ep-press h-[22px] px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer shrink-0"
+                >
+                  <span>{isUpdatePaused ? t("title.resume") : t("title.update")}</span>
+                </button>
+              </GlassHoverTip>
+            </div>
+          ) : null
+        )}
 
         {rightActions && (
           <div className="flex items-center gap-2">
@@ -380,14 +475,14 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
         <div className="flex items-center gap-1 pl-1" data-tauri-drag-region="false">
           {screen === "room" && (
             <GlassHoverTip
-              label={miniMode ? "Exit Mini Mode" : "Mini Mode"}
-              detail={miniMode ? "Restore full window" : "480×270 compact window"}
+              label={miniMode ? t("title.exitMiniMode") : t("title.miniMode")}
+              detail={miniMode ? t("title.restoreWindow") : t("title.compactWindow")}
               placement="bottom"
               accent={miniMode ? "admin" : "default"}
             >
               <button
                 type="button"
-                aria-label={miniMode ? "Exit mini mode" : "Mini mode"}
+                aria-label={miniMode ? t("title.exitMiniMode") : t("title.miniMode")}
                 aria-pressed={miniMode}
                 onClick={() => void handleToggleMiniMode()}
                 className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
@@ -400,14 +495,37 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
           )}
 
           <GlassHoverTip
-            label={alwaysOnTop ? "Pinned on top" : "Always on top"}
-            detail={alwaysOnTop ? "Click to unpin window" : "Keep window above other apps"}
+            label={t("title.reportIssue")}
+            detail={t("title.reportIssueDetail")}
+            placement="bottom"
+          >
+            <button
+              type="button"
+              aria-label={isAr ? "إبلاغ عن مشكلة والتقاط لقطة شاشة" : "Report issue and capture screenshot"}
+              onClick={() => openBugReport()}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer text-white/70 hover:text-white"
+            >
+              <AppBugReportIcon size={13} />
+            </button>
+          </GlassHoverTip>
+
+          <GlassHoverTip
+            label={alwaysOnTop ? t("title.pinnedOnTop") : t("title.alwaysOnTop")}
+            detail={alwaysOnTop ? t("title.unpinDetail") : t("title.pinDetail")}
             placement="bottom"
             accent={alwaysOnTop ? "admin" : "default"}
           >
             <button
               type="button"
-              aria-label={alwaysOnTop ? "Unpin window from top" : "Keep window always on top"}
+              aria-label={
+                alwaysOnTop
+                  ? isAr
+                    ? "إلغاء تثبيت النافذة بالأعلى"
+                    : "Unpin window from top"
+                  : isAr
+                    ? "تثبيت النافذة بالأعلى دائماً"
+                    : "Keep window always on top"
+              }
               aria-pressed={alwaysOnTop}
               onClick={() => void handleToggleAlwaysOnTop()}
               className={`ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
@@ -420,7 +538,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
           <button
             type="button"
-            aria-label="Minimize window"
+            aria-label={t("title.minimize")}
             onClick={() => void handleMinimize()}
             className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
           >
@@ -429,7 +547,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
           <button
             type="button"
-            aria-label={isMaximized ? "Restore window" : "Maximize window"}
+            aria-label={isMaximized ? t("title.restore") : t("title.maximize")}
             onClick={() => void handleToggleMaximize()}
             className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
           >
@@ -438,7 +556,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
 
           <button
             type="button"
-            aria-label="Close window"
+            aria-label={t("title.close")}
             onClick={() => void handleClose()}
             className="ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-bad/80 cursor-pointer"
           >

@@ -46,6 +46,7 @@ interface NotificationPrefsState {
   ) => void;
   setAllPrefs: (next: Partial<NotificationPreferences>) => void;
   resetDefaults: () => void;
+  hydrateFromStorage: () => void;
 }
 
 export const useNotificationPrefsStore = create<NotificationPrefsState>((set, get) => ({
@@ -70,5 +71,9 @@ export const useNotificationPrefsStore = create<NotificationPrefsState>((set, ge
     writeNotificationPrefsToStorage(next);
     set({ prefs: next });
     void presenceSetNotificationPrefs(next).catch(() => undefined);
+  },
+
+  hydrateFromStorage: () => {
+    set({ prefs: readInitialNotificationPrefs() });
   },
 }));

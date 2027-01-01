@@ -1,10 +1,15 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { computeSafetyNumber } from "../../lib/dmCrypto";
 import { buildFriendDeepLink } from "../../lib/inviteLinks";
 import { initWatcherIdentity } from "../../lib/presence";
+import { encodeQrMatrix } from "../../lib/qrEncoder";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { getTicketsWithFriend } from "../../lib/cinemaTickets";
+import { CinemaTicketCard } from "./CinemaTicketCard";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import {
   useFriendsStore,
   type FriendItem,
@@ -15,11 +20,11 @@ import {
   AppChevronIcon,
   AppCloseFriendStarIcon,
   AppCloseIcon,
-  AppDeterministicQrMatrix,
   AppE2eeShieldLockIcon,
   AppFriendLinkIcon,
   AppMuteFriendIcon,
   AppQrCodeCrystalIcon,
+  AppQrMatrixSvg,
   AppSafetyFingerprintIcon,
   AppWatchInviteTicketIcon,
   AppWatchlistFilmIcon,
@@ -32,11 +37,6 @@ import {
 import { GlassHoverTip } from "./GlassHoverTip";
 import { VerifiedBadge } from "./VerifiedBadge";
 
-/** Lightweight deterministic SVG QR-style visual matrix for friend handle sharing (0 npm deps). */
-function DeterministicQrMatrix({ seed }: { seed: string }) {
-  return <AppDeterministicQrMatrix seed={seed} />;
-}
-
 export function FriendProfileCardModal({
   friend,
   open,
@@ -46,6 +46,8 @@ export function FriendProfileCardModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
   const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const setFriendPref = useFriendsStore((s) => s.setFriendPref);
   const sharedWatchlistByPeer = useFriendsStore((s) => s.sharedWatchlistByPeer);
@@ -58,6 +60,8 @@ export function FriendProfileCardModal({
   const roomCode = useAppStore((s) => s.roomCode);
 
   const { mounted, exiting } = useAnimatedPresence(open && Boolean(friend), 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(Boolean(open && friend && !exiting), dialogRef);
   const [nickInput, setNickInput] = useState(
     friend ? friendPrefsByPeer[friend.watcherId]?.nickname || "" : "",
   );
@@ -86,10 +90,14 @@ export function FriendProfileCardModal({
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, onClose]);
 
   if (!mounted || !friend || typeof document === "undefined") return null;
@@ -108,9 +116,14 @@ export function FriendProfileCardModal({
 
   return createPortal(
     <div
+      dir={dir}
       role="dialog"
       aria-modal="true"
-      aria-label={`${prefs.nickname?.trim() || friend.username} profile`}
+      aria-label={
+        isAr
+          ? `ملف ${prefs.nickname?.trim() || friend.username}`
+          : `${prefs.nickname?.trim() || friend.username} profile`
+      }
       className="fixed inset-0 z-[108] flex items-center justify-center p-4"
     >
       {/* Sibling backdrop scrim keeps .ep-glass-sheet outside parent backdrop-filter root. */}
@@ -122,6 +135,7 @@ export function FriendProfileCardModal({
       />
 
       <div
+        ref={dialogRef}
         onPointerDown={(e) => e.stopPropagation()}
         style={
           {
@@ -130,7 +144,7 @@ export function FriendProfileCardModal({
         }
         className={`ep-glass-sheet ${
           exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
-        } relative z-10 w-full max-w-[360px] rounded-[28px] p-5 shadow-2xl overflow-hidden`}
+        } relative z-10 w-full max-w-[360px] max-h-[calc(100vh-2rem)] flex flex-col rounded-[28px] shadow-2xl overflow-hidden`}
       >
         <div
           aria-hidden="true"
@@ -140,12 +154,13 @@ export function FriendProfileCardModal({
         <button
           type="button"
           onClick={onClose}
-          aria-label="Close profile card"
-          className="ep-bar-icon-btn absolute right-4 top-4 h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+          aria-label={isAr ? "إغلاق البطاقة" : "Close profile card"}
+          className="ep-bar-icon-btn absolute end-4 top-4 z-10 h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
         >
           <AppCloseIcon size={11} />
         </button>
 
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden ep-menu-scroll p-5">
         {/* Centered Profile Hero */}
         <div className="flex flex-col items-center text-center pt-1">
           <div className="relative">
@@ -171,24 +186,9 @@ export function FriendProfileCardModal({
               {prefs.nickname?.trim() || friend.username}
             </h3>
             <VerifiedBadge watcherId={friend.watcherId} username={friend.username} size="sm" />
-            {(friend.peerMarkedCloseFriend || friend.isCloseFriend || prefs.closeFriend) && (
-              <GlassHoverTip
-                label={
-                  friend.peerMarkedCloseFriend && (friend.isCloseFriend || prefs.closeFriend)
-                    ? "Mutual Close Friends"
-                    : friend.peerMarkedCloseFriend
-                      ? "Added you to Close Friends"
-                      : "In your Close Friends"
-                }
-              >
-                <AppCloseFriendStarIcon
-                  size={13}
-                  className={
-                    friend.peerMarkedCloseFriend
-                      ? "text-emerald-300 shrink-0 drop-shadow-[0_0_6px_rgba(52,211,153,0.6)]"
-                      : "text-amber-300 shrink-0"
-                  }
-                />
+            {!friend.peerMarkedCloseFriend && (friend.isCloseFriend || prefs.closeFriend) && (
+              <GlassHoverTip label={isAr ? "ضمن الأصدقاء المقربين" : "In your Close Friends"}>
+                <AppCloseFriendStarIcon size={13} className="text-amber-300 shrink-0" />
               </GlassHoverTip>
             )}
           </div>
@@ -197,15 +197,19 @@ export function FriendProfileCardModal({
               <AppCloseFriendStarIcon size={10} className="text-emerald-300" />
               <span>
                 {friend.isCloseFriend || prefs.closeFriend
-                  ? "Mutual Close Friends"
-                  : "Added you to Close Friends"}
+                  ? isAr
+                    ? "مقرّبون متبادلون"
+                    : "Mutual Close Friends"
+                  : isAr
+                    ? "أضافك إلى المقربين"
+                    : "Added you to Close Friends"}
               </span>
             </div>
           )}
 
           {friend.formerlyKnownAs && (
             <p className="text-[11px] text-white/45 truncate mt-0.5 max-w-full">
-              Formerly {friend.formerlyKnownAs}
+              {isAr ? `سابقاً ${friend.formerlyKnownAs}` : `Formerly ${friend.formerlyKnownAs}`}
             </p>
           )}
 
@@ -214,17 +218,25 @@ export function FriendProfileCardModal({
               ? friend.customStatus
               : friend.online
                 ? friend.inRoom && friend.mediaLabel
-                  ? `Watching ${friend.mediaLabel}`
+                  ? isAr
+                    ? `يشاهد ${friend.mediaLabel}`
+                    : `Watching ${friend.mediaLabel}`
                   : friend.availability === "dnd"
-                    ? "Do Not Disturb"
-                    : "Online"
-                : "Offline"}
+                    ? isAr
+                      ? "عدم الإزعاج"
+                      : "Do Not Disturb"
+                    : isAr
+                      ? "متصل"
+                      : "Online"
+                : isAr
+                  ? "غير متصل"
+                  : "Offline"}
           </p>
 
           {hasMatchingFile && (
             <div className="mt-2.5 rounded-full bg-ok/12 px-3 py-1 text-[11px] text-ok inline-flex items-center gap-1.5">
               <AppCheckIcon size={12} />
-              <span>You have this file ready locally</span>
+              <span>{isAr ? "هذا الفيديو جاهز على جهازك" : "You have this file ready locally"}</span>
             </div>
           )}
 
@@ -240,7 +252,11 @@ export function FriendProfileCardModal({
               }`}
             >
               <AppCloseFriendStarIcon size={12} />
-              <span>{prefs.closeFriend ? "Close Friend" : "Close Friend"}</span>
+              <span>
+                {prefs.closeFriend
+                  ? (isAr ? "من المقربين" : "In Close Friends")
+                  : (isAr ? "صديق مقرّب" : "Close Friend")}
+              </span>
             </button>
 
             <button
@@ -253,7 +269,7 @@ export function FriendProfileCardModal({
               }`}
             >
               <AppMuteFriendIcon size={12} muted={Boolean(prefs.muted)} />
-              <span>{prefs.muted ? "Muted" : "Mute"}</span>
+              <span>{prefs.muted ? (isAr ? "مكتوم" : "Muted") : (isAr ? "كتم" : "Mute")}</span>
             </button>
 
             {screen === "room" && roomCode.trim() && (
@@ -266,7 +282,7 @@ export function FriendProfileCardModal({
                 className="ep-glass-accent-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] font-medium text-white inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <AppWatchInviteTicketIcon size={12} className="text-accent-soft" />
-                <span>Invite</span>
+                <span>{isAr ? "دعوة" : "Invite"}</span>
               </button>
             )}
           </div>
@@ -284,7 +300,9 @@ export function FriendProfileCardModal({
             }}
             className="rounded-2xl bg-white/[0.045] focus-within:bg-white/[0.07] transition-colors px-3.5 h-9.5 flex items-center gap-2.5"
           >
-            <span className="text-[11px] font-medium text-white/45 shrink-0">Nickname</span>
+            <span className="text-[11px] font-medium text-white/45 shrink-0">
+              {isAr ? "اللقب" : "Nickname"}
+            </span>
             <input
               type="text"
               value={nickInput}
@@ -302,7 +320,7 @@ export function FriendProfileCardModal({
                     : "bg-accent/25 hover:bg-accent/40 text-accent-soft hover:text-white"
                 }`}
               >
-                {savedNick ? "Saved" : "Save"}
+                {savedNick ? (isAr ? "تم الحفظ" : "Saved") : (isAr ? "حفظ" : "Save")}
               </button>
             )}
           </form>
@@ -324,7 +342,7 @@ export function FriendProfileCardModal({
                 value={watchlistInput}
                 maxLength={48}
                 onChange={(e) => setWatchlistInput(e.target.value)}
-                placeholder="Add to shared watchlist…"
+                placeholder={isAr ? "أضف إلى قائمة المشاهدة المشتركة…" : "Add to shared watchlist…"}
                 className="flex-1 min-w-0 bg-transparent text-[12px] text-white placeholder:text-white/35 focus:outline-none"
               />
               {watchlistInput.trim().length > 0 && (
@@ -332,7 +350,7 @@ export function FriendProfileCardModal({
                   type="submit"
                   className="ep-press px-2.5 py-1 rounded-full bg-accent/25 hover:bg-accent/40 text-accent-soft hover:text-white text-[11px] font-medium cursor-pointer shrink-0"
                 >
-                  Add
+                  {isAr ? "إضافة" : "Add"}
                 </button>
               )}
             </form>
@@ -349,7 +367,7 @@ export function FriendProfileCardModal({
                       type="button"
                       onClick={() => removeSharedWatchlistItem(friend.watcherId, title)}
                       className="text-white/40 hover:text-bad cursor-pointer leading-none"
-                      aria-label={`Remove ${title}`}
+                      aria-label={isAr ? `إزالة ${title}` : `Remove ${title}`}
                     >
                       ×
                     </button>
@@ -358,6 +376,22 @@ export function FriendProfileCardModal({
               </div>
             )}
           </div>
+
+          {/* Shared Cinema Ticket Memories */}
+          {(() => {
+            const tickets = getTicketsWithFriend(friend.username).slice(0, 2);
+            if (tickets.length === 0) return null;
+            return (
+              <div className="space-y-1.5 pt-1">
+                <div className="px-1 text-[10px] font-semibold uppercase tracking-[0.09em] text-white/45">
+                  {isAr ? "ذكريات المشاهدة معاً" : "Cinema Tickets Together"}
+                </div>
+                {tickets.map((t) => (
+                  <CinemaTicketCard key={t.id} ticket={t} />
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Quiet Collapsible Safety Number */}
           {safetyNumber && (
@@ -373,15 +407,19 @@ export function FriendProfileCardModal({
                     size={12}
                     className={prefs.verifiedSafetyKey ? "text-ok" : "text-white/50"}
                   />
-                  <span>Safety Number</span>
+                  <span>{isAr ? "رمز الأمان" : "Safety Number"}</span>
                   {prefs.verifiedSafetyKey && (
-                    <span className="text-[10px] text-ok font-medium">· Verified</span>
+                    <span className="text-[10px] text-ok font-medium">
+                      {isAr ? "· موثّق" : "· Verified"}
+                    </span>
                   )}
                 </span>
                 <AppChevronIcon
                   size={10}
-                  direction="right"
-                  className={`transition-transform duration-200 ${safetyOpen ? "rotate-90" : ""}`}
+                  direction={isAr ? "left" : "right"}
+                  className={`transition-transform duration-200 ${
+                    safetyOpen ? (isAr ? "-rotate-90" : "rotate-90") : ""
+                  }`}
                 />
               </button>
 
@@ -389,7 +427,7 @@ export function FriendProfileCardModal({
                 <div className="rounded-2xl bg-white/[0.035] px-3.5 py-2.5 flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0 text-[10.5px] font-mono text-white/75 tracking-wider">
                     <AppSafetyFingerprintIcon size={12} className="text-white/40 shrink-0" />
-                    <span className="truncate">{safetyNumber}</span>
+                    <span dir="ltr" className="truncate [unicode-bidi:isolate]">{safetyNumber}</span>
                   </div>
                   <button
                     type="button"
@@ -402,16 +440,32 @@ export function FriendProfileCardModal({
                         : "bg-white/[0.07] text-white/70 hover:text-white"
                     }`}
                   >
-                    {prefs.verifiedSafetyKey ? "Verified ✓" : "Mark Verified"}
+                    {prefs.verifiedSafetyKey
+                      ? isAr
+                        ? "موثّق ✓"
+                        : "Verified ✓"
+                      : isAr
+                        ? "تأكيد التوثيق"
+                        : "Mark Verified"}
                   </button>
                 </div>
               </AnimatedCollapse>
             </div>
           )}
         </div>
+        </div>
       </div>
     </div>,
     document.body,
+  );
+}
+
+function RealScannableQrSvg({ value }: { value: string }) {
+  const matrix = useMemo(() => encodeQrMatrix(value), [value]);
+  return (
+    <div className="rounded-2xl bg-white p-3 shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+      <AppQrMatrixSvg matrix={matrix} sizePx={152} />
+    </div>
   );
 }
 
@@ -424,29 +478,122 @@ export function MyQrShareModal({
   open: boolean;
   onClose: () => void;
 }) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
+  const { mounted, exiting } = useAnimatedPresence(open && Boolean(handle), 200);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useModalFocusTrap(mounted, dialogRef);
   const [copiedLink, setCopiedLink] = useState(false);
-  if (!open || !handle || typeof document === "undefined") return null;
+  const [copiedCard, setCopiedCard] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, onClose]);
+
+  if (!mounted || !handle || typeof document === "undefined") return null;
   const deepLink = buildFriendDeepLink(handle);
 
+  const handleCopyVipPng = async () => {
+    try {
+      const matrix = encodeQrMatrix(deepLink || handle);
+      const canvas = document.createElement("canvas");
+      canvas.width = 480;
+      canvas.height = 600;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const grad = ctx.createLinearGradient(0, 0, 480, 600);
+      grad.addColorStop(0, "#120e22");
+      grad.addColorStop(0.55, "#1d1438");
+      grad.addColorStop(1, "#0d0b18");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, 480, 600);
+
+      ctx.strokeStyle = "rgba(167, 139, 250, 0.45)";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(18, 18, 444, 564);
+
+      ctx.fillStyle = "#c4b5fd";
+      ctx.font = "bold 16px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("EPILOD PARTY · VIP CINEMA PASS", 240, 64);
+
+      const qrBox = 240;
+      const qrX = (480 - qrBox) / 2;
+      const qrY = 104;
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(qrX - 16, qrY - 16, qrBox + 32, qrBox + 32);
+
+      const cell = qrBox / matrix.length;
+      ctx.fillStyle = "#0c0a14";
+      for (let r = 0; r < matrix.length; r += 1) {
+        for (let c = 0; c < matrix.length; c += 1) {
+          if (matrix[r][c]) {
+            ctx.fillRect(qrX + c * cell, qrY + r * cell, Math.ceil(cell), Math.ceil(cell));
+          }
+        }
+      }
+
+      ctx.fillStyle = "#ffffff";
+      ctx.font = "bold 26px sans-serif";
+      ctx.fillText(handle, 240, 424);
+      ctx.fillStyle = "rgba(255,255,255,0.65)";
+      ctx.font = "14px monospace";
+      ctx.fillText(deepLink, 240, 460);
+
+      const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, "image/png"));
+      if (blob && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        setCopiedCard(true);
+        window.setTimeout(() => setCopiedCard(false), 1800);
+      }
+    } catch {
+      // Ignore clipboard image permission errors
+    }
+  };
+
   return createPortal(
-    <div
-      onPointerDown={onClose}
-      className="fixed inset-0 z-[109] bg-black/65 flex items-center justify-center p-4"
-    >
+    <div className="fixed inset-0 z-[109] flex items-center justify-center p-4">
       <div
+        onPointerDown={onClose}
+        className={`ep-modal-backdrop fixed inset-0 ${
+          exiting ? "anim-backdrop-out pointer-events-none" : "anim-backdrop-in"
+        }`}
+        aria-hidden="true"
+      />
+      <div
+        ref={dialogRef}
+        dir={dir}
+        role="dialog"
+        aria-modal="true"
+        aria-label={isAr ? "بطاقة الصديق VIP" : "Holographic VIP Friend Pass"}
         onPointerDown={(e) => e.stopPropagation()}
-        className="ep-glass-submenu anim-pop-in w-full max-w-xs rounded-3xl p-5 flex flex-col items-center gap-3.5 text-center shadow-2xl border border-white/[0.14]"
+        className={`ep-glass-sheet relative z-10 w-full max-w-[340px] rounded-[28px] p-5 flex flex-col items-center gap-3.5 text-center shadow-2xl border border-white/[0.16] overflow-hidden ${
+          exiting ? "ep-popover-bloom-out pointer-events-none" : "ep-popover-bloom"
+        }`}
       >
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-16 inset-x-8 h-32 rounded-full bg-gradient-to-r from-violet-500/30 via-fuchsia-400/25 to-sky-400/30 blur-2xl"
+        />
+        <div className="relative flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-accent-bright">
           <AppQrCodeCrystalIcon size={14} className="text-accent-bright" />
-          <span>Share Friend Card</span>
+          <span>{isAr ? "بطاقة الصديق VIP" : "VIP Cinema Pass"}</span>
         </div>
-        <DeterministicQrMatrix seed={deepLink || handle} />
-        <div>
-          <div className="text-sm font-semibold text-white">{handle}</div>
-          <div className="text-[10.5px] text-muted mt-0.5 break-all">{deepLink}</div>
+        <RealScannableQrSvg value={deepLink || handle} />
+        <div className="relative">
+          <div dir="ltr" className="text-base font-bold text-white tracking-tight">{handle}</div>
+          <div dir="ltr" className="text-[10.5px] text-white/55 mt-0.5 break-all">{deepLink}</div>
         </div>
-        <div className="flex items-center gap-2 w-full">
+        <div className="relative flex items-center gap-2 w-full">
           <button
             type="button"
             onClick={() => {
@@ -454,17 +601,38 @@ export function MyQrShareModal({
               setCopiedLink(true);
               setTimeout(() => setCopiedLink(false), 1600);
             }}
-            className="ep-glass-primary-pill ep-press flex-1 h-8 rounded-full text-[11.5px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
+            className="ep-glass-primary-pill ep-press flex-1 h-8 rounded-full text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <AppFriendLinkIcon size={12} />
-            <span>{copiedLink ? "Link Copied!" : "Copy Friend Link"}</span>
+            <span>
+              {copiedLink
+                ? isAr
+                  ? "تم النسخ!"
+                  : "Copied!"
+                : isAr
+                  ? "نسخ الرابط"
+                  : "Copy Link"}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleCopyVipPng()}
+            className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11px] font-medium text-white/85 hover:text-white cursor-pointer whitespace-nowrap"
+          >
+            {copiedCard
+              ? isAr
+                ? "تم النسخ!"
+                : "Copied PNG!"
+              : isAr
+                ? "نسخ البطاقة"
+                : "Copy Card"}
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="ep-bar-pill ep-press h-8 px-3.5 rounded-full text-[11.5px] text-secondary hover:text-white cursor-pointer"
+            className="ep-bar-pill ep-press h-8 px-3 rounded-full text-[11px] text-secondary hover:text-white cursor-pointer whitespace-nowrap"
           >
-            Close
+            {isAr ? "إغلاق" : "Close"}
           </button>
         </div>
       </div>

@@ -496,6 +496,23 @@ export async function closeInstallerWindow(): Promise<void> {
   }
 }
 
+export async function revealInstallerWindow(): Promise<void> {
+  if (!isTauriEnv()) return;
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("reveal_installer_window");
+  } catch {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      await win.show();
+      await win.setFocus();
+    } catch {
+      // Rust 3s safety fallback guarantees reveal
+    }
+  }
+}
+
 export async function launchInstalledApp(installDir: string): Promise<void> {
   if (isTauriEnv()) {
     const { invoke } = await import("@tauri-apps/api/core");

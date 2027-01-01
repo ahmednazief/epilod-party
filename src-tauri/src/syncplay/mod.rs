@@ -9,14 +9,15 @@ use epilod_core::matching::{
 };
 use epilod_core::mpv_ipc::set_speed_cmd;
 use epilod_core::p2p::{
-    decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epp_poll_create,
-    decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk, decode_epv_rating,
-    encode_ep2_avatar, encode_epcr_chat_react, encode_epn_room_name, encode_epr_reaction,
-    encode_ept_chat_chunks, encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket,
-    EptChatReassembler, RatingVotePacket, ReactionFallbackPacket, EP2_AVATAR_PREFIX,
-    EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX, EP_POLL_CREATE_PREFIX,
-    EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX, EP_REACTION_CHAT_PREFIX, EP_ROOM_NAME_PREFIX,
-    MAX_REACTION_BURST_COUNT,
+    decode_ep2_avatar, decode_epcr_chat_react, decode_epn_room_name, decode_epo_poll_add_option,
+    decode_epp_poll_create, decode_epq_poll_vote, decode_epr_reaction, decode_ept_chat_chunk,
+    decode_epv_outro_hint, decode_epv_rating, encode_ep2_avatar, encode_epcr_chat_react,
+    encode_epn_room_name, encode_epr_reaction, encode_ept_chat_chunks, encode_epv_outro_hint,
+    encode_epv_rating, ChatFallbackPacket, ChatReactFallbackPacket, EptChatReassembler,
+    RatingOutroHintPacket, RatingVotePacket, ReactionFallbackPacket, EP2_AVATAR_PREFIX,
+    EP2_CHAT_PREFIX, EP_CHAT_REACT_PREFIX, EP_CHAT_TEXT_PREFIX, EP_POLL_ADD_OPTION_PREFIX,
+    EP_POLL_CREATE_PREFIX, EP_POLL_VOTE_PREFIX, EP_RATING_CHAT_PREFIX, EP_REACTION_CHAT_PREFIX,
+    EP_ROOM_NAME_PREFIX, MAX_REACTION_BURST_COUNT,
 };
 use epilod_core::room_code::{
     generate as generate_room_code, is_six_digit_code, normalize as normalize_room_code,
@@ -72,8 +73,8 @@ pub struct ParticipantDto {
     pub lag_secs: Option<f64>,
     #[serde(default)]
     pub rtt_ms: Option<u32>,
-    #[serde(default)]
-    pub in_voice: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_voice: Option<bool>,
     #[serde(default)]
     pub voice_muted: bool,
     #[serde(default)]
@@ -86,6 +87,7 @@ pub struct LocalFileMeta {
     pub size_bytes: Option<u64>,
     pub duration_secs: f64,
     pub hash_identity: bool,
+    pub is_stream_viewer: bool,
 }
 
 pub enum SyncCommand {
@@ -118,6 +120,25 @@ pub enum SyncCommand {
     ReleaseHostControlOnLeave {
         reply: oneshot::Sender<()>,
     },
+    SetRoomLock {
+        locked: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    KickPeer {
+        username: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    HostMutePeer {
+        username: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SubDelaySync {
+        delay_secs: f64,
+        file_key: String,
+        sub_file_name: String,
+        from_magic_sync: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
     SendReaction {
         emoji: String,
         avatar_id: String,
@@ -128,6 +149,11 @@ pub enum SyncCommand {
         score: f32,
         avatar_id: String,
         hearted: bool,
+    },
+    SendOutroHint {
+        key: String,
+        start_secs: f32,
+        end_secs: f32,
     },
     SendRoomName {
         room_name: String,
@@ -190,6 +216,26 @@ pub enum SyncCommand {
         lang: Option<String>,
         content: String,
     },
+    SetPartySpeed(f64),
+    SendSpotPing {
+        x_mil: u16,
+        y_mil: u16,
+    },
+    SendRoomVoiceNote {
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    },
+    StreamStart {
+        info: epilod_core::cloud_sync::CloudStreamInfo,
+        replace: bool,
+    },
+    StreamStop {
+        session_id: String,
+    },
+    StreamRequest,
     ManualRetry,
 }
 
@@ -390,6 +436,7 @@ impl SyncController {
                 host_username: host_only.then(|| username.clone()),
                 admin_usernames: Vec::new(),
                 session_elapsed_ms: None,
+                locked: false,
             },
         );
         let _ = app.emit(
@@ -728,6 +775,119 @@ impl SyncController {
             .map_err(|_| "Room control channel closed.".to_string())?
     }
 
+    pub async fn set_room_lock(&self, locked: bool) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::SetRoomLock {
+                locked,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out updating room lock.".to_string())?
+            .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn kick_peer(&self, username: String) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::KickPeer {
+                username,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out removing participant.".to_string())?
+            .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn host_mute_peer(&self, username: String) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::HostMutePeer {
+                username,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out muting participant.".to_string())?
+            .map_err(|_| "Room control channel closed.".to_string())?
+    }
+
+    pub async fn push_sub_delay(
+        &self,
+        delay_secs: f64,
+        file_key: String,
+        sub_file_name: String,
+        from_magic_sync: bool,
+    ) -> Result<(), String> {
+        let sender = {
+            let guard = self
+                .runtime
+                .lock()
+                .map_err(|_| "Sync state lock poisoned".to_string())?;
+            guard
+                .as_ref()
+                .filter(|rt| !rt.task.is_finished())
+                .map(|rt| rt.tx.clone())
+        }
+        .ok_or_else(|| "Not connected to a Watch Party room.".to_string())?;
+        let (reply_tx, reply_rx) = oneshot::channel();
+        sender
+            .send(SyncCommand::SubDelaySync {
+                delay_secs,
+                file_key,
+                sub_file_name,
+                from_magic_sync,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| "Sync session is not active.".to_string())?;
+        tokio::time::timeout(Duration::from_secs(2), reply_rx)
+            .await
+            .map_err(|_| "Timed out syncing subtitle delay.".to_string())?
+            .map_err(|_| "Subtitle sync channel closed.".to_string())?
+    }
+
     async fn disconnect_internal(&self) {
         if let Ok(guard) = self.voice.lock() {
             if let Some(ref vc) = *guard {
@@ -889,8 +1049,53 @@ impl SyncController {
         });
     }
 
+    pub fn send_outro_hint(&self, key: String, start_secs: f32, end_secs: f32) {
+        self.try_send(SyncCommand::SendOutroHint {
+            key,
+            start_secs,
+            end_secs,
+        });
+    }
+
     pub fn send_room_name(&self, room_name: String) {
         self.try_send(SyncCommand::SendRoomName { room_name });
+    }
+
+    pub fn set_party_speed(&self, speed: f64) {
+        self.try_send(SyncCommand::SetPartySpeed(speed));
+    }
+
+    pub fn send_spot_ping(&self, x_mil: u16, y_mil: u16) {
+        self.try_send(SyncCommand::SendSpotPing { x_mil, y_mil });
+    }
+
+    pub fn send_room_voice_note(
+        &self,
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    ) {
+        self.try_send(SyncCommand::SendRoomVoiceNote {
+            id,
+            avatar_id,
+            duration_ms,
+            data_b64,
+            waveform,
+        });
+    }
+
+    pub fn stream_start(&self, info: epilod_core::cloud_sync::CloudStreamInfo, replace: bool) {
+        self.try_send(SyncCommand::StreamStart { info, replace });
+    }
+
+    pub fn stream_stop(&self, session_id: String) {
+        self.try_send(SyncCommand::StreamStop { session_id });
+    }
+
+    pub fn stream_request(&self) {
+        self.try_send(SyncCommand::StreamRequest);
     }
 
     pub fn send_chat(
@@ -1474,11 +1679,37 @@ fn apply_sync_actions(
                 );
             }
             SyncAction::SetPaused(p) => {
+                if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+                    sh.set_room_paused(p);
+                }
+                if !p {
+                    if let Some(sv) =
+                        app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                    {
+                        if sv.is_p2p_viewer() && sv.pending_big_seek().is_some() {
+                            continue;
+                        }
+                    }
+                }
                 let action_load_origin = mpv.current_load_identity();
                 let _ = mpv.apply_sync_pause_for_identity(app, p, action_load_origin);
             }
             SyncAction::Seek(pos) => {
                 if !is_scrubbing {
+                    if let Some(sh) =
+                        app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                    {
+                        if sh.is_hosting() {
+                            sh.spawn_seek_p2p_stream_if_needed(pos.max(0.0));
+                        }
+                    }
+                    if let Some(sv) =
+                        app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>()
+                    {
+                        if sv.is_p2p_viewer() && sv.pending_big_seek().is_some() {
+                            continue;
+                        }
+                    }
                     let _ = mpv.dispatch_seek(pos, false, None);
                 }
             }
@@ -1919,6 +2150,12 @@ where
         if let Some(ref vc) = *guard {
             vc.attach_p2p(Arc::clone(&p2p.voice));
         }
+    }
+    if let Some(sh) = app.try_state::<Arc<crate::stream_host::StreamHostController>>() {
+        sh.attach_transport(Arc::clone(&p2p.voice.stream));
+    }
+    if let Some(sv) = app.try_state::<Arc<crate::stream_viewer::StreamViewerController>>() {
+        sv.attach_transport(Arc::clone(&p2p.voice.stream));
     }
 
     let result: Result<LoopExit, String> = loop {
@@ -2591,6 +2828,17 @@ where
                                         "via": "syncplay",
                                     }),
                                 );
+                            } else if let Some(pkt) = decode_epv_outro_hint(trimmed) {
+                                let _ = app.emit(
+                                    "sync://outro-hint",
+                                    serde_json::json!({
+                                        "username": sender,
+                                        "key": pkt.key,
+                                        "startSecs": pkt.start_secs,
+                                        "endSecs": pkt.end_secs,
+                                        "via": "syncplay",
+                                    }),
+                                );
                             }
                         } else if trimmed.starts_with(EP_POLL_CREATE_PREFIX)
                             && !sender.eq_ignore_ascii_case(&active_username)
@@ -2603,6 +2851,7 @@ where
                                         "question": pkt.question,
                                         "options": pkt.options,
                                         "ttlSecs": pkt.ttl_secs,
+                                        "allowAddOptions": pkt.allow_add_options,
                                         "creator": sender,
                                     }),
                                 );
@@ -2620,6 +2869,19 @@ where
                                     }),
                                 );
                             }
+                        } else if trimmed.starts_with(EP_POLL_ADD_OPTION_PREFIX)
+                            && !sender.eq_ignore_ascii_case(&active_username)
+                        {
+                            if let Some(pkt) = decode_epo_poll_add_option(trimmed) {
+                                let _ = app.emit(
+                                    "sync://poll-add-option",
+                                    serde_json::json!({
+                                        "pollId": pkt.poll_id,
+                                        "text": pkt.text,
+                                        "username": sender,
+                                    }),
+                                );
+                            }
                         } else if trimmed.starts_with(EP_ROOM_NAME_PREFIX) {
                             if !sender.eq_ignore_ascii_case(&active_username) {
                                 if let Some(room_name) = decode_epn_room_name(trimmed) {
@@ -2628,6 +2890,34 @@ where
                                         serde_json::json!({
                                             "username": sender,
                                             "roomName": room_name,
+                                        }),
+                                    );
+                                }
+                            }
+                        } else if trimmed.starts_with(epilod_core::p2p::EP_BRB_PREFIX) {
+                            if !sender.eq_ignore_ascii_case(&active_username) {
+                                if let Some(brb) = epilod_core::p2p::decode_epb_brb(trimmed) {
+                                    let _ = app.emit(
+                                        "sync://party-brb",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "active": brb.active,
+                                            "durationSecs": brb.duration_secs,
+                                            "countdownSecs": brb.countdown_secs,
+                                        }),
+                                    );
+                                }
+                            }
+                        } else if trimmed.starts_with(epilod_core::p2p::EP_HIGHLIGHT_PREFIX) {
+                            if !sender.eq_ignore_ascii_case(&active_username) {
+                                if let Some(hl) = epilod_core::p2p::decode_eph_highlight(trimmed) {
+                                    let _ = app.emit(
+                                        "sync://timeline-highlight",
+                                        serde_json::json!({
+                                            "username": sender,
+                                            "positionSecs": hl.position_secs,
+                                            "label": hl.label,
+                                            "id": hl.id,
                                         }),
                                     );
                                 }
@@ -2666,7 +2956,30 @@ where
                                                         "question": poll_pkt.question,
                                                         "options": poll_pkt.options,
                                                         "ttlSecs": poll_pkt.ttl_secs,
+                                                        "allowAddOptions": poll_pkt.allow_add_options,
                                                         "creator": sender,
+                                                    }),
+                                                );
+                                            }
+                                        } else if pkt.text.trim_start().starts_with(EP_POLL_VOTE_PREFIX) {
+                                            if let Some(vote_pkt) = decode_epq_poll_vote(pkt.text.trim()) {
+                                                let _ = app.emit(
+                                                    "sync://poll-vote",
+                                                    serde_json::json!({
+                                                        "pollId": vote_pkt.poll_id,
+                                                        "optionIdx": vote_pkt.option_idx,
+                                                        "username": sender,
+                                                    }),
+                                                );
+                                            }
+                                        } else if pkt.text.trim_start().starts_with(EP_POLL_ADD_OPTION_PREFIX) {
+                                            if let Some(add_pkt) = decode_epo_poll_add_option(pkt.text.trim()) {
+                                                let _ = app.emit(
+                                                    "sync://poll-add-option",
+                                                    serde_json::json!({
+                                                        "pollId": add_pkt.poll_id,
+                                                        "text": add_pkt.text,
+                                                        "username": sender,
                                                     }),
                                                 );
                                             }
@@ -3079,6 +3392,11 @@ where
                             }
                             let _ =
                                 mpv.apply_sync_pause_for_identity(app, false, cmd_load_origin);
+                            if let Some(sh) =
+                                app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                            {
+                                sh.set_room_paused(false);
+                            }
                             sm.on_user_play(pos);
                             authoritative_playstate =
                                 Some((sm.map_local_to_room(pos), false, Instant::now()));
@@ -3108,6 +3426,11 @@ where
                         let cmd_load_origin = mpv.current_load_identity();
                         is_scrubbing = false;
                         let _ = mpv.apply_sync_pause_for_identity(app, true, cmd_load_origin);
+                        if let Some(sh) =
+                            app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                        {
+                            sh.set_room_paused(true);
+                        }
                         sm.on_user_pause(pos);
                         authoritative_playstate =
                             Some((sm.map_local_to_room(pos), true, Instant::now()));
@@ -3128,6 +3451,13 @@ where
                         }
                         is_scrubbing = false;
                         sm.on_user_seek(pos);
+                        if let Some(sh) =
+                            app.try_state::<Arc<crate::stream_host::StreamHostController>>()
+                        {
+                            if sh.is_hosting() {
+                                sh.spawn_seek_p2p_stream_if_needed(pos.max(0.0));
+                            }
+                        }
                         authoritative_playstate =
                             Some((sm.map_local_to_room(pos), sm.local_paused, Instant::now()));
                         if connected_emitted {
@@ -3401,6 +3731,12 @@ where
                         let _ = reply.send(());
                         break Ok(LoopExit::Clean);
                     }
+                    SyncCommand::SetRoomLock { reply, .. }
+                    | SyncCommand::KickPeer { reply, .. }
+                    | SyncCommand::HostMutePeer { reply, .. }
+                    | SyncCommand::SubDelaySync { reply, .. } => {
+                        let _ = reply.send(Err("This feature requires Epilod Cloud rooms.".to_string()));
+                    }
                     SyncCommand::SendReaction {
                         emoji,
                         avatar_id,
@@ -3439,6 +3775,26 @@ where
                             }
                         }
                     }
+                    SyncCommand::SendOutroHint {
+                        key,
+                        start_secs,
+                        end_secs,
+                    } => {
+                        let has_other_peer = participants
+                            .values()
+                            .any(|p| !p.username.eq_ignore_ascii_case(&active_username));
+                        if connected_emitted && has_other_peer {
+                            if let Some(line) = encode_epv_outro_hint(&RatingOutroHintPacket {
+                                key,
+                                start_secs,
+                                end_secs,
+                            }) {
+                                if pending_ept_lines.len() < 48 {
+                                    pending_ept_lines.push_back(line);
+                                }
+                            }
+                        }
+                    }
                     SyncCommand::SendRoomName { room_name } => {
                         let has_other_peer = participants
                             .values()
@@ -3450,6 +3806,12 @@ where
                             }
                         }
                     }
+                    SyncCommand::SetPartySpeed(_)
+                    | SyncCommand::SendSpotPing { .. }
+                    | SyncCommand::SendRoomVoiceNote { .. }
+                    | SyncCommand::StreamStart { .. }
+                    | SyncCommand::StreamStop { .. }
+                    | SyncCommand::StreamRequest => {}
                     SyncCommand::SendChat {
                         id,
                         text,
@@ -3769,7 +4131,7 @@ fn emit_participants(
                 buffering: false,
                 lag_secs: None,
                 rtt_ms: None,
-                in_voice: false,
+                in_voice: None,
                 voice_muted: false,
                 voice_deafened: false,
             }
@@ -4227,6 +4589,7 @@ mod tests {
                 size: None,
                 size_hash: None,
                 duration: Some(1200.0),
+                is_stream_viewer: false,
             }),
         }
     }
@@ -4313,6 +4676,7 @@ mod tests {
                     size: None,
                     size_hash: None,
                     duration: Some(1440.0),
+                    is_stream_viewer: false,
                 }),
             },
         );
@@ -4322,6 +4686,7 @@ mod tests {
             size_bytes: None,
             duration_secs: 1440.0,
             hash_identity: false,
+            is_stream_viewer: false,
         })));
 
         // Bob is still on S01E01 while we loaded S01E02 -> any_peer_has_file=true, compatible=false
@@ -4345,6 +4710,7 @@ mod tests {
                     size: None,
                     size_hash: None,
                     duration: Some(1440.0),
+                    is_stream_viewer: false,
                 }),
             },
         );

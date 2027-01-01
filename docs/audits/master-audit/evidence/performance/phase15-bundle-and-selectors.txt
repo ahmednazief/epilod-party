@@ -1,0 +1,14 @@
+=== DIST BUNDLE SIZES ===
+index-DSx6ULtF.js: 1109.5 KB
+WatchRoom-CuIGuiyh.js: 540.2 KB
+index-ZOZU3Jk9.css: 242 KB
+noto-sans-arabic-arabic-wght-normal-BhzieyvS.woff2: 162.1 KB
+SettingsModal-21M0dRyl.js: 76.5 KB
+watch-party-icon-BrEliOyV.png: 74 KB
+app-icon-BhaYr89K.png: 69.1 KB
+inter-latin-wght-normal-Dx4kXJAl.woff2: 47.1 KB
+outfit-latin-wght-normal-Bc-8i84L.woff2: 31.5 KB
+noto-sans-arabic-latin-wght-normal-BQEJrIpl.woff2: 30.7 KB
+SelectMenu-THuekY51.js: 29 KB
+=== BROAD ZUSTAND SELECTORS ===
+WatchSquadsModal.tsx:34: const app = useAppStore();

@@ -126,11 +126,6 @@ export async function captureResumeThumbnail(
   }).catch(() => null);
 }
 
-export async function getResumeThumbnail(key: string | null | undefined): Promise<string | null> {
-  if (!isDesktop() || !key) return null;
-  return safeInvoke<string | null>("get_resume_thumbnail", { key }).catch(() => null);
-}
-
 export async function deleteResumeThumbnail(key: string | null | undefined): Promise<void> {
   if (!isDesktop() || !key) return;
   lastResumeThumbCaptureAt.delete(key);

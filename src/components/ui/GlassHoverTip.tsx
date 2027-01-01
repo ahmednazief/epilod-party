@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { useI18n } from "../../i18n";
 
 interface GlassHoverTipProps {
   label: string;
@@ -38,14 +39,15 @@ export function computeGlassHoverTipCoords(
   vh: number,
   placement: "top" | "bottom" = "top",
   allowFlip = true,
+  minSpace = 44,
 ): TipCoords {
   const resolvedPlacement = !allowFlip
     ? placement
     : placement === "top"
-      ? rect.top < 26 && vh - rect.bottom > rect.top
+      ? rect.top < minSpace && vh - rect.bottom > rect.top
         ? "bottom"
         : "top"
-      : vh - rect.bottom < 26 && rect.top > vh - rect.bottom
+      : vh - rect.bottom < minSpace && rect.top > vh - rect.bottom
         ? "top"
         : "bottom";
 
@@ -63,11 +65,14 @@ export function computeGlassHoverTipNudgeX(
   tipWidth: number,
   vw: number,
   margin = 12,
+  resolvedPlacement: "top" | "bottom" = "top",
 ): number {
   const halfW = tipWidth / 2;
+  const desiredCenter =
+    resolvedPlacement === "bottom" ? anchorX + halfW + 6 : anchorX;
   const minCenter = margin + halfW;
   const maxCenter = Math.max(minCenter, vw - margin - halfW);
-  const clampedCenter = Math.min(maxCenter, Math.max(minCenter, anchorX));
+  const clampedCenter = Math.min(maxCenter, Math.max(minCenter, desiredCenter));
   return Math.round(clampedCenter - anchorX);
 }
 
@@ -99,12 +104,15 @@ export function GlassHoverTip({
   className = "inline-flex items-center",
   children,
 }: GlassHoverTipProps) {
+  const { dir } = useI18n();
+  const isMultiline = Boolean((detail && detail.length > 24) || label.length > 36);
   const anchorRef = useRef<HTMLSpanElement | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
   const openTimerRef = useRef<number | null>(null);
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<TipCoords | null>(null);
   const [nudgeX, setNudgeX] = useState(0);
+  const [overVideoStage, setOverVideoStage] = useState(false);
 
   const clearTimer = useCallback(() => {
     if (openTimerRef.current !== null) {
@@ -136,16 +144,21 @@ export function GlassHoverTip({
   useLayoutEffect(() => {
     if (!open) {
       setCoords(null);
-      setNudgeX(0);
       return;
     }
 
     const update = () => {
       const el = anchorRef.current;
       if (!el) return;
+      const inOpaqueHost = Boolean(
+        el.closest('[data-docked-sidebar="true"], [role="dialog"], .ep-ratings-sidebar'),
+      );
+      setOverVideoStage(!inOpaqueHost);
       const r = el.getBoundingClientRect();
       const vh = window.innerHeight || 720;
-      setCoords(computeGlassHoverTipCoords(r, vh, placement, allowFlip));
+      setCoords(
+        computeGlassHoverTipCoords(r, vh, placement, allowFlip, isMultiline ? 88 : 44),
+      );
     };
 
     update();
@@ -155,14 +168,28 @@ export function GlassHoverTip({
       window.removeEventListener("scroll", update, true);
       window.removeEventListener("resize", update);
     };
-  }, [open, placement, allowFlip]);
+  }, [open, placement, allowFlip, isMultiline]);
 
   const payload = usePresencePayload(open && !disabled && coords ? coords : null, 165);
+
+  useEffect(() => {
+    if (!payload.mounted) {
+      setNudgeX(0);
+    }
+  }, [payload.mounted]);
 
   useLayoutEffect(() => {
     if (!payload.mounted || !tipRef.current || !payload.value) return;
     const vw = window.innerWidth || 1280;
-    setNudgeX(computeGlassHoverTipNudgeX(payload.value.anchorX, tipRef.current.offsetWidth, vw));
+    setNudgeX(
+      computeGlassHoverTipNudgeX(
+        payload.value.anchorX,
+        tipRef.current.offsetWidth,
+        vw,
+        12,
+        payload.value.resolvedPlacement,
+      ),
+    );
   }, [payload.mounted, payload.value, label, detail, badge]);
 
   const dotClass = ACCENT_DOT_CLASS[accent];
@@ -209,17 +236,26 @@ export function GlassHoverTip({
                 ? { bottom: `${payload.value.bottom}px` }
                 : {}),
             }}
-            className="pointer-events-none fixed z-[95] -translate-x-1/2"
+            className="pointer-events-none fixed z-[145] -translate-x-1/2"
           >
             <div
               ref={tipRef}
+              dir={dir}
               data-tinted={tintRgb ? "true" : "false"}
+              data-glass-region={overVideoStage ? "true" : undefined}
               style={
-                tintRgb
-                  ? ({ "--ep-tip-accent": tintRgb } as CSSProperties)
-                  : undefined
+                {
+                  ...(tintRgb ? { "--ep-tip-accent": tintRgb } : {}),
+                  ...(payload.value.resolvedPlacement === "bottom" && nudgeX > 12
+                    ? { transformOrigin: "top left" }
+                    : {}),
+                } as CSSProperties
               }
-              className={`ep-glass-hover-tip max-w-[min(280px,calc(100vw-24px))] h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap ${
+              className={`ep-glass-hover-tip overflow-hidden ${
+                isMultiline
+                  ? "max-w-[min(272px,calc(100vw-24px))] rounded-[14px] px-3 py-2 flex flex-col gap-0.5 text-start"
+                  : "max-w-[min(280px,calc(100vw-24px))] h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap"
+              } ${
                 payload.exiting
                   ? payload.value.resolvedPlacement === "top"
                     ? "ep-hover-tip-out-top"
@@ -229,17 +265,38 @@ export function GlassHoverTip({
                     : "ep-hover-tip-in-bottom"
               }`}
             >
-              {showDot && dotClass && (
-                <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
-              )}
-              <span className={`text-[11.5px] font-medium tracking-tight leading-none truncate min-w-0 ${labelClassName}`}>
-                {label}
-              </span>
-              {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
-              {detail && (
+              {Boolean((detail && detail.length > 24) || label.length > 36) ? (
                 <>
-                  <span className="text-[10px] text-white/30 shrink-0">·</span>
-                  <span className="text-[10px] font-medium text-white/60 shrink-0">{detail}</span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {showDot && dotClass && (
+                      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
+                    )}
+                    <span className={`text-[11.5px] font-medium tracking-tight leading-snug text-white ${labelClassName}`}>
+                      {label}
+                    </span>
+                    {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
+                  </div>
+                  {detail && (
+                    <span className="text-[10.5px] font-normal text-white/65 leading-snug whitespace-normal break-words">
+                      {detail}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  {showDot && dotClass && (
+                    <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotClass}`} />
+                  )}
+                  <span className={`text-[11.5px] font-medium tracking-tight leading-none truncate min-w-0 ${labelClassName}`}>
+                    {label}
+                  </span>
+                  {badge && <span className="inline-flex items-center gap-1 shrink-0 empty:hidden">{badge}</span>}
+                  {detail && (
+                    <>
+                      <span className="text-[10px] text-white/30 shrink-0">·</span>
+                      <span className="text-[10px] font-medium text-white/60 truncate min-w-0">{detail}</span>
+                    </>
+                  )}
                 </>
               )}
             </div>

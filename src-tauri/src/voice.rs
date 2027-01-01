@@ -151,8 +151,18 @@ pub struct VoiceConfigDto {
     pub use_windows_comm_aec: bool,
     pub allow_relay_for_others: bool,
     pub allow_relayed_voice: bool,
+    #[serde(default)]
+    pub data_saver_mode: bool,
     #[serde(default = "default_one")]
     pub master_volume: f32,
+}
+
+impl VoiceConfigDto {
+    pub fn effective_allow_relay_for_others(&self) -> bool {
+        self.allow_relay_for_others
+            && !self.data_saver_mode
+            && !crate::power::is_connection_metered_cached()
+    }
 }
 
 impl Default for VoiceConfigDto {
@@ -183,6 +193,7 @@ impl Default for VoiceConfigDto {
             use_windows_comm_aec: true,
             allow_relay_for_others: true,
             allow_relayed_voice: true,
+            data_saver_mode: false,
             master_volume: 1.0,
         }
     }
@@ -925,7 +936,9 @@ impl SharedVoiceRuntime {
                 subsystem: "voice_audio",
                 operation: format!("stream_{status}"),
                 error_code: code.to_string(),
-                message: error.clone().unwrap_or_else(|| format!("Audio stream status: {status}")),
+                message: error
+                    .clone()
+                    .unwrap_or_else(|| format!("Audio stream status: {status}")),
                 ..Default::default()
             });
         }
@@ -946,6 +959,7 @@ impl SharedVoiceRuntime {
                 serde_json::json!({
                     "muted": self.muted.load(Ordering::Acquire),
                     "deafened": self.deafened.load(Ordering::Acquire),
+                    "preDeafenMuted": self.pre_deafen_muted.load(Ordering::Acquire),
                     "pttActive": self.ptt_held.load(Ordering::Acquire),
                     "source": source,
                 }),
@@ -1001,6 +1015,7 @@ pub struct VoiceController {
 }
 
 struct WorkerHandles {
+    stop: Arc<AtomicBool>,
     dsp_thread: Option<std::thread::JoinHandle<()>>,
     mix_thread: Option<std::thread::JoinHandle<()>>,
     ptt_thread: Option<std::thread::JoinHandle<()>>,
@@ -1119,7 +1134,7 @@ impl VoiceController {
             epoch,
             self.shared.muted.load(Ordering::Acquire),
             self.shared.deafened.load(Ordering::Acquire),
-            cfg.allow_relay_for_others,
+            cfg.effective_allow_relay_for_others(),
             cfg.allow_relayed_voice,
         );
         self.shared
@@ -1426,6 +1441,7 @@ impl VoiceController {
             && !self.shared.calibrate_requested.load(Ordering::Acquire)
         {
             self.stop_workers();
+            epilod_core::dpdfnet_onnx::clear_transient_onnx_caches();
             self.shared.set_stream_status("idle", None);
         }
     }
@@ -1454,6 +1470,7 @@ impl VoiceController {
             .store(false, Ordering::Release);
         if !self.shared.in_voice.load(Ordering::Acquire) {
             self.stop_workers();
+            epilod_core::dpdfnet_onnx::clear_transient_onnx_caches();
             self.shared.set_stream_status("idle", None);
         }
     }
@@ -1479,6 +1496,17 @@ impl VoiceController {
     pub fn set_deafen(&self, deafened: bool) {
         self.shared.apply_deafen_transition(deafened);
         self.sync_transport_flags();
+    }
+
+    /// Reopens capture/output/loopback devices after OS sleep/resume if voice or mic monitor is active.
+    pub fn on_system_resume(&self) {
+        if self.shared.in_voice.load(Ordering::Acquire)
+            || self.shared.mic_monitor.load(Ordering::Acquire)
+            || self.shared.mic_test_loopback.load(Ordering::Acquire)
+        {
+            self.shared.mark_config_device_changes(true, true);
+            self.shared.record_log("voice.system_resume device refresh");
+        }
     }
 
     pub fn set_peer_volume(&self, username: &str, volume: f32, muted: bool) {
@@ -1871,7 +1899,7 @@ impl VoiceController {
                 epoch,
                 self.shared.muted.load(Ordering::Acquire),
                 self.shared.deafened.load(Ordering::Acquire),
-                cfg.allow_relay_for_others,
+                cfg.effective_allow_relay_for_others(),
                 cfg.allow_relayed_voice,
             );
         }
@@ -1882,6 +1910,7 @@ impl VoiceController {
         if guard.is_some() {
             return;
         }
+        let gen_stop = Arc::new(AtomicBool::new(false));
         self.shared.stop_flag.store(false, Ordering::Release);
         self.ensure_hotplug_watcher();
 
@@ -1893,24 +1922,28 @@ impl VoiceController {
             .unwrap_or_else(|e| e.into_inner()) = Some(lb_tx);
 
         let s_dsp = Arc::clone(&self.shared);
+        let stop_dsp = Arc::clone(&gen_stop);
         let dsp_thread = std::thread::Builder::new()
             .name("epilod-voice-dsp".to_string())
-            .spawn(move || run_dsp_tx_thread(s_dsp))
+            .spawn(move || run_dsp_tx_thread(s_dsp, stop_dsp))
             .ok();
 
         let s_mix = Arc::clone(&self.shared);
+        let stop_mix = Arc::clone(&gen_stop);
         let mix_thread = std::thread::Builder::new()
             .name("epilod-voice-mix".to_string())
-            .spawn(move || run_mix_rx_thread(s_mix, lb_rx))
+            .spawn(move || run_mix_rx_thread(s_mix, lb_rx, stop_mix))
             .ok();
 
         let s_ptt = Arc::clone(&self.shared);
+        let stop_ptt = Arc::clone(&gen_stop);
         let ptt_thread = std::thread::Builder::new()
             .name("epilod-voice-ptt".to_string())
-            .spawn(move || run_hotkey_poller(s_ptt))
+            .spawn(move || run_hotkey_poller(s_ptt, stop_ptt))
             .ok();
 
         *guard = Some(WorkerHandles {
+            stop: gen_stop,
             dsp_thread,
             mix_thread,
             ptt_thread,
@@ -1930,6 +1963,10 @@ impl VoiceController {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(h) = handles {
+            // Signal ONLY this worker generation's stop flag so a concurrent
+            // `ensure_workers_running()` spawning a new generation can never
+            // flip our dying threads back to running and deadlock `.join()`.
+            h.stop.store(true, Ordering::Release);
             if let Some(t) = h.dsp_thread {
                 let _ = t.join();
             }
@@ -2217,9 +2254,8 @@ fn setup_and_run_wasapi_comm_capture(
                         }
                     } else {
                         let byte_len = (frames_read as usize * 4).min(byte_buf.len());
-                        for chunk in byte_buf[..byte_len].chunks_exact(4) {
-                            let sample =
-                                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        for &chunk in byte_buf[..byte_len].as_chunks::<4>().0 {
+                            let sample = f32::from_le_bytes(chunk);
                             let _ = prod.try_push(sample);
                         }
                     }
@@ -2926,7 +2962,7 @@ fn is_local_speech_active(
     }
 }
 
-fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
+fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
@@ -3084,6 +3120,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut was_local_speaking = false;
     let mut speaker_echo_hold_ticks: u16 = 0;
     let mut local_speaking_until: Option<Instant> = None;
+    let mut muted_speech_started_at: Option<Instant> = None;
+    let mut last_muted_hint_at: Option<Instant> = None;
     let mut auto_noise_floor_db: f32 = -58.0;
     let mut last_level_emit = Instant::now();
     let mut last_dev_check = Instant::now();
@@ -3096,7 +3134,7 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
     let mut diag_prev_active = false;
     let mut diag_raw_10ms = [0.0f32; VOICE_FRAME_10MS];
 
-    while !shared.stop_flag.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         let cfg = shared
             .config
             .read()
@@ -3324,46 +3362,45 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
             // During brief (<40 ms) WASAPI loopback callback jitter, hold steady with partial/zero padding
             // instead of jumping mid-stream to peer-only far_end_ref_fifo (which lacks movie audio).
             let mut popped_peer_ref = None;
-            let far_frame = if active_loopback.is_some()
-                && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS
-            {
-                lb_empty_ticks = 0;
-                let mut f = [0.0f32; VOICE_FRAME_10MS];
-                for dst in &mut f {
-                    *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
-                }
-                // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
-                let _ = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                Some(f)
-            } else if active_loopback.is_some() && lb_empty_ticks < 4 {
-                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
-                let _ = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                if !lb_mono_48k_fifo.is_empty() {
+            let far_frame =
+                if active_loopback.is_some() && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS {
+                    lb_empty_ticks = 0;
                     let mut f = [0.0f32; VOICE_FRAME_10MS];
                     for dst in &mut f {
                         *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
                     }
+                    // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
+                    let _ = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
                     Some(f)
+                } else if active_loopback.is_some() && lb_empty_ticks < 4 {
+                    lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                    let _ = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    if !lb_mono_48k_fifo.is_empty() {
+                        let mut f = [0.0f32; VOICE_FRAME_10MS];
+                        for dst in &mut f {
+                            *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
+                        }
+                        Some(f)
+                    } else {
+                        Some([0.0f32; VOICE_FRAME_10MS])
+                    }
                 } else {
-                    Some([0.0f32; VOICE_FRAME_10MS])
-                }
-            } else {
-                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
-                popped_peer_ref = shared
-                    .far_end_ref_fifo
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front();
-                popped_peer_ref
-            };
+                    lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                    popped_peer_ref = shared
+                        .far_end_ref_fifo
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front();
+                    popped_peer_ref
+                };
             let _ = (lb_empty_ticks, popped_peer_ref);
             let far_rms = if let Some(ref f) = far_frame {
                 (f.iter().map(|s| s * s).sum::<f32>() / VOICE_FRAME_10MS as f32).sqrt()
@@ -3409,8 +3446,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     webrtc_aec3.set_delay_ms((lag_frames as i32) * 10);
                 }
                 webrtc_aec3.set_headphone_mode(out_is_headphone && !detected_leak);
-                let engage_neural_res =
-                    is_aura && (show_speaker_leak || (!out_is_headphone && speaker_echo_hold_ticks > 0));
+                let engage_neural_res = is_aura
+                    && (show_speaker_leak || (!out_is_headphone && speaker_echo_hold_ticks > 0));
                 webrtc_aec3.set_neural_res_active(engage_neural_res);
                 let ref_opt = far_frame.as_ref();
                 webrtc_aec3.process_10ms(&frame_10ms, ref_opt, &mut aec_out);
@@ -3634,6 +3671,28 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                 is_open,
             );
             let now = Instant::now();
+            if muted
+                && !shared.deafened.load(Ordering::Relaxed)
+                && !mic_test
+                && speech_prob >= 0.45
+                && db >= eff_thresh.max(-44.0)
+            {
+                let started = *muted_speech_started_at.get_or_insert(now);
+                if now.duration_since(started) >= Duration::from_millis(1800)
+                    && last_muted_hint_at
+                        .is_none_or(|t| now.duration_since(t) >= Duration::from_secs(30))
+                {
+                    last_muted_hint_at = Some(now);
+                    muted_speech_started_at = None;
+                    if let Some(ref app) =
+                        *shared.app_handle.read().unwrap_or_else(|e| e.into_inner())
+                    {
+                        let _ = app.emit("voice://muted-speech", serde_json::json!({}));
+                    }
+                }
+            } else {
+                muted_speech_started_at = None;
+            }
             if active_voice {
                 local_speaking_until = Some(now + Duration::from_millis(LOCAL_SPEAKING_HOLD_MS));
             } else if eff_muted || !is_open {
@@ -3751,10 +3810,13 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                     .is_some_and(|tr| tr.turn_relayed_active.load(Ordering::Relaxed));
-                let mut room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_for_mode(
+                let data_saver =
+                    cfg.data_saver_mode || crate::power::is_connection_metered_cached();
+                let mut room_cap = AdaptiveBitrateController::room_bitrate_cap_bps_with_saver(
                     tx_targets,
                     est_up,
                     want_auto_signal,
+                    data_saver,
                 );
                 if turn_relayed {
                     room_cap = room_cap.min(28_000);
@@ -3780,6 +3842,10 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>) {
                     }
                 }
 
+                let loopback_active = shared.mic_test_loopback.load(Ordering::Acquire);
+                if tx_targets == 0 && !loopback_active {
+                    continue;
+                }
                 if let Ok(n) = encoder.encode_float(&pcm20, &mut opus_out) {
                     let pkt_bytes = &opus_out[..n];
                     if shared.mic_test_loopback.load(Ordering::Acquire) {
@@ -4006,6 +4072,7 @@ fn round_robin_peer_keys(
 fn run_mix_rx_thread(
     shared: Arc<SharedVoiceRuntime>,
     test_lb_rx: std::sync::mpsc::Receiver<Vec<f32>>,
+    stop: Arc<AtomicBool>,
 ) {
     unsafe {
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -4041,7 +4108,7 @@ fn run_mix_rx_thread(
 
     let mut next_tick = Instant::now() + Duration::from_millis(20);
 
-    while !shared.stop_flag.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         let cfg = shared
             .config
             .read()
@@ -4561,7 +4628,7 @@ fn run_mix_rx_thread(
             let mut f1 = [0.0f32; VOICE_FRAME_10MS];
             for (dst, ch) in f0
                 .iter_mut()
-                .zip(stereo_48k[..VOICE_FRAME_10MS * 2].chunks_exact(2))
+                .zip(stereo_48k[..VOICE_FRAME_10MS * 2].as_chunks::<2>().0)
             {
                 let m = (ch[0] + ch[1]) * 0.5;
                 *dst = m;
@@ -4569,7 +4636,7 @@ fn run_mix_rx_thread(
             }
             for (dst, ch) in f1
                 .iter_mut()
-                .zip(stereo_48k[VOICE_FRAME_10MS * 2..].chunks_exact(2))
+                .zip(stereo_48k[VOICE_FRAME_10MS * 2..].as_chunks::<2>().0)
             {
                 let m = (ch[0] + ch[1]) * 0.5;
                 *dst = m;
@@ -4691,12 +4758,12 @@ fn is_key_combo_down(vk: i32, mods: u8) -> bool {
     true
 }
 
-fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>) {
+fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
     let mut prev_mute_down = false;
     let mut prev_deaf_down = false;
     let mut prev_ptt_held = false;
 
-    while !shared.stop_flag.load(Ordering::Acquire) {
+    while !stop.load(Ordering::Acquire) {
         if shared.in_voice.load(Ordering::Acquire) {
             let cfg = shared
                 .config
@@ -4741,7 +4808,7 @@ fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>) {
                             epoch,
                             shared.muted.load(Ordering::Acquire),
                             shared.deafened.load(Ordering::Acquire),
-                            cfg.allow_relay_for_others,
+                            cfg.effective_allow_relay_for_others(),
                             cfg.allow_relayed_voice,
                         );
                     }
@@ -4766,7 +4833,7 @@ fn run_hotkey_poller(shared: Arc<SharedVoiceRuntime>) {
                             epoch,
                             muted,
                             deafened,
-                            cfg.allow_relay_for_others,
+                            cfg.effective_allow_relay_for_others(),
                             cfg.allow_relayed_voice,
                         );
                     }
@@ -5255,6 +5322,7 @@ mod tests {
 
         // Simulate pre-join Mic Monitor already running and "live"
         *vc.worker_lock.lock().unwrap() = Some(WorkerHandles {
+            stop: Arc::new(AtomicBool::new(false)),
             dsp_thread: None,
             mix_thread: None,
             ptt_thread: None,
@@ -5811,5 +5879,23 @@ mod tests {
             ctrl.shutdown();
             assert_eq!(ctrl.shared.hotplug_live_count.load(Ordering::Acquire), 0);
         }
+    }
+
+    #[test]
+    fn on_system_resume_marks_devices_dirty_only_when_active() {
+        let mpv = Arc::new(MpvController::new());
+        let vc = VoiceController::new(mpv);
+        vc.on_system_resume();
+        assert!(!vc.shared.input_device_dirty.load(Ordering::Acquire));
+        assert!(!vc.shared.output_device_dirty.load(Ordering::Acquire));
+
+        vc.shared.in_voice.store(true, Ordering::Release);
+        vc.on_system_resume();
+        assert!(vc.shared.input_device_dirty.swap(false, Ordering::AcqRel));
+        assert!(vc.shared.output_device_dirty.swap(false, Ordering::AcqRel));
+        assert!(vc
+            .shared
+            .loopback_device_dirty
+            .swap(false, Ordering::AcqRel));
     }
 }

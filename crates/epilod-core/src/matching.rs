@@ -1122,6 +1122,84 @@ pub fn score_prepared_local_candidate_parts(
     })
 }
 
+/// Fallback matcher for completely renamed files (e.g. Arabic or generic filenames like
+/// `فيلم.mkv` vs `Inception.2010.1080p.mkv`) when title matching returned nothing.
+/// Always emits `LocalMatchConfidence::Medium` so callers prompt via banner instead of
+/// silently auto-opening.
+#[allow(clippy::too_many_arguments)]
+pub fn score_runtime_only_fallback_candidate(
+    peer: &PreparedPeerQuery,
+    local: &PreparedLocalCandidate,
+    path: &str,
+    file_name: &str,
+    parent_folder: Option<&str>,
+    size_bytes: u64,
+    duration_secs: Option<f64>,
+    is_cloud_placeholder: bool,
+) -> Option<LocalMatchCandidate> {
+    if is_cloud_placeholder {
+        return None;
+    }
+    if local
+        .local_junk
+        .iter()
+        .any(|tok| !peer.peer_junk.contains(tok))
+    {
+        return None;
+    }
+
+    let (pd, ld) = match (peer.peer_dur, duration_secs) {
+        (Some(pd), Some(ld)) if pd.is_finite() && ld.is_finite() && pd >= 900.0 && ld >= 900.0 => {
+            (pd, ld)
+        }
+        _ => return None,
+    };
+
+    let delta = ld - pd;
+    if delta.abs() > 1.5 {
+        return None;
+    }
+
+    if let (Some(pe), Some(le)) = (peer.peer_id.episode, local.local_id.episode) {
+        if pe.episode != le.episode {
+            return None;
+        }
+        if let (Some(ps), Some(ls)) = (pe.season, le.season) {
+            if ps != ls {
+                return None;
+            }
+        }
+    }
+
+    if let (Some(py), Some(ly)) = (peer.peer_id.year, local.local_id.year) {
+        if py != ly {
+            return None;
+        }
+    }
+
+    let title_sim = compute_title_similarity(&peer.peer_id.title, &local.local_id.title);
+    let score = (72.0 - delta.abs() * 10.0).max(50.0);
+    let folder_label = parent_folder
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "Local folder".to_string());
+
+    Some(LocalMatchCandidate {
+        path: path.to_string(),
+        file_name: file_name.to_string(),
+        folder_label,
+        score,
+        title_similarity: title_sim,
+        confidence: LocalMatchConfidence::Medium,
+        reason: "Exact runtime match".to_string(),
+        is_cloud_placeholder,
+        size_bytes,
+        duration_secs: Some(ld),
+        duration_delta_secs: Some(delta),
+    })
+}
+
 pub fn score_prepared_local_candidate(
     peer: &PreparedPeerQuery,
     local: &PreparedLocalCandidate,
@@ -1528,5 +1606,100 @@ mod tests {
             true
         )
         .is_some());
+    }
+
+    #[test]
+    fn runtime_only_fallback_handles_renamed_files_and_guards_mismatches() {
+        let peer =
+            PreparedPeerQuery::new("Inception.2010.1080p.mkv", Some(8880.0)).expect("peer query");
+
+        let renamed_local = PreparedLocalCandidate::new("فيلم.mkv", Some("Movies"), None);
+        let matched = score_runtime_only_fallback_candidate(
+            &peer,
+            &renamed_local,
+            "D:\\Movies\\فيلم.mkv",
+            "فيلم.mkv",
+            Some("Movies"),
+            3_500_000_000,
+            Some(8881.2),
+            false,
+        )
+        .expect("renamed movie with runtime delta <= 1.5s should match as medium");
+        assert_eq!(matched.confidence, LocalMatchConfidence::Medium);
+        assert_eq!(matched.reason, "Exact runtime match");
+        assert!(matched.score >= 50.0);
+
+        // Delta > 1.5s rejected
+        assert!(score_runtime_only_fallback_candidate(
+            &peer,
+            &renamed_local,
+            "D:\\Movies\\فيلم.mkv",
+            "فيلم.mkv",
+            Some("Movies"),
+            3_500_000_000,
+            Some(8882.0),
+            false,
+        )
+        .is_none());
+
+        // Short clip (< 900s) rejected
+        let short_peer =
+            PreparedPeerQuery::new("Short.Clip.2024.mkv", Some(600.0)).expect("short peer");
+        assert!(score_runtime_only_fallback_candidate(
+            &short_peer,
+            &renamed_local,
+            "D:\\Movies\\فيلم.mkv",
+            "فيلم.mkv",
+            Some("Movies"),
+            200_000_000,
+            Some(600.0),
+            false,
+        )
+        .is_none());
+
+        // Cloud placeholder rejected
+        assert!(score_runtime_only_fallback_candidate(
+            &peer,
+            &renamed_local,
+            "D:\\Movies\\فيلم.mkv",
+            "فيلم.mkv",
+            Some("Movies"),
+            3_500_000_000,
+            Some(8880.0),
+            true,
+        )
+        .is_none());
+
+        // Explicit year mismatch rejected
+        let wrong_year_local =
+            PreparedLocalCandidate::new("Other.Movie.2022.mkv", Some("Movies"), None);
+        assert!(score_runtime_only_fallback_candidate(
+            &peer,
+            &wrong_year_local,
+            "D:\\Movies\\Other.Movie.2022.mkv",
+            "Other.Movie.2022.mkv",
+            Some("Movies"),
+            3_500_000_000,
+            Some(8880.0),
+            false,
+        )
+        .is_none());
+
+        // Explicit episode mismatch rejected
+        let ep_peer =
+            PreparedPeerQuery::new("Show.S01E01.1080p.mkv", Some(2700.0)).expect("ep peer");
+        let ep_wrong_local =
+            PreparedLocalCandidate::new("Different.Show.S01E02.mkv", Some("Series"), None);
+        assert!(score_runtime_only_fallback_candidate(
+            &ep_peer,
+            &ep_wrong_local,
+            "D:\\Series\\Different.Show.S01E02.mkv",
+            "Different.Show.S01E02.mkv",
+            Some("Series"),
+            1_200_000_000,
+            Some(2700.0),
+            false,
+        )
+        .is_none());
     }
 }

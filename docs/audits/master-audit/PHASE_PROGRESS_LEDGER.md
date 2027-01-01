@@ -1,0 +1,37 @@
+# Epilod Party — Master Audit Phase Progress & Review Gate Ledger
+
+**Baseline Commit:** `4f5b24c`  
+**Pre-Audit Dirty Working Tree (9 Frozen Paths Outside `docs/audits/`):**
+`publish-release.ps1`, `SubtitlePanel.tsx`, `WatchRoom.tsx`, `playbackReset.ts`, `voiceActions.ts`, `PLAYBACK_SYNC_AUDIT_REPORT.md`, `playbackResetStore.ts`, `playback_sync_audit.test.ts`, `voice_audit.test.ts`.
+
+---
+
+## Phase Gate Status Table
+
+| Phase | Batch | Status | RG-1 (Read-Only) | RG-2 (Inventory) | RG-3 (Evidence) | RG-4 (Blocked) | RG-5 (Defects) | RG-6 (No Secrets) | RG-7 (Coverage) | Notes / Cross-Phase Handoff Risks |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **Phase 00** | Batch 1 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | `36` Feature Groups, `162` App Cmds, `9` Installer Cmds, `21` Stores, `72` Components, `3` DOs, `136` `ep.*` keys mapped. |
+| **Phase 01** | Batch 1 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | All safe suites executed (`tsc` 0 err, `238` FE tests, `67` lib tests, `73` Worker tests, `515` Rust tests / `3` ignored, `npm audit` 0 root / 7 high Worker devDeps). `13` security/test-infra defects confirmed (`DEF-001..006`, `DEF-008..014`). |
+| **Phase 02** | Batch 1 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited all 5 implemented identity/migration surfaces; confirmed commercial paid licensing is `N/A (Not Implemented in v0.4.3)` + added Future Security Readiness Checklist. Confirmed `DEF-015..017` (+ cross-refs `DEF-004, 009, 010, 013`). |
+| **Phase 03** | Batch 1 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited `PresenceDO` & `useFriendsStore`; confirmed `DEF-019` (`ecdhKeySentToPeers` permanent offline stall) and `DEF-020` (`PresenceDO` alarm overwrite). |
+| **Phase 04** | Batch 1 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited `RoomDO` & `SquadDO` + `WatchSquadsModal`; confirmed `DEF-021` (Watch Squads UI join impossible + missing `leaveSquad` + orphaned `squad_meta`) compounding `DEF-003` & `DEF-008`. |
+| **Phase 05** | Batch 2 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Voice/DSP/P2P/TURN (`turn::tests` 18/18, `voice::tests` 25/25, `voice_dsp::tests` 39/39). Confirmed `DEF-022` (`RoomDO` per-WS TURN quota DoS) & `DEF-023` (peer volume promotion). Live TURN (`BLK-002`) & 2-PC (`BLK-001`) preserved as `BLOCKED`. |
+| **Phase 06** | Batch 2 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Chat, DMs, Images, Polls, Reactions, Ratings. Confirmed `DEF-024` (remote `chatEdit` bypasses 5m edit window). |
+| **Phase 07** | Batch 2 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Video Sync & `mpv`. Confirmed `DEF-025` (stream URL DNS rebinding) & `DEF-026` (`WindowEvent::Destroyed` skips `mpv.stop_and_clear()`). |
+| **Phase 08** | Batch 2 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Data Integrity & Storage (`storage.rs`, `chat_history.rs`, `dm_extras.rs`). Confirmed `DEF-027` (double-corrupt domain fallback returns raw corrupt string). |
+| **Phase 09** | Batch 2 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited all user preference keys, caches & settings. Confirmed `DEF-028` (window geometry not persisted) & `DEF-029` (stubbed `serverEndpoint`). |
+| **Phase 10** | Batch 2 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Startup/Shutdown/Sleep-Wake/Error Reporting (`error_report::tests` 6/6). Confirmed `DEF-030` (missing `WM_POWERBROADCAST` sleep/wake handler). |
+| **Phase 11** | Batch 3 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Worker/DOs/backoff/hibernation. *(Meta-Review retracted false positive `DEF-031` after verifying SQLite `getPersistedBadPassword`/`recordPersistedBadPassword` in `room.js:1613,1629`.)* |
+| **Phase 12** | Batch 3 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Notification system & `soundEffects.ts`. Confirmed `DEF-032` (`playReactionSoundCue` bypasses quiet/notification pref gating). |
+| **Phase 13** | Batch 3 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Live Vite preview visual/interactive audit (`0` console errors, `14` screenshots saved). Confirmed `DEF-033` (Playback switch misalignment) & `DEF-034` (Modal ARIA/focus-trap). |
+| **Phase 14** | Batch 3 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Tested all 7 viewports (`800×600`..`2560×1440`), Tab focus, Arabic/RTL. Confirmed `DEF-035` (`maxLength={48}`, missing `dir="auto"`) & `DEF-036` (`800×600` `FriendsDrawer` overlap). |
+| **Phase 15** | Batch 3 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited bundle sizes (`1,109.5 KB` main), listeners (`99`/`94`), intervals (`20`), selectors. Confirmed `DEF-037` (`WatchSquadsModal` broad `useAppStore()`). |
+| **Phase 16** | Batch 4 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Installer/Updater (`epilod-installer-core` 31/31, `updater::tests` 4/4). Verified `SEC-004` elevation TOCTOU fix & reparse/rollback; live SFX blocked (`BLK-005`). |
+| **Phase 17** | Batch 4 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Compatibility & Production Readiness. Confirmed `0.4.3` lockstep across app/installer manifests; logged `DEF-038` (`qa-kit` `v0.3.2` pin drift). |
+| **Phase 18** | Batch 4 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Concurrency & all 22 Integration Pairs (`INT-01`..`INT-22`). |
+| **Phase 19** | Batch 4 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Audited Failure Injection & Chaos Scenarios A–D (`phase19-chaos-and-fault-walkthrough.md`). |
+| **Phase 20** | Batch 4 | `COMPLETE` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Completed Regression Audit (`REGRESSION_FINDINGS.md`), reconciled `36` defects, and delivered `FINAL_AUDIT_REPORT.md` (all 17 Part-9 answers + remediation roadmap). |
+| **Wave 1 Remediation** | Track 1A–1C | `COMPLETE (LOCAL)` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Remediated & locally verified `13` defects (`DEF-001`..`006`, `DEF-008`, `DEF-009`, `DEF-015`, `DEF-016`, `DEF-019`, `DEF-021`, `DEF-037`). All 6 Wave Gates passed (`TSC=0`, `FE=306/306`, `Worker=79/79`, `Cargo=516/516`). |
+| **Wave 2 Remediation** | Backend/Sync/IPC | `COMPLETE (LOCAL)` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Remediated & locally verified `8` defects (`DEF-010`, `DEF-011`, `DEF-012`, `DEF-020`, `DEF-022`, `DEF-023`, `DEF-030`, `DEF-039`). All 6 Wave Gates passed (`TSC=0`, `FE=306/306`, `Worker=83/83`, `Cargo=520/520`). |
+| **Wave 3 Remediation** | P3/P4 & Visual | `COMPLETE (LOCAL)` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Remediated & locally verified `14` defects (`DEF-013`, `DEF-017`, `DEF-024`..`029`, `DEF-032`..`036`, `DEF-038`; `DEF-014` verified 0 prod vulns). All 6 Wave Gates passed (`TSC=0`, `FE=307/307`, `Worker=83/83`, `Cargo=523/523`) + browser-verified `DEF-033`..`036`. |
+| **Wave 4 Hardening** | Post-Review + `DEF-040` | `COMPLETE (LOCAL)` | PASS | PASS | PASS | PASS | PASS | PASS | PASS | Resolved all `11` post-remediation findings (`W4-01`..`W4-11`, incl. `DEF-040` popover alignment). All 6 Wave Gates passed (`TSC=0`, `FE=308/308`, `Worker=84/84`, `Cargo=526/526`) + browser-verified `DEF-040` (`0px` delta) & `DEF-034` Escape isolation. |

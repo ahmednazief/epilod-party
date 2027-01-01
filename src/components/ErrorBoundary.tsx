@@ -6,6 +6,7 @@ import { logFrontendEvent } from "../lib/logger";
 import { storageListSnapshots, storageReadSnapshot } from "../lib/storageBridge";
 import { AppAlertIcon, AppCloseIcon, AppResetIcon, AppSparkleIcon } from "./ui/AppIcons";
 import { Button } from "./ui/Button";
+import { getLocale } from "../i18n";
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -30,7 +31,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   static getDerivedStateFromError(error: Error): Partial<ErrorBoundaryState> {
     return {
-      errorMessage: error?.message || "Unexpected interface error.",
+      errorMessage:
+        error?.message ||
+        (getLocale() === "ar" ? "حدث خطأ غير متوقع في الواجهة." : "Unexpected interface error."),
       copied: false,
     };
   }
@@ -71,7 +74,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       if (snapshots.length === 0) {
         this.setState({
           restoring: false,
-          restoreError: "No automatic snapshots available yet.",
+          restoreError:
+            getLocale() === "ar"
+              ? "لا توجد نسخ احتياطية تلقائية بعد."
+              : "No automatic snapshots available yet.",
         });
         return;
       }
@@ -107,7 +113,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <button
               type="button"
               onClick={this.handleCloseWindow}
-              aria-label="Close window"
+              aria-label={getLocale() === "ar" ? "إغلاق النافذة" : "Close window"}
               className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
             >
               <AppCloseIcon size={15} />
@@ -117,13 +123,13 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             aria-hidden="true"
             className="ep-ambient-orb-purple pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-80 w-96 rounded-full opacity-45"
           />
-          <div className="ep-glass-sheet relative z-10 max-w-md w-full rounded-[24px] px-7 py-7 flex flex-col items-center text-center gap-4">
-            <div className="ep-glass-tray h-11 w-11 rounded-full flex items-center justify-center text-warn">
+          <div dir={getLocale() === "ar" ? "rtl" : "ltr"} className="ep-glass-error relative z-10 max-w-md w-full rounded-[24px] px-7 py-7 flex flex-col items-center text-center gap-4">
+            <div className="ep-error-badge h-11 w-11 rounded-full flex items-center justify-center text-rose-300">
               <AppAlertIcon variant="warn" size={20} />
             </div>
             <div className="space-y-1.5 text-center max-w-full">
               <h2 className="text-sm font-semibold tracking-tight text-white">
-                Something went wrong in the UI
+                {getLocale() === "ar" ? "حدث خطأ غير متوقع في الواجهة" : "Something went wrong in the UI"}
               </h2>
               <p className="text-xs text-secondary leading-relaxed break-words">
                 {this.state.errorMessage}
@@ -143,7 +149,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClick={() => this.setState({ errorMessage: null, restoreError: null })}
                 >
                   <AppSparkleIcon size={13} active />
-                  <span>Recover View</span>
+                  <span>{getLocale() === "ar" ? "إعادة تحميل الواجهة" : "Recover View"}</span>
                 </Button>
                 <Button
                   variant="secondary"
@@ -152,7 +158,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClick={() => window.location.reload()}
                 >
                   <AppResetIcon clockwise size={13} />
-                  <span>Reload App</span>
+                  <span>{getLocale() === "ar" ? "إعادة تحميل التطبيق" : "Reload App"}</span>
                 </Button>
               </div>
               <div className="flex items-center justify-center gap-3 text-[11.5px] text-secondary">
@@ -162,7 +168,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClick={() => void this.handleRestoreSnapshot()}
                   className="hover:text-white transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  {this.state.restoring ? "Restoring…" : "Restore Snapshot"}
+                  {this.state.restoring
+                    ? (getLocale() === "ar" ? "جارٍ الاستعادة…" : "Restoring…")
+                    : (getLocale() === "ar" ? "استعادة نسخة احتياطية" : "Restore Snapshot")}
                 </button>
                 <span aria-hidden="true" className="text-white/25">·</span>
                 <button
@@ -170,7 +178,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
                   onClick={this.handleCopyError}
                   className="hover:text-white transition-colors cursor-pointer"
                 >
-                  {this.state.copied ? "Copied!" : "Copy Error"}
+                  {this.state.copied
+                    ? (getLocale() === "ar" ? "تم النسخ!" : "Copied!")
+                    : (getLocale() === "ar" ? "نسخ الخطأ" : "Copy Error")}
                 </button>
               </div>
             </div>

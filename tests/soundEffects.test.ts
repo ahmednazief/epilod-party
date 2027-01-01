@@ -169,7 +169,9 @@ test("useAppStore soundEffectsEnabled defaults true and SettingsModal exposes Su
     path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),
     "utf8",
   );
-  assert.equal(settingsSrc.includes("Subtle Party Sound Cues"), true);
+  const enSrc = fs.readFileSync(path.join(REPO_ROOT, "src/i18n/en.ts"), "utf8");
+  assert.equal(settingsSrc.includes('t("settings.partySoundCues")'), true);
+  assert.equal(enSrc.includes("Subtle Party Sound Cues"), true);
 });
 
 test("playReactionSoundCue synthesizes throttled subtle liquid pops, ducks during playback, and respects soundEffectsEnabled", async () => {
@@ -257,4 +259,87 @@ test("playReactionSoundCue synthesizes throttled subtle liquid pops, ducks durin
       (globalThis as { window?: unknown }).window = prevWindow;
     }
   }
+});
+
+test("DEF-032: playReactionSoundCue respects notification and SFX prefs via shouldPlaySoundCueWithPrefs", async () => {
+  const { shouldPlaySoundCueWithPrefs, DEFAULT_NOTIFICATION_PREFS } = await bundleAndImport<{
+    shouldPlaySoundCueWithPrefs: (
+      cue: string,
+      prefs: Record<string, unknown>,
+      soundEffectsEnabled: boolean,
+      forcePreview?: boolean,
+    ) => boolean;
+    DEFAULT_NOTIFICATION_PREFS: Record<string, unknown>;
+  }>("src/lib/notificationPrefs.ts");
+  assert.equal(
+    shouldPlaySoundCueWithPrefs("reactionPop", DEFAULT_NOTIFICATION_PREFS, false, false),
+    false,
+  );
+  assert.equal(
+    shouldPlaySoundCueWithPrefs("reactionPop", DEFAULT_NOTIFICATION_PREFS, true, false),
+    true,
+  );
+});
+
+test("RoomSoundTracker suppresses duplicate roomConnected and peerJoined across reconnect flaps and resets per room", async () => {
+  const { RoomSoundTracker } = await bundleAndImport<typeof import("../src/lib/soundEffects")>(
+    "src/lib/soundEffects.ts",
+  );
+
+  const tracker = new RoomSoundTracker();
+
+  // Initial room join fires roomConnected once and seeds Alice silently
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me"), makePeer("Alice")], "Me", 1000), [
+    "roomConnected",
+  ]);
+
+  // Brief reconnect blip with staggered roster ([Me] then [Me, Alice]) emits nothing
+  assert.deepEqual(
+    tracker.update(
+      {
+        state: "reconnecting",
+        endpoint: "syncplay.pl:8999",
+        attempt: 1,
+        retryInSecs: 1,
+        suggestBackup: false,
+      },
+      [],
+      "Me",
+      3000,
+    ),
+    [],
+  );
+  assert.deepEqual(
+    tracker.update({ state: "connecting", endpoint: "syncplay.pl:8999", attempt: 2 }, [], "Me", 3500),
+    [],
+  );
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me")], "Me", 4000), []);
+  assert.deepEqual(
+    tracker.update(CONNECTED_STATUS, [makePeer("Me"), makePeer("Alice")], "Me", 4500),
+    [],
+  );
+
+  // Alice drops and rejoins after 10 seconds (< 25_000ms) -> peerJoined suppressed
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me")], "Me", 6000), ["peerLeft"]);
+  assert.deepEqual(
+    tracker.update(CONNECTED_STATUS, [makePeer("Me"), makePeer("Alice")], "Me", 16000),
+    [],
+  );
+
+  // Brand-new peer Bob still emits peerJoined
+  assert.deepEqual(
+    tracker.update(
+      CONNECTED_STATUS,
+      [makePeer("Me"), makePeer("Alice"), makePeer("Bob")],
+      "Me",
+      18000,
+    ),
+    ["peerJoined"],
+  );
+
+  // Switching rooms calls reset(), allowing roomConnected again
+  tracker.reset();
+  assert.deepEqual(tracker.update(CONNECTED_STATUS, [makePeer("Me")], "Me", 20000), [
+    "roomConnected",
+  ]);
 });

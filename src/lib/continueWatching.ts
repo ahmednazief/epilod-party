@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import { getFileDisplayName } from "./fileDrop";
 import {
   formatDisplayMediaTitle,
@@ -39,17 +40,27 @@ export function formatTimeLeftShort(positionSecs: number, durationSecs: number):
   if (!Number.isFinite(positionSecs) || !Number.isFinite(durationSecs) || durationSecs <= 0) {
     return null;
   }
+  const isAr = getLocale() === "ar";
   const rem = Math.max(0, Math.round(durationSecs - positionSecs));
   if (rem < 60) {
-    return `${rem}s left`;
+    return isAr ? `متبقٍ ${rem} ث` : `${rem}s left`;
   }
   const mins = Math.round(rem / 60);
   if (mins < 60) {
-    return `${mins}m left`;
+    return isAr ? `متبقٍ ${mins} د` : `${mins}m left`;
   }
   const hrs = Math.floor(mins / 60);
   const remMins = mins % 60;
+  if (isAr) {
+    return remMins > 0 ? `متبقٍ ${hrs} س ${remMins} د` : `متبقٍ ${hrs} س`;
+  }
   return remMins > 0 ? `${hrs}h ${remMins}m left` : `${hrs}h left`;
+}
+
+function localizeSeasonLabel(label: string | null): string | null {
+  if (!label || getLocale() !== "ar") return label;
+  const m = label.match(/^Season\s+(\d+)$/i);
+  return m ? `الموسم ${m[1]}` : label;
 }
 
 function splitShowAndSeasonTitle(
@@ -205,15 +216,16 @@ export function buildContinueWatchingItems(
       ? formatTimeLeftShort(activeResume.entry.positionSecs, activeResume.entry.durationSecs)
       : null;
 
+    const isAr = getLocale() === "ar";
     const lastEp = entry.lastEpisodeKey;
     const lastAlreadyWatched = Boolean(lastEp && entry.watchedKeys.includes(lastEp));
     const badgeText = hasResume
       ? lastEp
-        ? `Resume ${lastEp}`
-        : "Resume"
+        ? (isAr ? `متابعة ${lastEp}` : `Resume ${lastEp}`)
+        : (isAr ? "متابعة" : "Resume")
       : lastEp
         ? lastAlreadyWatched
-          ? `After ${lastEp}`
+          ? (isAr ? `بعد ${lastEp}` : `After ${lastEp}`)
           : lastEp
         : null;
 
@@ -227,7 +239,7 @@ export function buildContinueWatchingItems(
       id: `series:${entry.seriesKey}`,
       title: showTitle,
       showTitle,
-      seasonLabel,
+      seasonLabel: localizeSeasonLabel(seasonLabel),
       badgeText,
       progressRatio,
       timeLeftLabel,
@@ -280,6 +292,7 @@ export function buildContinueWatchingItems(
         : "";
       const showTitle =
         display.subtitle || pathCtx.showTitle || cleanFallbackTitle || fileName;
+      const isAr = getLocale() === "ar";
       const seasonLabel =
         epCode.season !== null ? `Season ${epCode.season}` : pathCtx.seasonLabel;
       items.push({
@@ -287,8 +300,10 @@ export function buildContinueWatchingItems(
         id: `series-resume:${resumeKey}`,
         title: showTitle,
         showTitle,
-        seasonLabel,
-        badgeText: `Resume ${formatEpisodeBadge(epCode)}`,
+        seasonLabel: localizeSeasonLabel(seasonLabel),
+        badgeText: isAr
+          ? `متابعة ${formatEpisodeBadge(epCode)}`
+          : `Resume ${formatEpisodeBadge(epCode)}`,
         progressRatio,
         timeLeftLabel,
         updatedAt: entry.updatedAt,
@@ -306,7 +321,7 @@ export function buildContinueWatchingItems(
       title,
       showTitle: title,
       seasonLabel: null,
-      badgeText: "Movie",
+      badgeText: getLocale() === "ar" ? "فيلم" : "Movie",
       progressRatio,
       timeLeftLabel,
       updatedAt: entry.updatedAt,

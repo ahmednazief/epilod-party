@@ -15,10 +15,10 @@ export function GlassSwitchTrack({
   const slideOffset =
     size === "md"
       ? checked
-        ? "translate-x-4"
+        ? "ltr:translate-x-4 rtl:-translate-x-4"
         : "translate-x-0"
       : checked
-        ? "translate-x-3.5"
+        ? "ltr:translate-x-3.5 rtl:-translate-x-3.5"
         : "translate-x-0";
 
   return (

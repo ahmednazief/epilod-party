@@ -31,7 +31,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI64, AtomicU16, AtomicU32, AtomicU64, AtomicU8, Ordering,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -127,7 +129,544 @@ pub struct VoiceTxTarget {
     pub turn_udp_sock: Option<Arc<tokio::net::UdpSocket>>,
 }
 
+pub struct PeerLifecycleDrain {
+    pub overflowed: bool,
+    pub peers: Vec<String>,
+}
+
+pub type StreamInboundTxSlot = std::sync::RwLock<Option<mpsc::Sender<(SocketAddr, Vec<u8>)>>>;
+
+pub struct StreamTransportHandle {
+    sock_v4: std::sync::RwLock<Option<Arc<UdpSocket>>>,
+    sock_v6: std::sync::RwLock<Option<Arc<UdpSocket>>>,
+    rx_tags: std::sync::RwLock<HashSet<[u8; 4]>>,
+    tag_to_peer: std::sync::RwLock<HashMap<[u8; 4], String>>,
+    peer_addrs: std::sync::RwLock<HashMap<String, SocketAddr>>,
+    peer_ed25519: std::sync::RwLock<HashMap<String, [u8; 32]>>,
+    peer_cryptos: std::sync::RwLock<
+        HashMap<String, Arc<std::sync::Mutex<epilod_core::p2p_stream::StreamCrypto>>>,
+    >,
+    peer_slots: std::sync::RwLock<HashMap<String, u8>>,
+    slot_to_peer: std::sync::RwLock<HashMap<u8, String>>,
+    inbound_tx: StreamInboundTxSlot,
+    stream_aead_bucket: std::sync::Mutex<PeerTokenBucket>,
+    pub last_stream_rx_ms: AtomicU64,
+    pub on_battery: AtomicBool,
+    pub voice_active: AtomicBool,
+    pub est_upload_kbps: AtomicU32,
+    measured_upload_kbps: AtomicU32,
+    pub wire_room: std::sync::RwLock<String>,
+    pub local_ed25519_seed: std::sync::RwLock<Option<[u8; 32]>>,
+    peer_lifecycle_seq: AtomicU64,
+    peer_lifecycle_events: std::sync::Mutex<std::collections::VecDeque<(u64, String)>>,
+    slot_topology_gen: AtomicU64,
+}
+
+impl StreamTransportHandle {
+    pub fn new(start_now_ms: u64) -> Self {
+        Self {
+            sock_v4: std::sync::RwLock::new(None),
+            sock_v6: std::sync::RwLock::new(None),
+            rx_tags: std::sync::RwLock::new(HashSet::new()),
+            tag_to_peer: std::sync::RwLock::new(HashMap::new()),
+            peer_addrs: std::sync::RwLock::new(HashMap::new()),
+            peer_ed25519: std::sync::RwLock::new(HashMap::new()),
+            peer_cryptos: std::sync::RwLock::new(HashMap::new()),
+            peer_slots: std::sync::RwLock::new(HashMap::new()),
+            slot_to_peer: std::sync::RwLock::new(HashMap::new()),
+            inbound_tx: std::sync::RwLock::new(None),
+            stream_aead_bucket: std::sync::Mutex::new(PeerTokenBucket::new(
+                6000.0,
+                3000.0,
+                start_now_ms,
+            )),
+            last_stream_rx_ms: AtomicU64::new(0),
+            on_battery: AtomicBool::new(false),
+            voice_active: AtomicBool::new(false),
+            est_upload_kbps: AtomicU32::new(UplinkBandwidthTracker::INITIAL_KBPS),
+            measured_upload_kbps: AtomicU32::new(0),
+            wire_room: std::sync::RwLock::new(String::new()),
+            local_ed25519_seed: std::sync::RwLock::new(None),
+            peer_lifecycle_seq: AtomicU64::new(0),
+            peer_lifecycle_events: std::sync::Mutex::new(std::collections::VecDeque::new()),
+            slot_topology_gen: AtomicU64::new(0),
+        }
+    }
+
+    pub fn local_on_battery(&self) -> bool {
+        self.on_battery.load(Ordering::Relaxed)
+    }
+
+    pub fn set_voice_active(&self, active: bool) {
+        self.voice_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn is_voice_active(&self) -> bool {
+        self.voice_active.load(Ordering::Relaxed)
+    }
+
+    pub fn local_upload_kbps(&self) -> u16 {
+        let measured = self.measured_upload_kbps.load(Ordering::Relaxed);
+        let effective = if measured > 0 {
+            measured
+        } else {
+            self.est_upload_kbps.load(Ordering::Relaxed)
+        };
+        effective.min(u16::MAX as u32) as u16
+    }
+
+    pub fn set_measured_upload_kbps(&self, kbps: u32) {
+        let clamped = kbps.clamp(120, 50_000);
+        self.measured_upload_kbps.store(clamped, Ordering::Relaxed);
+    }
+
+    /// Clears the probed stream upload measurement so `local_upload_kbps()` reverts
+    /// to the voice-mirrored `est_upload_kbps` fallback until a fresh probe succeeds.
+    pub fn clear_measured_upload_kbps(&self) {
+        self.measured_upload_kbps.store(0, Ordering::Relaxed);
+    }
+
+    pub fn measured_upload_kbps(&self) -> u32 {
+        self.measured_upload_kbps.load(Ordering::Relaxed)
+    }
+
+    pub fn assign_or_get_slot(&self, peer_key_lower: &str) -> u8 {
+        if let Some(&slot) = self
+            .peer_slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_key_lower)
+        {
+            return slot;
+        }
+        let mut by_peer = self.peer_slots.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(&slot) = by_peer.get(peer_key_lower) {
+            return slot;
+        }
+        let mut by_slot = self.slot_to_peer.write().unwrap_or_else(|e| e.into_inner());
+        for candidate in 1..epilod_core::p2p_stream::MAX_SWARM_PEERS as u8 {
+            if let std::collections::hash_map::Entry::Vacant(e) = by_slot.entry(candidate) {
+                by_peer.insert(peer_key_lower.to_string(), candidate);
+                e.insert(peer_key_lower.to_string());
+                return candidate;
+            }
+        }
+        // Fallback if all 15 non-host slots are occupied.
+        1
+    }
+
+    /// True when the peer holds a canonical/assigned swarm slot (in room/swarm).
+    pub fn peer_has_slot(&self, peer_key_lower: &str) -> bool {
+        self.peer_slots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(peer_key_lower)
+    }
+
+    pub fn peer_for_slot(&self, slot: u8) -> Option<String> {
+        self.slot_to_peer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&slot)
+            .cloned()
+    }
+
+    /// Assigns canonical slots `1..MAX_SWARM_PEERS` in deterministic order across Host
+    /// and all Viewers so `reachable_peers_mask` and `RelayForward { target_slot }`
+    /// refer to the exact same peer on every node.
+    /// Increments `slot_topology_gen` whenever the resulting mapping changes.
+    pub fn set_canonical_peer_slots(&self, non_host_peers_ordered: &[String]) {
+        let mut by_peer = self.peer_slots.write().unwrap_or_else(|e| e.into_inner());
+        let mut by_slot = self.slot_to_peer.write().unwrap_or_else(|e| e.into_inner());
+        let mut new_by_peer = HashMap::new();
+        let mut new_by_slot = HashMap::new();
+        let mut next_slot: u8 = 1;
+        for name in non_host_peers_ordered {
+            if (next_slot as usize) >= epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                break;
+            }
+            let key = name.trim().to_ascii_lowercase();
+            if key.is_empty() || new_by_peer.contains_key(&key) {
+                continue;
+            }
+            new_by_peer.insert(key.clone(), next_slot);
+            new_by_slot.insert(next_slot, key);
+            next_slot = next_slot.saturating_add(1);
+        }
+        let changed = *by_peer != new_by_peer;
+        *by_peer = new_by_peer;
+        *by_slot = new_by_slot;
+        if changed {
+            self.slot_topology_gen.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    #[inline]
+    pub fn slot_topology_gen(&self) -> u64 {
+        self.slot_topology_gen.load(Ordering::Acquire)
+    }
+
+    pub fn reachable_peers_mask(&self) -> u16 {
+        let direct = self.list_direct_peers();
+        let mut mask = 0u16;
+        for p in direct {
+            let slot = self.assign_or_get_slot(&p);
+            if (slot as usize) < epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                mask |= 1u16 << slot;
+            }
+        }
+        mask
+    }
+
+    /// Reachable peer bitmask excluding `exclude_peer_lower` (e.g., excluding the host
+    /// when a viewer advertises peer-to-peer mesh reachability, so the host never
+    /// collides with another viewer's slot `1..15`).
+    pub fn reachable_peers_mask_excluding(&self, exclude_peer_lower: &str) -> u16 {
+        let direct = self.list_direct_peers();
+        let mut mask = 0u16;
+        for p in direct {
+            if p == exclude_peer_lower {
+                continue;
+            }
+            let slot = self.assign_or_get_slot(&p);
+            if (slot as usize) < epilod_core::p2p_stream::MAX_SWARM_PEERS {
+                mask |= 1u16 << slot;
+            }
+        }
+        mask
+    }
+
+    pub async fn send_to_slot(
+        &self,
+        slot: u8,
+        pkt: &epilod_core::p2p_stream::StreamPacket,
+    ) -> Result<(), &'static str> {
+        let peer = self.peer_for_slot(slot).ok_or("unknown peer slot")?;
+        self.send_packet(&peer, pkt).await
+    }
+
+    pub fn set_sockets(&self, v4: Option<Arc<UdpSocket>>, v6: Option<Arc<UdpSocket>>) {
+        *self.sock_v4.write().unwrap_or_else(|e| e.into_inner()) = v4;
+        *self.sock_v6.write().unwrap_or_else(|e| e.into_inner()) = v6;
+    }
+
+    pub fn set_sock_v4(&self, v4: Option<Arc<UdpSocket>>) {
+        *self.sock_v4.write().unwrap_or_else(|e| e.into_inner()) = v4;
+    }
+
+    pub fn set_sock_v6(&self, v6: Option<Arc<UdpSocket>>) {
+        *self.sock_v6.write().unwrap_or_else(|e| e.into_inner()) = v6;
+    }
+
+    pub fn set_inbound_tx(&self, tx: mpsc::Sender<(SocketAddr, Vec<u8>)>) {
+        *self.inbound_tx.write().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    pub fn clear_inbound_tx(&self) {
+        *self.inbound_tx.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    pub fn has_rx_tag(&self, tag: &[u8; 4]) -> bool {
+        self.rx_tags
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(tag)
+    }
+
+    pub fn register_peer(
+        &self,
+        peer_key_lower: &str,
+        crypto: epilod_core::p2p_stream::StreamCrypto,
+        ed25519_pub: Option<[u8; 32]>,
+    ) {
+        let rx_tag = crypto.rx_tag();
+        let old_tag = self
+            .peer_cryptos
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                peer_key_lower.to_string(),
+                Arc::new(std::sync::Mutex::new(crypto)),
+            )
+            .map(|old| old.lock().unwrap_or_else(|e| e.into_inner()).rx_tag());
+        let mut tags = self.rx_tags.write().unwrap_or_else(|e| e.into_inner());
+        let mut tag_map = self.tag_to_peer.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(ot) = old_tag {
+            tags.remove(&ot);
+            tag_map.remove(&ot);
+        }
+        tags.insert(rx_tag);
+        tag_map.insert(rx_tag, peer_key_lower.to_string());
+        drop(tag_map);
+        drop(tags);
+        if let Some(pk) = ed25519_pub {
+            self.peer_ed25519
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(peer_key_lower.to_string(), pk);
+        }
+        self.record_peer_lifecycle_event(peer_key_lower);
+    }
+
+    fn record_peer_lifecycle_event(&self, peer_key_lower: &str) {
+        let mut events = self
+            .peer_lifecycle_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let seq = self.peer_lifecycle_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        events.push_back((seq, peer_key_lower.to_string()));
+        while events.len() > 128 {
+            events.pop_front();
+        }
+    }
+
+    pub fn current_peer_lifecycle_seq(&self) -> u64 {
+        self.peer_lifecycle_seq.load(Ordering::Acquire)
+    }
+
+    /// Returns peer keys removed or re-registered strictly after `*cursor` and advances `*cursor`.
+    /// Sets `overflowed = true` if `*cursor` fell behind the oldest retained event so callers
+    /// safely clear/reconcile cached state instead of silently losing removals.
+    pub fn drain_peer_lifecycle_events_since(&self, cursor: &mut u64) -> PeerLifecycleDrain {
+        let events = self
+            .peer_lifecycle_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let overflowed = events
+            .front()
+            .is_some_and(|&(oldest_seq, _)| oldest_seq > cursor.saturating_add(1));
+        let mut peers = Vec::new();
+        for (seq, peer) in events.iter() {
+            if *seq > *cursor {
+                peers.push(peer.clone());
+                *cursor = *seq;
+            }
+        }
+        if let Some(&(newest_seq, _)) = events.back() {
+            if *cursor < newest_seq {
+                *cursor = newest_seq;
+            }
+        }
+        PeerLifecycleDrain { overflowed, peers }
+    }
+
+    pub fn set_peer_addr(&self, peer_key_lower: &str, addr: SocketAddr) {
+        self.peer_addrs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(peer_key_lower.to_string(), addr);
+    }
+
+    pub fn remove_peer_addr(&self, peer_key_lower: &str) {
+        self.peer_addrs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(peer_key_lower);
+    }
+
+    pub fn peer_addrs_contains(&self, peer_key_lower: &str) -> bool {
+        self.peer_addrs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(peer_key_lower)
+    }
+
+    /// Returns the L3 IP+UDP header overhead (`48` bytes for IPv6, `28` bytes for IPv4)
+    /// for `peer_key_lower` based on the exact active destination address used by `send_packet`.
+    pub fn peer_ip_udp_overhead_bytes(&self, peer_key_lower: &str) -> usize {
+        let is_v6 = self
+            .peer_addrs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_key_lower)
+            .is_some_and(|addr| addr.is_ipv6());
+        if is_v6 {
+            epilod_core::p2p_stream::STREAM_IPV6_UDP_OVERHEAD_BYTES
+        } else {
+            epilod_core::p2p_stream::STREAM_IPV4_UDP_OVERHEAD_BYTES
+        }
+    }
+
+    pub fn remove_peer(&self, peer_key_lower: &str) {
+        let old_tag = self
+            .peer_cryptos
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(peer_key_lower)
+            .map(|old| old.lock().unwrap_or_else(|e| e.into_inner()).rx_tag());
+        if let Some(ot) = old_tag {
+            self.rx_tags
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ot);
+            self.tag_to_peer
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&ot);
+        }
+        self.peer_addrs
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(peer_key_lower);
+        self.peer_ed25519
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(peer_key_lower);
+        if let Some(slot) = self
+            .peer_slots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(peer_key_lower)
+        {
+            self.slot_to_peer
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&slot);
+        }
+        self.record_peer_lifecycle_event(peer_key_lower);
+    }
+
+    pub fn peer_ed25519_key(&self, peer_key_lower: &str) -> Option<[u8; 32]> {
+        self.peer_ed25519
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_key_lower)
+            .copied()
+    }
+
+    pub fn list_direct_peers(&self) -> Vec<String> {
+        let addrs = self.peer_addrs.read().unwrap_or_else(|e| e.into_inner());
+        let cryptos = self.peer_cryptos.read().unwrap_or_else(|e| e.into_inner());
+        addrs
+            .keys()
+            .filter(|k| cryptos.contains_key(*k))
+            .cloned()
+            .collect()
+    }
+
+    pub fn open_from_addr(
+        &self,
+        src: SocketAddr,
+        datagram: &[u8],
+    ) -> Option<(String, epilod_core::p2p_stream::StreamPacket)> {
+        if !epilod_core::p2p_stream::is_stream_datagram(datagram) {
+            return None;
+        }
+        let tag: [u8; 4] = datagram[..4].try_into().ok()?;
+        let peer_key = self
+            .tag_to_peer
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&tag)
+            .cloned()
+            .or_else(|| {
+                let addrs = self.peer_addrs.read().unwrap_or_else(|e| e.into_inner());
+                addrs
+                    .iter()
+                    .find_map(|(k, a)| (*a == src).then(|| k.clone()))
+            })?;
+        let cipher_arc = self
+            .peer_cryptos
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&peer_key)
+            .cloned()?;
+        let pt = cipher_arc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .open(datagram)
+            .ok()?;
+        // Only seed missing address after AEAD authentication succeeds; never let spoofed src hijack active addr.
+        {
+            let mut addrs = self.peer_addrs.write().unwrap_or_else(|e| e.into_inner());
+            addrs.entry(peer_key.clone()).or_insert(src);
+        }
+        let pkt = epilod_core::p2p_stream::StreamPacket::decode(&pt).ok()?;
+        Some((peer_key, pkt))
+    }
+
+    /// Encrypts and sends a `StreamPacket` directly over UDP (never over TURN).
+    pub async fn send_packet(
+        &self,
+        peer_key_lower: &str,
+        pkt: &epilod_core::p2p_stream::StreamPacket,
+    ) -> Result<(), &'static str> {
+        let addr = self
+            .peer_addrs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_key_lower)
+            .copied()
+            .ok_or("no direct peer address")?;
+        let cipher_arc = self
+            .peer_cryptos
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(peer_key_lower)
+            .cloned()
+            .ok_or("no stream cipher for peer")?;
+        let plain = pkt.encode()?;
+        let sealed = cipher_arc
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .seal(&plain)?;
+        let sock = if addr.is_ipv6() {
+            self.sock_v6
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            self.sock_v4
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        }
+        .ok_or("no UDP socket available")?;
+        sock.send_to(&sealed, addr)
+            .await
+            .map_err(|_| "UDP send failed")?;
+        Ok(())
+    }
+
+    #[inline]
+    pub fn matches_registered_stream_datagram(&self, data: &[u8]) -> bool {
+        if !epilod_core::p2p_stream::is_stream_datagram(data) {
+            return false;
+        }
+        let Ok(tag): Result<[u8; 4], _> = data[..4].try_into() else {
+            return false;
+        };
+        self.has_rx_tag(&tag)
+    }
+
+    /// Dispatches an inbound `0x80..=0xBF` datagram without blocking the P2P actor loop.
+    pub fn dispatch_inbound(&self, src: SocketAddr, data: &[u8], now_ms: u64) -> bool {
+        if !self.matches_registered_stream_datagram(data) {
+            return false;
+        }
+        let allowed = self
+            .stream_aead_bucket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .allow(now_ms);
+        if !allowed {
+            return true;
+        }
+        self.last_stream_rx_ms.store(now_ms, Ordering::Relaxed);
+        if let Some(tx) = self
+            .inbound_tx
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let _ = tx.try_send((src, data.to_vec()));
+        }
+        true
+    }
+}
+
 pub struct VoiceTransportHandle {
+    pub stream: Arc<StreamTransportHandle>,
     sock_v4: std::sync::RwLock<Option<Arc<UdpSocket>>>,
     sock_v6: std::sync::RwLock<Option<Arc<UdpSocket>>>,
     tx_targets: std::sync::RwLock<Vec<VoiceTxTarget>>,
@@ -141,6 +680,7 @@ pub struct VoiceTransportHandle {
     pub local_voice_gen: AtomicU32,
     pub local_bitrate_kbps: AtomicU32,
     pub turn_relayed_active: AtomicBool,
+    pub all_peers_direct: AtomicBool,
     pub est_upload_kbps: AtomicU32,
     pub on_battery: AtomicBool,
     pub relay_capacity_streams: AtomicU8,
@@ -178,7 +718,10 @@ pub struct VoiceTransportHandle {
 impl VoiceTransportHandle {
     fn new(cmd_tx: mpsc::Sender<P2pControlCmd>) -> Self {
         let (rx_tx, rx_rx) = std::sync::mpsc::sync_channel::<VoiceRxPacket>(512);
+        let start_instant = Instant::now();
+        let stream = Arc::new(StreamTransportHandle::new(0));
         Self {
+            stream,
             sock_v4: std::sync::RwLock::new(None),
             sock_v6: std::sync::RwLock::new(None),
             tx_targets: std::sync::RwLock::new(Vec::new()),
@@ -192,6 +735,7 @@ impl VoiceTransportHandle {
             local_voice_gen: AtomicU32::new(1),
             local_bitrate_kbps: AtomicU32::new(48),
             turn_relayed_active: AtomicBool::new(false),
+            all_peers_direct: AtomicBool::new(false),
             est_upload_kbps: AtomicU32::new(UplinkBandwidthTracker::INITIAL_KBPS),
             on_battery: AtomicBool::new(false),
             relay_capacity_streams: AtomicU8::new(2),
@@ -221,7 +765,7 @@ impl VoiceTransportHandle {
             rx_notify: (std::sync::Mutex::new(0), std::sync::Condvar::new()),
             pending_relay_unavailable: std::sync::Mutex::new(Vec::new()),
             cmd_tx,
-            start_instant: Instant::now(),
+            start_instant,
             #[cfg(test)]
             test_beacon: std::sync::Mutex::new(None),
         }
@@ -327,10 +871,7 @@ impl VoiceTransportHandle {
             .voice_status_tx
             .write()
             .unwrap_or_else(|e| e.into_inner()) = voice_status_tx;
-        *self
-            .turn_req_tx
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = turn_req_tx;
+        *self.turn_req_tx.write().unwrap_or_else(|e| e.into_inner()) = turn_req_tx;
     }
 
     pub fn request_turn_credentials(&self) -> bool {
@@ -352,7 +893,10 @@ impl VoiceTransportHandle {
         let key = format!("{}|{event}", peer.to_ascii_lowercase());
         let mut suppressed = 0u32;
         {
-            let mut last = self.sync_diag_last.lock().unwrap_or_else(|e| e.into_inner());
+            let mut last = self
+                .sync_diag_last
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if last.len() > 256 {
                 last.clear();
             }
@@ -378,7 +922,11 @@ impl VoiceTransportHandle {
                 .collect()
         };
         let ts = epilod_core::logging::format_utc_timestamp(std::time::SystemTime::now());
-        let mut line = format!("[{ts}] p2p.sync peer={} {event}: {}", clean(peer), clean(detail));
+        let mut line = format!(
+            "[{ts}] p2p.sync peer={} {event}: {}",
+            clean(peer),
+            clean(detail)
+        );
         if suppressed > 0 {
             line.push_str(&format!(" (+{suppressed} similar suppressed)"));
         }
@@ -424,7 +972,8 @@ impl VoiceTransportHandle {
     pub fn set_server_clock_offset_ms(&self, offset_ms: f64) {
         if offset_ms.is_finite() {
             let clamped = offset_ms.round().clamp(-86_400_000_000.0, 86_400_000_000.0) as i64;
-            self.server_clock_offset_ms.store(clamped, Ordering::Relaxed);
+            self.server_clock_offset_ms
+                .store(clamped, Ordering::Relaxed);
         }
     }
 
@@ -720,6 +1269,17 @@ pub enum P2pControlCmd {
     PeerJoined(String),
     UpdateLocalVoiceState,
     SetTrustedPeerKeys(HashMap<String, [u8; 32]>),
+    SendSpotPing {
+        x_mil: u16,
+        y_mil: u16,
+    },
+    SendRoomVoiceNote {
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    },
     #[cfg(test)]
     TestInjectBeacon {
         username: String,
@@ -746,6 +1306,11 @@ enum P2pDatagramMessage {
     ChatTyping {
         sender: String,
         is_typing: bool,
+    },
+    SpotPing {
+        sender: String,
+        x_mil: u16,
+        y_mil: u16,
     },
     RelayUnavailable {
         targets: Vec<String>,
@@ -946,8 +1511,205 @@ enum P2pAppMessage {
         ttl: u8,
         #[serde(default)]
         session_id: u32,
+        #[serde(default)]
+        supports_bin_app: bool,
     },
     VoiceRosterRequest,
+    RoomVoiceNote {
+        id: String,
+        sender: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        #[serde(default)]
+        waveform: Vec<u8>,
+        #[serde(default)]
+        relay_targets: Vec<String>,
+        #[serde(default)]
+        ttl: u8,
+    },
+}
+
+const P2P_BIN_APP_MAGIC: u8 = 0xEB;
+const P2P_BIN_KIND_CHAT_IMAGE: u8 = 0x01;
+const P2P_BIN_KIND_GZIP_JSON: u8 = 0x02;
+
+#[derive(Serialize, Deserialize)]
+struct BinChatImageHeader {
+    id: String,
+    sender: String,
+    #[serde(default)]
+    relay_targets: Vec<String>,
+    #[serde(default)]
+    ttl: u8,
+}
+
+fn encode_std_base64(input: &[u8]) -> String {
+    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHA[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(ALPHA[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() >= 2 {
+            ALPHA[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() == 3 {
+            ALPHA[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn decode_std_base64(input: &str) -> Option<Vec<u8>> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(4) {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (idx, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        if chunk[2] == b'=' {
+            if !is_last || chunk[3] != b'=' {
+                return None;
+            }
+            let triple = (a << 18) | (b << 12);
+            out.push(((triple >> 16) & 0xFF) as u8);
+        } else if chunk[3] == b'=' {
+            if !is_last {
+                return None;
+            }
+            let c = val(chunk[2])?;
+            let triple = (a << 18) | (b << 12) | (c << 6);
+            out.push(((triple >> 16) & 0xFF) as u8);
+            out.push(((triple >> 8) & 0xFF) as u8);
+        } else {
+            let c = val(chunk[2])?;
+            let d = val(chunk[3])?;
+            let triple = (a << 18) | (b << 12) | (c << 6) | d;
+            out.push(((triple >> 16) & 0xFF) as u8);
+            out.push(((triple >> 8) & 0xFF) as u8);
+            out.push((triple & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+fn encode_p2p_app_message_for_peer(msg: &P2pAppMessage, supports_bin_app: bool) -> Option<Vec<u8>> {
+    if supports_bin_app {
+        match msg {
+            P2pAppMessage::ChatImageData {
+                id,
+                sender,
+                data_b64,
+                relay_targets,
+                ttl,
+            } => {
+                if let Some(raw_img) = decode_std_base64(data_b64) {
+                    if raw_img.len() <= MAX_CHAT_IMAGE_BYTES {
+                        let hdr = BinChatImageHeader {
+                            id: id.clone(),
+                            sender: sender.clone(),
+                            relay_targets: relay_targets.clone(),
+                            ttl: *ttl,
+                        };
+                        if let Ok(hdr_bytes) = serde_json::to_vec(&hdr) {
+                            if let Ok(hdr_len) = u16::try_from(hdr_bytes.len()) {
+                                let mut out =
+                                    Vec::with_capacity(4 + hdr_bytes.len() + raw_img.len());
+                                out.push(P2P_BIN_APP_MAGIC);
+                                out.push(P2P_BIN_KIND_CHAT_IMAGE);
+                                out.extend_from_slice(&hdr_len.to_be_bytes());
+                                out.extend_from_slice(&hdr_bytes);
+                                out.extend_from_slice(&raw_img);
+                                return Some(out);
+                            }
+                        }
+                    }
+                }
+            }
+            P2pAppMessage::SubtitleShare { .. } => {
+                use std::io::Write;
+                if let Ok(json_bytes) = serde_json::to_vec(msg) {
+                    let mut enc = flate2::write::GzEncoder::new(
+                        vec![P2P_BIN_APP_MAGIC, P2P_BIN_KIND_GZIP_JSON],
+                        flate2::Compression::default(),
+                    );
+                    if enc.write_all(&json_bytes).is_ok() {
+                        if let Ok(gz) = enc.finish() {
+                            if gz.len() < json_bytes.len() {
+                                return Some(gz);
+                            }
+                        }
+                    }
+                    return Some(json_bytes);
+                }
+            }
+            _ => {}
+        }
+    }
+    serde_json::to_vec(msg).ok()
+}
+
+fn decode_p2p_app_message(bytes: &[u8]) -> Option<P2pAppMessage> {
+    if bytes.len() >= 2 && bytes[0] == P2P_BIN_APP_MAGIC {
+        match bytes[1] {
+            P2P_BIN_KIND_CHAT_IMAGE => {
+                if bytes.len() < 4 {
+                    return None;
+                }
+                let hdr_len = u16::from_be_bytes([bytes[2], bytes[3]]) as usize;
+                let hdr_end = 4usize.checked_add(hdr_len)?;
+                if hdr_end > bytes.len() {
+                    return None;
+                }
+                let raw_img = &bytes[hdr_end..];
+                if raw_img.is_empty() || raw_img.len() > MAX_CHAT_IMAGE_BYTES {
+                    return None;
+                }
+                let hdr: BinChatImageHeader = serde_json::from_slice(&bytes[4..hdr_end]).ok()?;
+                return Some(P2pAppMessage::ChatImageData {
+                    id: hdr.id,
+                    sender: hdr.sender,
+                    data_b64: encode_std_base64(raw_img),
+                    relay_targets: hdr.relay_targets,
+                    ttl: hdr.ttl,
+                });
+            }
+            P2P_BIN_KIND_GZIP_JSON => {
+                use std::io::Read;
+                let mut gz = flate2::read::GzDecoder::new(&bytes[2..])
+                    .take((MAX_RELIABLE_MSG_BYTES + 1) as u64);
+                let mut out = Vec::with_capacity((bytes.len() * 2).min(MAX_RELIABLE_MSG_BYTES));
+                gz.read_to_end(&mut out).ok()?;
+                if out.len() > MAX_RELIABLE_MSG_BYTES {
+                    return None;
+                }
+                return serde_json::from_slice::<P2pAppMessage>(&out).ok();
+            }
+            _ => return None,
+        }
+    }
+    serde_json::from_slice::<P2pAppMessage>(bytes).ok()
 }
 
 #[derive(Debug, Clone)]
@@ -994,6 +1756,8 @@ struct OutboundProbeHealth {
     requires_two_pong_recovery: bool,
     last_cant_relay_clear_at: Instant,
     reliable_sent_times: HashMap<u32, Instant>,
+    fallback_repunch_backoff_secs: u64,
+    peer_supports_bin_app: bool,
 }
 
 impl Default for OutboundProbeHealth {
@@ -1009,6 +1773,8 @@ impl Default for OutboundProbeHealth {
             requires_two_pong_recovery: false,
             last_cant_relay_clear_at: now,
             reliable_sent_times: HashMap::new(),
+            fallback_repunch_backoff_secs: 15,
+            peer_supports_bin_app: false,
         }
     }
 }
@@ -1175,7 +1941,7 @@ enum InternalEvent {
     },
     TurnAllocated {
         gen_id: u64,
-        result: Result<crate::turn::TurnAllocation, String>,
+        result: Result<Box<crate::turn::TurnAllocation>, String>,
     },
 }
 
@@ -1332,6 +2098,10 @@ impl P2pSessionHandle {
         let _ = self.cmd_tx.try_send(cmd);
     }
 
+    pub fn try_send_checked(&self, cmd: P2pControlCmd) -> bool {
+        self.cmd_tx.try_send(cmd).is_ok()
+    }
+
     /// Signals shutdown via an out-of-band atomic flag + Notify (never dropped even if
     /// `cmd_tx` is full) and awaits actor exit up to 250 ms before aborting.
     pub async fn shutdown_and_wait(&mut self) {
@@ -1463,6 +2233,7 @@ fn admit_udp_packet(
     buf: &[u8],
     voice_rx_peers: &HashMap<[u8; 4], VoiceRxPeerState>,
     peers: &HashMap<String, PeerSession>,
+    stream_handle: Option<&StreamTransportHandle>,
     unauthed_udp_bucket: &mut PeerTokenBucket,
     now_ms: u64,
 ) -> bool {
@@ -1473,8 +2244,9 @@ fn admit_udp_packet(
         Ok(t) => t,
         Err(_) => return false,
     };
-    let is_known_tag =
-        voice_rx_peers.contains_key(&tag) || peers.values().any(|p| p.crypto.rx_tag == tag);
+    let is_known_tag = voice_rx_peers.contains_key(&tag)
+        || peers.values().any(|p| p.crypto.rx_tag == tag)
+        || stream_handle.is_some_and(|sh| sh.has_rx_tag(&tag));
     if is_known_tag {
         return true;
     }
@@ -2024,7 +2796,10 @@ fn diagnose_peer_health(
             ),
         ),
         "turnRelayed" => (
-            Some("Direct UDP unavailable; routed automatically via Cloudflare Cloud Relay.".to_string()),
+            Some(
+                "Direct UDP unavailable; routed automatically via Cloudflare Cloud Relay."
+                    .to_string(),
+            ),
             None,
         ),
         "relayed" => {
@@ -2260,37 +3035,51 @@ fn rebuild_voice_routing(
                             }
                         }
                     }
-                } else if let Some(turn) = turn_alloc.filter(|_| {
-                    peer.started_at.elapsed() >= Duration::from_millis(600)
+                } else if let Some((turn, peer_turn_addr)) = turn_alloc.and_then(|t| {
+                    let addr = select_turn_peer_addr(peer)?;
+                    let already_bound = t.channel_for(addr).is_some();
+                    if already_bound
+                        || peer.started_at.elapsed() >= Duration::from_millis(600)
                         || peer.state == LinkTransportState::FallbackSyncplay
+                    {
+                        Some((t, addr))
+                    } else {
+                        None
+                    }
                 }) {
-                    if let Some(peer_turn_addr) = select_turn_peer_addr(peer) {
-                        if let Some(ch) = turn.channel_for(peer_turn_addr) {
-                            transport = "turnRelayed".to_string();
-                            if !peer.voice_deafened && tx_keys.insert(key.clone()) {
-                                let tls_tx = match &turn.sink {
-                                    crate::turn::TurnTransportSink::Tls { tx } => Some(tx.clone()),
-                                    crate::turn::TurnTransportSink::Udp { .. } => None,
-                                };
-                                tx_targets.push(VoiceTxTarget {
-                                    peer_key: key.clone(),
-                                    username: peer.username.clone(),
-                                    addr: peer_turn_addr,
-                                    tx_crypto: Arc::clone(&peer.voice_tx),
-                                    relayed_e2e_targets: Vec::new(),
-                                    turn_sink: Some((ch, turn.server_addr)),
-                                    turn_tls_tx: tls_tx,
-                                    turn_udp_sock: turn.udp_sock(),
-                                });
-                            }
-                        } else {
-                            transport = "blocked".to_string();
+                    if let Some(ch) = turn.channel_for(peer_turn_addr) {
+                        transport = "turnRelayed".to_string();
+                        if !peer.voice_deafened && tx_keys.insert(key.clone()) {
+                            let tls_tx = match &turn.sink {
+                                crate::turn::TurnTransportSink::Tls { tx } => Some(tx.clone()),
+                                crate::turn::TurnTransportSink::Udp { .. } => None,
+                            };
+                            tx_targets.push(VoiceTxTarget {
+                                peer_key: key.clone(),
+                                username: peer.username.clone(),
+                                addr: peer_turn_addr,
+                                tx_crypto: Arc::clone(&peer.voice_tx),
+                                relayed_e2e_targets: Vec::new(),
+                                turn_sink: Some((ch, turn.server_addr)),
+                                turn_tls_tx: tls_tx,
+                                turn_udp_sock: turn.udp_sock(),
+                            });
                         }
                     } else {
-                        transport = "blocked".to_string();
+                        transport = if peer.state != LinkTransportState::FallbackSyncplay
+                            || turn.is_bind_pending(peer_turn_addr)
+                        {
+                            "unavailable".to_string()
+                        } else {
+                            "blocked".to_string()
+                        };
                     }
                 } else {
-                    transport = "blocked".to_string();
+                    transport = if peer.state != LinkTransportState::FallbackSyncplay {
+                        "unavailable".to_string()
+                    } else {
+                        "blocked".to_string()
+                    };
                 }
             }
         }
@@ -2469,6 +3258,17 @@ fn rebuild_voice_routing(
                 a.peer_key != b.peer_key
                     || a.addr != b.addr
                     || !Arc::ptr_eq(&a.tx_crypto, &b.tx_crypto)
+                    || a.turn_sink != b.turn_sink
+                    || !match (&a.turn_udp_sock, &b.turn_udp_sock) {
+                        (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    }
+                    || !match (&a.turn_tls_tx, &b.turn_tls_tx) {
+                        (Some(x), Some(y)) => x.same_channel(y),
+                        (None, None) => true,
+                        _ => false,
+                    }
                     || a.relayed_e2e_targets.len() != b.relayed_e2e_targets.len()
                     || a.relayed_e2e_targets
                         .iter()
@@ -2695,7 +3495,10 @@ fn try_handle_voice_udp(
             }
             if !p.voice_in_call
                 || !p.voice_allow_relayed_voice
-                || is_direct_peer(p)
+                || (is_direct_peer(p)
+                    && p.bidirectional_verified
+                    && p.last_rx_at
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(2)))
                 || p.voice_id != voice_id
                 || p.voice_epoch != epoch
                 || p.prev_voice_epoch == Some(epoch)
@@ -2781,6 +3584,7 @@ async fn broadcast_local_voice_state(
         blocked_voice_peers,
         ttl: 1,
         session_id: local_session_id,
+        supports_bin_app: true,
     };
     let Ok(payload) = serde_json::to_vec(&msg) else {
         return;
@@ -2828,6 +3632,7 @@ fn maybe_send_syncplay_voice_fallback(
         || membership_changed
         || needs_syncplay_voice_fallback(participants, peers, local_username);
     let safety_heartbeat_due = in_voice
+        && needs_fast_fallback
         && last_fallback_sent_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
     if !needs_fast_fallback && !safety_heartbeat_due {
         return;
@@ -3003,7 +3808,7 @@ fn spawn_network_discovery(
 /// Disables Windows `SIO_UDP_CONNRESET` so ICMP port-unreachable responses from peers
 /// whose NAT mapping closed do not surface as `WSAECONNRESET` errors on `recv_from`.
 #[cfg(windows)]
-fn disable_udp_connreset(sock: &UdpSocket) {
+pub(crate) fn disable_udp_connreset(sock: &UdpSocket) {
     use std::os::windows::io::AsRawSocket;
     const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
     unsafe extern "system" {
@@ -3037,7 +3842,7 @@ fn disable_udp_connreset(sock: &UdpSocket) {
 }
 
 #[cfg(not(windows))]
-fn disable_udp_connreset(_sock: &UdpSocket) {}
+pub(crate) fn disable_udp_connreset(_sock: &UdpSocket) {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UdpRecvErrorKind {
@@ -3086,8 +3891,29 @@ async fn recreate_udp_socket(bind_addr: &str) -> Option<Arc<UdpSocket>> {
     let sock = UdpSocket::bind(bind_addr).await.ok()?;
     let sock = Arc::new(sock);
     disable_udp_connreset(&sock);
+    configure_udp_stream_buffers(&sock);
     Some(sock)
 }
+
+#[cfg(windows)]
+fn configure_udp_stream_buffers(sock: &UdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_SNDBUF: i32 = 0x1001;
+    const SO_RCVBUF: i32 = 0x1002;
+    let buf_bytes: i32 = 4 * 1024 * 1024;
+    unsafe extern "system" {
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const i8, optlen: i32) -> i32;
+    }
+    let raw = sock.as_raw_socket() as usize;
+    unsafe {
+        let _ = setsockopt(raw, SOL_SOCKET, SO_RCVBUF, (&raw const buf_bytes).cast(), 4);
+        let _ = setsockopt(raw, SOL_SOCKET, SO_SNDBUF, (&raw const buf_bytes).cast(), 4);
+    }
+}
+
+#[cfg(not(windows))]
+fn configure_udp_stream_buffers(_sock: &UdpSocket) {}
 
 async fn re_punch_peers_after_recovery(
     peers: &mut HashMap<String, PeerSession>,
@@ -3104,6 +3930,7 @@ async fn re_punch_peers_after_recovery(
         peer.state = LinkTransportState::Punching;
         peer.started_at = Instant::now();
         peer.last_repunch_at = Instant::now();
+        peer.outbound_health.fallback_repunch_backoff_secs = 15;
         peer.punch_attempts = 0;
         peer.bidirectional_verified = false;
         send_punch_burst(peer, local_nat_symmetric, sock_v4, sock_v6, start_instant).await;
@@ -3194,7 +4021,7 @@ fn apply_peer_voice_state(
     on_battery: bool,
     est_upload_kbps: u32,
     relay_cap: u8,
-    clean_blocked: Vec<String>,
+    clean_blocked: Option<Vec<String>>,
 ) -> bool {
     if msg_session_id != 0 {
         if retired_sessions
@@ -3252,6 +4079,11 @@ fn apply_peer_voice_state(
     }
     peer.voice_id = voice_id;
     peer.voice_epoch = epoch;
+    if in_voice && !peer.voice_in_call {
+        peer.last_keepalive_at = Instant::now()
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or_else(Instant::now);
+    }
     peer.voice_in_call = in_voice;
     peer.voice_muted = muted;
     peer.voice_deafened = deafened;
@@ -3266,7 +4098,9 @@ fn apply_peer_voice_state(
         peer.voice_relay_cap = relay_cap;
     }
     peer.last_voice_state_rx = Some(Instant::now());
-    peer.voice_blocked_peers = clean_blocked;
+    if let Some(blocked) = clean_blocked {
+        peer.voice_blocked_peers = blocked;
+    }
     true
 }
 
@@ -3599,12 +4433,14 @@ async fn run_p2p_actor_inner(
         return;
     };
     disable_udp_connreset(&sock_v4);
+    configure_udp_stream_buffers(&sock_v4);
     let mut sock_v6 = if test_loopback {
         None
     } else {
         UdpSocket::bind("[::]:0").await.ok().map(|s| {
             let s = Arc::new(s);
             disable_udp_connreset(&s);
+            configure_udp_stream_buffers(&s);
             s
         })
     };
@@ -3613,6 +4449,16 @@ async fn run_p2p_actor_inner(
             .wire_room
             .write()
             .unwrap_or_else(|e| e.into_inner()) = wire_room.clone();
+        *voice_handle
+            .stream
+            .wire_room
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = wire_room.clone();
+        *voice_handle
+            .stream
+            .local_ed25519_seed
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = local_ed25519_seed;
         *voice_handle
             .local_username_lower
             .write()
@@ -3625,6 +4471,10 @@ async fn run_p2p_actor_inner(
             .sock_v6
             .write()
             .unwrap_or_else(|e| e.into_inner()) = sock_v6.clone();
+        voice_handle
+            .stream
+            .set_sockets(Some(Arc::clone(&sock_v4)), sock_v6.clone());
+        voice_handle.stream.clear_measured_upload_kbps();
     }
     let mut local_port_v4 = sock_v4.local_addr().map(|a| a.port()).unwrap_or(0);
     let mut local_port_v6 = sock_v6
@@ -3732,10 +4582,12 @@ async fn run_p2p_actor_inner(
         fallback_sent: bool,
     }
     let mut pending_chat_deliveries: Vec<PendingChatDelivery> = Vec::new();
+    let mut spot_ping_windows: HashMap<String, (Instant, u32)> = HashMap::new();
     let mut seen_shared_subs: VecDeque<String> = VecDeque::new();
     let mut chat_image_state = ChatImageState::default();
     let mut pending_beacons: VecDeque<(String, String, Instant)> = VecDeque::new();
     let mut retired_sessions: HashMap<String, HashMap<u32, Instant>> = HashMap::new();
+    let mut prev_voice_active = false;
     let mut pending_voice_states: HashMap<
         String,
         (epilod_core::p2p::P2pSignedVoiceState, Instant),
@@ -3749,6 +4601,8 @@ async fn run_p2p_actor_inner(
     let mut turn_alloc_in_flight = false;
     let mut turn_alloc_gen: u64 = 0;
     let mut turn_alloc_failed_until: Option<Instant> = None;
+    let mut turn_fail_streak: u32 = 0;
+    let mut turn_disabled_reported = false;
     let mut turn_unused_since: Option<Instant> = None;
     let mut turn_prefer_tls = false;
     const SOCKET_RECREATE_COOLDOWN: Duration = Duration::from_secs(3);
@@ -3844,6 +4698,8 @@ async fn run_p2p_actor_inner(
                                         .write()
                                         .unwrap_or_else(|e| e.into_inner()) =
                                         Some(Arc::clone(&sock_v4));
+                                    voice_handle.stream.set_sock_v4(Some(Arc::clone(&sock_v4)));
+                                voice_handle.stream.clear_measured_upload_kbps();
                                     *pending_stun.lock().unwrap_or_else(|e| e.into_inner()) = None;
                                     re_punch_peers_after_recovery(
                                         &mut peers,
@@ -3908,9 +4764,16 @@ async fn run_p2p_actor_inner(
                     pkt_slice,
                     &voice_rx_peers,
                     &peers,
+                    Some(&voice_handle.stream),
                     &mut unauthed_udp_bucket,
                     epoch_ms(start_instant),
                 ) {
+                    continue;
+                }
+                if voice_handle
+                    .stream
+                    .dispatch_inbound(pkt_src, pkt_slice, epoch_ms(start_instant))
+                {
                     continue;
                 }
                 if try_handle_voice_udp(
@@ -3963,6 +4826,7 @@ async fn run_p2p_actor_inner(
                         &mut seen_chat_msgs,
                         &mut seen_shared_subs,
                         &mut chat_image_state,
+                        &mut spot_ping_windows,
                         &nat_mode,
                         turn_alloc.as_ref(),
                     ).await;
@@ -4060,15 +4924,27 @@ async fn run_p2p_actor_inner(
                     // Already-unwrapped DataIndication payload from `src_or_srv` (a peer relay address).
                     (raw, src_or_srv)
                 };
+                // Strictly block P2P stream datagrams from TURN relays ($0 Cloudflare invariant).
+                if voice_handle
+                    .stream
+                    .matches_registered_stream_datagram(&pkt_bytes)
+                {
+                    continue;
+                }
                 if !admit_udp_packet(
                     &pkt_bytes,
                     &voice_rx_peers,
                     &peers,
+                    None,
                     &mut unauthed_udp_bucket,
                     epoch_ms(start_instant),
                 ) {
                     continue;
                 }
+                let prev_voice_pkt_at = pkt_bytes
+                    .get(..4)
+                    .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                    .and_then(|tag| voice_rx_peers.get(&tag).and_then(|r| r.last_voice_pkt_at));
                 if try_handle_voice_udp(
                     &pkt_bytes,
                     pkt_src,
@@ -4083,6 +4959,16 @@ async fn run_p2p_actor_inner(
                     &mut global_aead_budget,
                     start_instant,
                 ) {
+                    let authed_voice = pkt_bytes
+                        .get(..4)
+                        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+                        .and_then(|tag| voice_rx_peers.get(&tag).and_then(|r| r.last_voice_pkt_at))
+                        != prev_voice_pkt_at;
+                    if authed_voice {
+                        if let Some(ref mut alloc) = turn_alloc {
+                            alloc.note_server_activity();
+                        }
+                    }
                     continue;
                 }
                 let turn_mode = turn_alloc
@@ -4098,6 +4984,9 @@ async fn run_p2p_actor_inner(
                     start_instant,
                     PacketProvenance::Turn(turn_mode),
                 ).await {
+                    if let Some(ref mut alloc) = turn_alloc {
+                        alloc.note_server_activity();
+                    }
                     dispatch_udp_event(
                         &actor_gate,
                         evt,
@@ -4124,6 +5013,7 @@ async fn run_p2p_actor_inner(
                         &mut seen_chat_msgs,
                         &mut seen_shared_subs,
                         &mut chat_image_state,
+                        &mut spot_ping_windows,
                         &nat_mode,
                         turn_alloc.as_ref(),
                     ).await;
@@ -4173,6 +5063,7 @@ async fn run_p2p_actor_inner(
                                         .sock_v6
                                         .write()
                                         .unwrap_or_else(|e| e.into_inner()) = sock_v6.clone();
+                                    voice_handle.stream.set_sock_v6(sock_v6.clone());
                                     re_punch_peers_after_recovery(
                                         &mut peers,
                                         local_nat_symmetric,
@@ -4204,6 +5095,7 @@ async fn run_p2p_actor_inner(
                                         .sock_v6
                                         .write()
                                         .unwrap_or_else(|e| e.into_inner()) = None;
+                                    voice_handle.stream.set_sock_v6(None);
                                     if had_v6 {
                                         discovery_gen = discovery_gen.wrapping_add(1).max(1);
                                         rebind_discovery_required = true;
@@ -4222,7 +5114,15 @@ async fn run_p2p_actor_inner(
                         &udp_buf_v6[..n],
                         &voice_rx_peers,
                         &peers,
+                        Some(&voice_handle.stream),
                         &mut unauthed_udp_bucket,
+                        epoch_ms(start_instant),
+                    ) {
+                        continue;
+                    }
+                    if voice_handle.stream.dispatch_inbound(
+                        src,
+                        &udp_buf_v6[..n],
                         epoch_ms(start_instant),
                     ) {
                         continue;
@@ -4277,6 +5177,7 @@ async fn run_p2p_actor_inner(
                             &mut seen_chat_msgs,
                             &mut seen_shared_subs,
                             &mut chat_image_state,
+                            &mut spot_ping_windows,
                             &nat_mode,
                             turn_alloc.as_ref(),
                         ).await;
@@ -4301,6 +5202,15 @@ async fn run_p2p_actor_inner(
                     P2pControlCmd::UpdateLocalUsername(name) => {
                         if local_username != name {
                             local_username = name;
+                            if !participants.is_empty() {
+                                let active_keys: HashSet<String> = participants
+                                    .values()
+                                    .map(|p| p.username.to_ascii_lowercase())
+                                    .collect();
+                                let canonical_slots =
+                                    build_canonical_stream_slots(&active_keys, &local_username);
+                                voice_handle.stream.set_canonical_peer_slots(&canonical_slots);
+                            }
                             if local_raw_beacon.is_some() {
                                 sent_beacon_to_room = false;
                                 beacon_echo_pending = true;
@@ -4392,10 +5302,7 @@ async fn run_p2p_actor_inner(
                         local_media = media;
                         if sig_changed {
                             cached_ref_probes = None;
-                            if let Some(mut alloc) = turn_alloc.take() {
-        let _ = tokio::time::timeout(Duration::from_millis(120), alloc.refresh(0)).await;
-    }
-    if let Some(c) = ref_extract_cancel.take() {
+                            if let Some(c) = ref_extract_cancel.take() {
                                 c.store(true, Ordering::SeqCst);
                             }
                             if let Some(job) = align_job.take() {
@@ -4406,6 +5313,7 @@ async fn run_p2p_actor_inner(
                                 p.offered_file_sig = None;
                             }
                         }
+                        update_all_peers_direct(&participants, &local_username, &peers, &voice_handle);
                         maybe_drive_auto_align(
                             app.as_ref(),
                             network_opts,
@@ -4434,6 +5342,9 @@ async fn run_p2p_actor_inner(
                             active_keys.insert(key);
                             participants.insert(item.username.clone(), item);
                         }
+                        let canonical_slots =
+                            build_canonical_stream_slots(&active_keys, &local_username);
+                        voice_handle.stream.set_canonical_peer_slots(&canonical_slots);
                         for k in peers.keys() {
                             if !active_keys.contains(k) {
                                 absent_peers.entry(k.clone()).or_insert_with(Instant::now);
@@ -4488,6 +5399,7 @@ async fn run_p2p_actor_inner(
                                 beacon_echo_pending = true;
                             }
                         }
+                        update_all_peers_direct(&participants, &local_username, &peers, &voice_handle);
                         maybe_drive_auto_align(
                             app.as_ref(),
                             network_opts,
@@ -4797,6 +5709,13 @@ async fn run_p2p_actor_inner(
                                         .collect();
                                     old_nt != new_nt
                                 };
+                                let has_bound_turn = turn_alloc
+                                    .as_ref()
+                                    .and_then(|alloc| {
+                                        select_turn_peer_addr(existing)
+                                            .and_then(|addr| alloc.channel_for(addr))
+                                    })
+                                    .is_some();
                                 let link_unhealthy = !is_direct_peer(existing)
                                     || existing
                                         .last_rx_at
@@ -4813,13 +5732,48 @@ async fn run_p2p_actor_inner(
                                     voice_handle.force_roster_emit.store(true, Ordering::Relaxed);
                                 } else if cands_changed && !link_unhealthy {
                                     existing.beacon = beacon;
+                                } else if has_bound_turn {
+                                    // Keep active bound TURN voice uninterrupted while trying direct punch in background.
+                                    let prev_turn_addr = select_turn_peer_addr(existing);
+                                    existing.beacon = beacon;
+                                    let next_turn_addr = select_turn_peer_addr(existing);
+                                    if next_turn_addr != prev_turn_addr {
+                                        if let (Some(ref mut alloc), Some(p_addr)) =
+                                            (&mut turn_alloc, next_turn_addr)
+                                        {
+                                            let _ = alloc.request_bind_peer_channel(p_addr).await;
+                                        }
+                                    }
+                                    if non_turn_cands_changed {
+                                        existing.last_repunch_at = Instant::now();
+                                        existing.punch_attempts = 0;
+                                        send_punch_burst(
+                                            existing,
+                                            local_nat_symmetric,
+                                            &sock_v4,
+                                            sock_v6.as_ref(),
+                                            start_instant,
+                                        )
+                                        .await;
+                                    }
+                                    voice_handle.force_roster_emit.store(true, Ordering::Relaxed);
                                 } else if link_unhealthy {
                                     existing.beacon = beacon;
-                                    existing.state = LinkTransportState::Punching;
-                                    existing.started_at = Instant::now();
+                                    if let Some(ref mut alloc) = turn_alloc {
+                                        if let Some(p_addr) = select_turn_peer_addr(existing) {
+                                            let _ = alloc.request_bind_peer_channel(p_addr).await;
+                                        }
+                                    }
+                                    let stay_in_fallback = existing.state
+                                        == LinkTransportState::FallbackSyncplay
+                                        && !non_turn_cands_changed;
+                                    if !stay_in_fallback {
+                                        existing.state = LinkTransportState::Punching;
+                                        existing.started_at = Instant::now();
+                                        existing.bidirectional_verified = false;
+                                    }
                                     existing.last_repunch_at = Instant::now();
                                     existing.punch_attempts = 0;
-                                    existing.bidirectional_verified = false;
                                     send_punch_burst(
                                         existing,
                                         local_nat_symmetric,
@@ -4921,6 +5875,8 @@ async fn run_p2p_actor_inner(
                                     &key,
                                     existing.beacon.session_id,
                                 );
+                                turn_alloc_failed_until = None;
+                                turn_fail_streak = 0;
                             }
                         }
 
@@ -4946,6 +5902,17 @@ async fn run_p2p_actor_inner(
                         ) else {
                             continue;
                         };
+                        if let Some(s_crypto) = local_identity.try_establish_stream_with_psk(
+                            beacon.pubkey,
+                            beacon.session_id,
+                            room_psk,
+                        ) {
+                            let ed_pk = pinned_ed25519
+                                .get(&key)
+                                .map(|(pk, _)| *pk)
+                                .or_else(|| trusted_ed25519.get(&key).copied());
+                            voice_handle.stream.register_peer(&key, s_crypto, ed_pk);
+                        }
                         let v_rx_tag = v_rx.rx_tag;
                         voice_rx_peers.retain(|_, s| s.peer_key != key);
                         voice_rx_peers.insert(
@@ -5066,7 +6033,7 @@ async fn run_p2p_actor_inner(
                                     pending_vs.on_battery,
                                     pending_vs.est_upload_kbps as u32,
                                     pending_vs.relay_cap,
-                                    Vec::new(),
+                                    None,
                                 );
                             }
                         }
@@ -5152,10 +6119,24 @@ async fn run_p2p_actor_inner(
                     } => {
                         if !enabled || t_urls.is_empty() {
                             turn_creds = None;
-                            turn_alloc_failed_until = Some(Instant::now() + Duration::from_secs(15));
-                            voice_handle.record_sync_diag("*", "turn-disabled", "server returned TURN disabled or unavailable");
+                            let backoff_secs = 15u64
+                                .saturating_mul(1u64 << turn_fail_streak.min(4))
+                                .min(300);
+                            turn_fail_streak = turn_fail_streak.saturating_add(1).min(4);
+                            turn_alloc_failed_until =
+                                Some(Instant::now() + Duration::from_secs(backoff_secs));
+                            if !turn_disabled_reported {
+                                turn_disabled_reported = true;
+                                voice_handle.record_sync_diag(
+                                    "*",
+                                    "turn-disabled",
+                                    "server returned TURN disabled or unavailable",
+                                );
+                            }
                             continue;
                         }
+                        turn_fail_streak = 0;
+                        turn_disabled_reported = false;
                         let creds = crate::turn::TurnCredentials {
                             username: t_user,
                             credential: t_cred,
@@ -5173,12 +6154,12 @@ async fn run_p2p_actor_inner(
                             turn_alloc_in_flight = true;
                             turn_alloc_gen = turn_alloc_gen.wrapping_add(1);
                             let gen_id = turn_alloc_gen;
-                            let _ = spawn_turn_allocation_task(
+                            drop(spawn_turn_allocation_task(
                                 &internal_tx,
                                 gen_id,
                                 creds,
                                 turn_prefer_tls,
-                            );
+                            ));
                         }
                     }
                     P2pControlCmd::TriggerRealign { force } => {
@@ -5217,6 +6198,7 @@ async fn run_p2p_actor_inner(
                                 }
                             }
                         }
+                        update_all_peers_direct(&participants, &local_username, &peers, &voice_handle);
                         maybe_drive_auto_align(
                             app.as_ref(),
                             network_opts,
@@ -5594,6 +6576,89 @@ async fn run_p2p_actor_inner(
                             }
                         }
                     }
+                    P2pControlCmd::SendSpotPing { x_mil, y_mil } => {
+                        let clamped_x = x_mil.min(1000);
+                        let clamped_y = y_mil.min(1000);
+                        let direct_keys: Vec<String> = peers
+                            .iter()
+                            .filter(|(_, p)| is_direct_peer(p))
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        if !direct_keys.is_empty() {
+                            let dmsg = P2pDatagramMessage::SpotPing {
+                                sender: local_username.clone(),
+                                x_mil: clamped_x,
+                                y_mil: clamped_y,
+                            };
+                            for dk in &direct_keys {
+                                if let Some(peer) = peers.get_mut(dk) {
+                                    let _ = send_datagram_message(
+                                        peer,
+                                        &dmsg,
+                                        &sock_v4,
+                                        sock_v6.as_ref(),
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                    P2pControlCmd::SendRoomVoiceNote {
+                        id,
+                        avatar_id,
+                        duration_ms,
+                        data_b64,
+                        waveform,
+                    } => {
+                        let clean_id = sanitize_chat_id(&id);
+                        if clean_id.is_empty() || data_b64.is_empty() || data_b64.len() > 64 * 1024 {
+                            continue;
+                        }
+                        let clean_avatar = sanitize_avatar_id(&avatar_id);
+                        let clean_wave: Vec<u8> = waveform.into_iter().take(40).collect();
+                        record_seen_chat_msg(
+                            &mut seen_chat_msgs,
+                            &local_username.to_ascii_lowercase(),
+                            &clean_id,
+                        );
+                        let (direct_keys, relay_targets, _) =
+                            compute_chat_routing(&peers, &participants, &local_username);
+                        if direct_keys.is_empty() {
+                            continue;
+                        }
+                        let app_msg = P2pAppMessage::RoomVoiceNote {
+                            id: clean_id,
+                            sender: local_username.clone(),
+                            avatar_id: clean_avatar,
+                            duration_ms: duration_ms.clamp(200, 25_000),
+                            data_b64,
+                            waveform: clean_wave,
+                            relay_targets,
+                            ttl: 1,
+                        };
+                        let now_ms = epoch_ms(start_instant);
+                        let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
+                        for dk in &direct_keys {
+                            if let Some(peer) = peers.get_mut(dk) {
+                                if let Some(payload) = encode_p2p_app_message_for_peer(
+                                    &app_msg,
+                                    peer.outbound_health.peer_supports_bin_app,
+                                ) {
+                                    if payload.len() <= MAX_RELIABLE_MSG_BYTES {
+                                        let _ = send_reliable_payload_paced(
+                                            peer,
+                                            &payload,
+                                            &sock_v4,
+                                            sock_v6.as_ref(),
+                                            now_ms,
+                                            voice_busy,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     P2pControlCmd::SendIntroSkipVote { seg_key } => {
                         let clean_key: String = seg_key
                             .trim()
@@ -5738,12 +6803,15 @@ async fn run_p2p_actor_inner(
                             relay_targets,
                             ttl: 1,
                         };
-                        if let Ok(data_payload) = serde_json::to_vec(&data_msg) {
-                            if data_payload.len() <= MAX_RELIABLE_MSG_BYTES {
-                                let now_ms = epoch_ms(start_instant);
-                                let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
-                                for dk in &direct_keys {
-                                    if let Some(peer) = peers.get_mut(dk) {
+                        let now_ms = epoch_ms(start_instant);
+                        let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
+                        for dk in &direct_keys {
+                            if let Some(peer) = peers.get_mut(dk) {
+                                if let Some(data_payload) = encode_p2p_app_message_for_peer(
+                                    &data_msg,
+                                    peer.outbound_health.peer_supports_bin_app,
+                                ) {
+                                    if data_payload.len() <= MAX_RELIABLE_MSG_BYTES {
                                         let _ = send_reliable_payload_paced(
                                             peer,
                                             &data_payload,
@@ -5836,11 +6904,14 @@ async fn run_p2p_actor_inner(
                             relay_targets,
                             ttl: 1,
                         };
-                        if let Ok(payload) = serde_json::to_vec(&app_msg) {
-                            if payload.len() <= MAX_RELIABLE_MSG_BYTES {
-                                let now_ms = epoch_ms(start_instant);
-                                for dk in &direct_keys {
-                                    if let Some(peer) = peers.get_mut(dk) {
+                        let now_ms = epoch_ms(start_instant);
+                        for dk in &direct_keys {
+                            if let Some(peer) = peers.get_mut(dk) {
+                                if let Some(payload) = encode_p2p_app_message_for_peer(
+                                    &app_msg,
+                                    peer.outbound_health.peer_supports_bin_app,
+                                ) {
+                                    if payload.len() <= MAX_RELIABLE_MSG_BYTES {
                                         let _ = send_reliable_payload_paced(
                                             peer,
                                             &payload,
@@ -5856,6 +6927,10 @@ async fn run_p2p_actor_inner(
                         }
                     }
                     P2pControlCmd::UpdateLocalVoiceState => {
+                        if voice_handle.in_voice.load(Ordering::Relaxed) && turn_alloc.is_none() {
+                            turn_alloc_failed_until = None;
+                            turn_fail_streak = 0;
+                        }
                         voice_handle.force_roster_emit.store(true, Ordering::Release);
                         let _ = rebuild_voice_routing(
                             Some(&actor_gate),
@@ -6121,7 +7196,7 @@ async fn run_p2p_actor_inner(
                                 vs.on_battery,
                                 vs.est_upload_kbps as u32,
                                 vs.relay_cap,
-                                Vec::new(),
+                                None,
                             )
                         } else {
                             false
@@ -6182,6 +7257,8 @@ async fn run_p2p_actor_inner(
                                     &key,
                                     existing.beacon.session_id,
                                 );
+                                turn_alloc_failed_until = None;
+                                turn_fail_streak = 0;
                             }
                         }
 
@@ -6207,6 +7284,17 @@ async fn run_p2p_actor_inner(
                         ) else {
                             continue;
                         };
+                        if let Some(s_crypto) = local_identity.try_establish_stream_with_psk(
+                            beacon.pubkey,
+                            beacon.session_id,
+                            room_psk,
+                        ) {
+                            let ed_pk = pinned_ed25519
+                                .get(&key)
+                                .map(|(pk, _)| *pk)
+                                .or_else(|| trusted_ed25519.get(&key).copied());
+                            voice_handle.stream.register_peer(&key, s_crypto, ed_pk);
+                        }
                         let v_rx_tag = v_rx.rx_tag;
                         voice_rx_peers.retain(|_, s| s.peer_key != key);
                         voice_rx_peers.insert(
@@ -6361,15 +7449,41 @@ async fn run_p2p_actor_inner(
                         if cands_changed && !peers.is_empty() {
                             sent_beacon_to_room = false;
                             beacon_echo_pending = true;
-                            re_punch_peers_after_recovery(
-                                &mut peers,
-                                local_nat_symmetric,
-                                &sock_v4,
-                                sock_v6.as_ref(),
-                                start_instant,
-                                false,
-                            )
-                            .await;
+                            for peer in peers.values_mut() {
+                                let healthy_direct = is_direct_peer(peer)
+                                    && peer
+                                        .last_rx_at
+                                        .is_some_and(|t| t.elapsed() < Duration::from_secs(6));
+                                if healthy_direct {
+                                    continue;
+                                }
+                                let has_bound_turn = turn_alloc
+                                    .as_ref()
+                                    .and_then(|alloc| {
+                                        select_turn_peer_addr(peer)
+                                            .and_then(|addr| alloc.channel_for(addr))
+                                    })
+                                    .is_some();
+                                if has_bound_turn {
+                                    peer.last_repunch_at = Instant::now();
+                                    peer.punch_attempts = 0;
+                                } else {
+                                    peer.state = LinkTransportState::Punching;
+                                    peer.started_at = Instant::now();
+                                    peer.last_repunch_at = Instant::now();
+                                    peer.outbound_health.fallback_repunch_backoff_secs = 15;
+                                    peer.punch_attempts = 0;
+                                    peer.bidirectional_verified = false;
+                                }
+                                send_punch_burst(
+                                    peer,
+                                    local_nat_symmetric,
+                                    &sock_v4,
+                                    sock_v6.as_ref(),
+                                    start_instant,
+                                )
+                                .await;
+                            }
                         }
                         let should_send = (test_loopback
                             || participants.len() > 1
@@ -6387,7 +7501,9 @@ async fn run_p2p_actor_inner(
                         }
                         if let Some(past) = Instant::now().checked_sub(Duration::from_secs(20)) {
                             for peer in peers.values_mut() {
-                                peer.last_repunch_at = past;
+                                if cands_changed || peer.state != LinkTransportState::FallbackSyncplay {
+                                    peer.last_repunch_at = past;
+                                }
                             }
                         }
                         emit_p2p_status(&actor_gate, app.as_ref(), &nat_mode, &peers, align_job.as_ref());
@@ -6572,7 +7688,7 @@ async fn run_p2p_actor_inner(
                     InternalEvent::TurnAllocated { gen_id, result } => {
                         handle_turn_allocated_event(
                             gen_id,
-                            result,
+                            result.map(|a| *a),
                             &mut turn_alloc_gen,
                             &mut turn_alloc_in_flight,
                             &mut turn_prefer_tls,
@@ -6626,6 +7742,18 @@ async fn run_p2p_actor_inner(
                 let mut status_dirty = false;
                 let mut newly_connected = false;
                 let voice_active = voice_handle.in_voice.load(Ordering::Relaxed);
+                let voice_just_started = voice_active && !prev_voice_active;
+                prev_voice_active = voice_active;
+                if voice_just_started {
+                    let reset_ts = Instant::now()
+                        .checked_sub(Duration::from_secs(5))
+                        .unwrap_or_else(Instant::now);
+                    for peer in peers.values_mut() {
+                        if peer.voice_in_call {
+                            peer.last_keepalive_at = reset_ts;
+                        }
+                    }
+                }
                 let voice_busy = voice_handle.voice_recently_active();
                 let mut trigger_stun_refresh = false;
 
@@ -6649,6 +7777,7 @@ async fn run_p2p_actor_inner(
                             .sock_v4
                             .write()
                             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&sock_v4));
+                        voice_handle.stream.set_sock_v4(Some(Arc::clone(&sock_v4)));
                         *pending_stun.lock().unwrap_or_else(|e| e.into_inner()) = None;
                         if let Some(mut old_turn) = invalidate_turn_for_network_change(
                             &mut turn_alloc,
@@ -6711,6 +7840,7 @@ async fn run_p2p_actor_inner(
                             .sock_v6
                             .write()
                             .unwrap_or_else(|e| e.into_inner()) = sock_v6.clone();
+                        voice_handle.stream.set_sock_v6(sock_v6.clone());
                         re_punch_peers_after_recovery(
                             &mut peers,
                             local_nat_symmetric,
@@ -6758,6 +7888,8 @@ async fn run_p2p_actor_inner(
                                     .sock_v4
                                     .write()
                                     .unwrap_or_else(|e| e.into_inner()) = Some(Arc::clone(&sock_v4));
+                                voice_handle.stream.set_sock_v4(Some(Arc::clone(&sock_v4)));
+                                voice_handle.stream.clear_measured_upload_kbps();
                                 *pending_stun.lock().unwrap_or_else(|e| e.into_inner()) = None;
                                 if let Some(mut old_turn) = invalidate_turn_for_network_change(
                                     &mut turn_alloc,
@@ -6795,6 +7927,7 @@ async fn run_p2p_actor_inner(
                                     .sock_v6
                                     .write()
                                     .unwrap_or_else(|e| e.into_inner()) = sock_v6.clone();
+                                voice_handle.stream.set_sock_v6(sock_v6.clone());
                                 discovery_gen = discovery_gen.wrapping_add(1).max(1);
                                 rebind_discovery_required = true;
                             } else {
@@ -6805,6 +7938,7 @@ async fn run_p2p_actor_inner(
                                         .sock_v6
                                         .write()
                                         .unwrap_or_else(|e| e.into_inner()) = None;
+                                    voice_handle.stream.set_sock_v6(None);
                                     discovery_gen = discovery_gen.wrapping_add(1).max(1);
                                     rebind_discovery_required = true;
                                 }
@@ -6840,6 +7974,7 @@ async fn run_p2p_actor_inner(
                             if elapsed >= Duration::from_secs(5) {
                                 peer.state = LinkTransportState::FallbackSyncplay;
                                 peer.last_repunch_at = Instant::now();
+                                peer.outbound_health.fallback_repunch_backoff_secs = 15;
                                 trigger_stun_refresh = true;
                                 status_dirty = true;
                             } else if elapsed < Duration::from_millis(2500) || (now_ms % 480) < 130 {
@@ -6873,14 +8008,15 @@ async fn run_p2p_actor_inner(
                                     }
                                 }
                             }
-                            let keepalive_interval = if voice_active || peer.voice_in_call {
+                            let both_in_voice = voice_active && peer.voice_in_call;
+                            let keepalive_interval = if both_in_voice && peer.active_addr.is_some() {
                                 Duration::from_millis(350)
                             } else {
                                 Duration::from_secs(3)
                             };
                             if peer.last_keepalive_at.elapsed() >= keepalive_interval {
                                 peer.last_keepalive_at = Instant::now();
-                                if (voice_active || peer.voice_in_call) && is_direct_peer(peer) {
+                                if both_in_voice && is_direct_peer(peer) {
                                     if peer
                                         .outbound_health
                                         .oldest_unacked_probe_at
@@ -6900,7 +8036,7 @@ async fn run_p2p_actor_inner(
                                     }
                                 }
                             }
-                            if (voice_active || peer.voice_in_call)
+                            if both_in_voice
                                 && is_direct_peer(peer)
                                 && peer.outbound_health.consecutive_misses >= 3
                                 && peer
@@ -6944,6 +8080,7 @@ async fn run_p2p_actor_inner(
                                 peer.active_addr = None;
                                 peer.rtt_samples.clear();
                                 peer.outbound_health.demoted_at = None;
+                                peer.outbound_health.fallback_repunch_backoff_secs = 15;
                                 trigger_stun_refresh = true;
                                 status_dirty = true;
                             }
@@ -6951,7 +8088,7 @@ async fn run_p2p_actor_inner(
                                 peer.outbound_health.last_cant_relay_clear_at = Instant::now();
                                 peer.cant_relay_to.clear();
                             }
-                            let demote_after = if voice_active || peer.voice_in_call {
+                            let demote_after = if both_in_voice {
                                 Duration::from_millis(1800)
                             } else {
                                 Duration::from_secs(12)
@@ -6975,6 +8112,7 @@ async fn run_p2p_actor_inner(
                                     peer.active_addr = None;
                                     peer.rtt_samples.clear();
                                     peer.last_repunch_at = Instant::now();
+                                    peer.outbound_health.fallback_repunch_backoff_secs = 15;
                                     trigger_stun_refresh = true;
                                     status_dirty = true;
                                 } else if !test_loopback
@@ -6997,8 +8135,16 @@ async fn run_p2p_actor_inner(
                         LinkTransportState::FallbackSyncplay => {
                             #[cfg(test)]
                             let _ = test_loopback;
-                            if !test_loopback && peer.last_repunch_at.elapsed() >= Duration::from_secs(15) {
+                            let backoff_secs = peer
+                                .outbound_health
+                                .fallback_repunch_backoff_secs
+                                .clamp(15, 60);
+                            if !test_loopback
+                                && peer.last_repunch_at.elapsed() >= Duration::from_secs(backoff_secs)
+                            {
                                 peer.last_repunch_at = Instant::now();
+                                peer.outbound_health.fallback_repunch_backoff_secs =
+                                    (backoff_secs * 2).min(60);
                                 trigger_stun_refresh = true;
                                 send_punch_burst(
                                     peer,
@@ -7105,6 +8251,23 @@ async fn run_p2p_actor_inner(
                         voice_handle.record_sync_diag("*", "peer-summary", &summary);
                     }
                 }
+                voice_handle
+                    .stream
+                    .on_battery
+                    .store(voice_handle.on_battery.load(Ordering::Relaxed), Ordering::Relaxed);
+                voice_handle.stream.est_upload_kbps.store(
+                    voice_handle.est_upload_kbps.load(Ordering::Relaxed),
+                    Ordering::Relaxed,
+                );
+                for (k, p) in &peers {
+                    if is_direct_peer(p) {
+                        if let Some(addr) = p.active_addr {
+                            voice_handle.stream.set_peer_addr(k, addr);
+                        }
+                    } else {
+                        voice_handle.stream.remove_peer_addr(k);
+                    }
+                }
                 if !absent_peers.is_empty() {
                     let grace = Duration::from_secs(22);
                     let mut expired_keys = Vec::new();
@@ -7124,6 +8287,7 @@ async fn run_p2p_actor_inner(
                             absent_peers.remove(k);
                             peers.remove(k);
                             voice_relay_routes.remove(k);
+                            voice_handle.stream.remove_peer(k);
                         }
                         voice_rx_peers.retain(|_, v| peers.contains_key(&v.peer_key));
                         prune_retired_sessions(&mut retired_sessions);
@@ -7190,6 +8354,12 @@ async fn run_p2p_actor_inner(
                         idx += 1;
                     }
                 }
+                let all_participants_direct_now = update_all_peers_direct(
+                    &participants,
+                    &local_username,
+                    &peers,
+                    &voice_handle,
+                );
                 if let Some(ref b) = local_raw_beacon {
                     if beacon_echo_pending
                         && last_beacon_sent_at.is_none_or(|t| t.elapsed() >= BEACON_COOLDOWN)
@@ -7208,8 +8378,10 @@ async fn run_p2p_actor_inner(
                     } else if !test_loopback
                         && last_beacon_sent_at.is_some_and(|t| t.elapsed() >= Duration::from_secs(10))
                     {
-                        let server_cache_refresh = last_beacon_sent_at
-                            .is_some_and(|t| t.elapsed() >= Duration::from_secs(180));
+                        let all_participants_direct = all_participants_direct_now;
+                        let server_cache_refresh = !all_participants_direct
+                            && last_beacon_sent_at
+                                .is_some_and(|t| t.elapsed() >= Duration::from_secs(180));
                         let needs_discovery_refresh = server_cache_refresh
                             || participants.values().any(|p| {
                                 if p.username.eq_ignore_ascii_case(&local_username) {
@@ -7219,11 +8391,17 @@ async fn run_p2p_actor_inner(
                                 match peers.get(&key) {
                                     None => true,
                                     Some(ps) => {
+                                        let fallback_secs = ps
+                                            .outbound_health
+                                            .fallback_repunch_backoff_secs
+                                            .clamp(15, 180);
+                                        let allow_fallback_beacon = fallback_secs < 180 || voice_active;
                                         (ps.last_rx_at.is_none()
                                             && ps.started_at.elapsed() < Duration::from_secs(35))
                                             || (ps.state == LinkTransportState::FallbackSyncplay
+                                                && allow_fallback_beacon
                                                 && last_beacon_sent_at.is_some_and(|t| {
-                                                    t.elapsed() >= Duration::from_secs(15)
+                                                    t.elapsed() >= Duration::from_secs(fallback_secs)
                                                 }))
                                     }
                                 }
@@ -7282,9 +8460,6 @@ async fn run_p2p_actor_inner(
                     let needs_realloc = turn_alloc
                         .as_ref()
                         .is_some_and(|a| a.created_at.elapsed() >= TURN_REALLOC_AFTER);
-                    if needs_realloc {
-                        turn_prefer_tls = false;
-                    }
                     if (turn_alloc.is_none() || needs_realloc)
                         && !turn_alloc_in_flight
                         && turn_alloc_failed_until.is_none_or(|t| Instant::now() >= t)
@@ -7297,12 +8472,12 @@ async fn run_p2p_actor_inner(
                             turn_alloc_in_flight = true;
                             turn_alloc_gen = turn_alloc_gen.wrapping_add(1);
                             let gen_id = turn_alloc_gen;
-                            let _ = spawn_turn_allocation_task(
+                            drop(spawn_turn_allocation_task(
                                 &internal_tx,
                                 gen_id,
                                 creds,
                                 turn_prefer_tls,
-                            );
+                            ));
                         } else if turn_creds_requested_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(8)) {
                             turn_creds_requested_at = Some(Instant::now());
                             voice_handle.request_turn_credentials();
@@ -7319,7 +8494,19 @@ async fn run_p2p_actor_inner(
                     })
                 });
                 if let Some(ref mut alloc) = turn_alloc {
-                    if any_peer_needs_turn
+                    if alloc.poll_pending_binds().await.unwrap_or(false) {
+                        status_dirty = true;
+                    }
+                    if alloc.take_recent_bind_failure()
+                        && any_peer_needs_turn
+                        && has_tls_url
+                        && alloc.mode == crate::turn::TurnTransportMode::Udp
+                        && !alloc.has_confirmed_channels()
+                    {
+                        dead_udp_turn = true;
+                    }
+                    if !dead_udp_turn
+                        && any_peer_needs_turn
                         && has_tls_url
                         && alloc.poll_udp_health(
                             Duration::from_millis(600),
@@ -7350,12 +8537,12 @@ async fn run_p2p_actor_inner(
                             turn_alloc_in_flight = true;
                             turn_alloc_gen = turn_alloc_gen.wrapping_add(1);
                             let gen_id = turn_alloc_gen;
-                            let _ = spawn_turn_allocation_task(
+                            drop(spawn_turn_allocation_task(
                                 &internal_tx,
                                 gen_id,
                                 creds,
                                 true,
-                            );
+                            ));
                         }
                     }
                     if let Some(mut dead_alloc) = dead_alloc_opt {
@@ -7369,9 +8556,6 @@ async fn run_p2p_actor_inner(
                     }
                 }
                 if let Some(ref mut alloc) = turn_alloc {
-                    if alloc.poll_pending_binds().await.unwrap_or(false) {
-                        status_dirty = true;
-                    }
                     if alloc.apply_nonce_updates() || alloc.take_needs_refresh_after_nonce() {
                         // Server rotated the nonce (438): re-send Refresh and re-bind channels.
                         let _ = alloc.refresh(600).await;
@@ -7400,8 +8584,10 @@ async fn run_p2p_actor_inner(
                             }
                         }
                     }
-                    if alloc.last_refresh_at.elapsed() >= Duration::from_secs(240) {
+                    if alloc.last_refresh_at.elapsed() >= Duration::from_secs(180) {
                         let _ = alloc.refresh(600).await;
+                    }
+                    if alloc.last_bindings_refresh_at.elapsed() >= Duration::from_secs(180) {
                         let _ = alloc.refresh_all_bindings().await;
                     }
                     let should_teardown = if !voice_active {
@@ -7706,10 +8892,6 @@ async fn forward_chat_relay(
     sock_v6: Option<&Arc<UdpSocket>>,
     start_instant: Instant,
 ) {
-    let Ok(payload) = serde_json::to_vec(fwd) else {
-        return;
-    };
-    let pace_for_voice = payload.len() > P2P_CHUNK_PAYLOAD_BYTES * 8;
     let now_ms = epoch_ms(start_instant);
     let mut unavailable: Vec<String> = Vec::new();
     for raw_target in relay_targets.into_iter().take(16) {
@@ -7726,18 +8908,26 @@ async fn forward_chat_relay(
                 target_peer.state,
                 LinkTransportState::DirectLan | LinkTransportState::DirectWan
             ) && target_peer.active_addr.is_some()
-                && send_reliable_payload_paced(
-                    target_peer,
-                    &payload,
-                    sock_v4,
-                    sock_v6,
-                    now_ms,
-                    pace_for_voice,
-                )
-                .await
-                {
-                    forwarded = true;
+            {
+                if let Some(payload) = encode_p2p_app_message_for_peer(
+                    fwd,
+                    target_peer.outbound_health.peer_supports_bin_app,
+                ) {
+                    let pace_for_voice = payload.len() > P2P_CHUNK_PAYLOAD_BYTES * 8;
+                    if send_reliable_payload_paced(
+                        target_peer,
+                        &payload,
+                        sock_v4,
+                        sock_v6,
+                        now_ms,
+                        pace_for_voice,
+                    )
+                    .await
+                    {
+                        forwarded = true;
+                    }
                 }
+            }
         }
         if !forwarded {
             unavailable.push(target_key);
@@ -7832,6 +9022,7 @@ async fn dispatch_udp_event(
     seen_chat_msgs: &mut VecDeque<((String, String), Instant)>,
     seen_shared_subs: &mut VecDeque<String>,
     chat_image_state: &mut ChatImageState,
+    spot_ping_windows: &mut HashMap<String, (Instant, u32)>,
     nat_mode: &str,
     turn_alloc: Option<&crate::turn::TurnAllocation>,
 ) {
@@ -7961,6 +9152,36 @@ async fn dispatch_udp_event(
                     serde_json::json!({
                         "username": sender_display,
                         "isTyping": is_typing,
+                    }),
+                );
+            }
+            P2pDatagramMessage::SpotPing { x_mil, y_mil, .. } => {
+                let now = Instant::now();
+                let win = spot_ping_windows
+                    .entry(from_key.clone())
+                    .or_insert((now, 0));
+                if now.duration_since(win.0) >= Duration::from_secs(2) {
+                    *win = (now, 0);
+                }
+                if win.1 >= 4 {
+                    return;
+                }
+                win.1 += 1;
+                let sender_display: String = peers
+                    .get(&from_key)
+                    .map(|p| p.username.clone())
+                    .unwrap_or_else(|| from_key.clone());
+                if sender_display.eq_ignore_ascii_case(local_username) {
+                    return;
+                }
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://spot-ping",
+                    serde_json::json!({
+                        "username": sender_display,
+                        "x": f64::from(x_mil.min(1000)) / 1000.0,
+                        "y": f64::from(y_mil.min(1000)) / 1000.0,
                     }),
                 );
             }
@@ -8180,6 +9401,52 @@ async fn send_reliable_payload_paced(
         .is_some()
 }
 
+fn build_canonical_stream_slots(
+    active_keys: &HashSet<String>,
+    local_username: &str,
+) -> Vec<String> {
+    let mut ordered: Vec<String> = active_keys
+        .iter()
+        .map(|k| k.trim().to_ascii_lowercase())
+        .filter(|k| !k.is_empty())
+        .collect();
+    let local_key = local_username.trim().to_ascii_lowercase();
+    if !local_key.is_empty() {
+        ordered.push(local_key);
+    }
+    ordered.sort();
+    ordered.dedup();
+    ordered
+}
+
+fn update_all_peers_direct(
+    participants: &HashMap<String, RoomParticipantUpdate>,
+    local_username: &str,
+    peers: &HashMap<String, PeerSession>,
+    voice_handle: &VoiceTransportHandle,
+) -> bool {
+    let mut remote_count = 0usize;
+    let mut all_direct = true;
+    for p in participants.values() {
+        if p.username.eq_ignore_ascii_case(local_username) {
+            continue;
+        }
+        remote_count += 1;
+        let ok = peers
+            .get(&p.username.to_ascii_lowercase())
+            .is_some_and(|ps| is_direct_peer(ps) && ps.bidirectional_verified);
+        if !ok {
+            all_direct = false;
+            break;
+        }
+    }
+    let ready = remote_count > 0 && all_direct;
+    voice_handle
+        .all_peers_direct
+        .store(ready, Ordering::Relaxed);
+    ready
+}
+
 async fn send_reliable_payload_tracked(
     peer: &mut PeerSession,
     payload: &[u8],
@@ -8239,15 +9506,11 @@ fn spawn_turn_allocation_task(
         })) = tx_clone
             .send(InternalEvent::TurnAllocated {
                 gen_id,
-                result: res,
+                result: res.map(Box::new),
             })
             .await
         {
-            let _ = tokio::time::timeout(
-                Duration::from_millis(120),
-                late_alloc.refresh(0),
-            )
-            .await;
+            let _ = tokio::time::timeout(Duration::from_millis(120), late_alloc.refresh(0)).await;
         }
     })
 }
@@ -8269,7 +9532,8 @@ fn invalidate_turn_for_network_change(
     *turn_unused_since = None;
     *turn_alloc_failed_until = None;
     if let Some(ref mut b) = local_raw_beacon {
-        b.candidates.retain(|c| c.kind != P2pCandidateKind::TurnRelay);
+        b.candidates
+            .retain(|c| c.kind != P2pCandidateKind::TurnRelay);
     }
     turn_alloc.take()
 }
@@ -8338,13 +9602,23 @@ async fn handle_turn_allocated_event(
                     local_ed25519_seed,
                     voice_handle,
                 );
-                let _ = beacon_tx.try_send(msg);
-                *last_beacon_sent_at = Some(Instant::now());
-                *sent_beacon_to_room = true;
-                *beacon_echo_pending = false;
+                if beacon_tx.try_send(msg).is_ok() {
+                    *last_beacon_sent_at = Some(Instant::now());
+                    *sent_beacon_to_room = true;
+                    *beacon_echo_pending = false;
+                } else {
+                    *beacon_echo_pending = true;
+                }
+            } else {
+                *beacon_echo_pending = true;
             }
             if let Some(mut prev) = turn_alloc.take() {
-                let _ = tokio::time::timeout(Duration::from_millis(120), prev.refresh(0)).await;
+                // Keep the previous allocation alive briefly so in-flight media and peers
+                // migrating to the new relayed address from the beacon we just sent don't drop.
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    let _ = tokio::time::timeout(Duration::from_millis(200), prev.refresh(0)).await;
+                });
             }
             *turn_alloc = Some(alloc);
             *turn_unused_since = None;
@@ -8374,10 +9648,7 @@ enum PacketProvenance {
     Turn(crate::turn::TurnTransportMode),
 }
 
-fn any_peer_requires_turn(
-    voice_active: bool,
-    peers: &HashMap<String, PeerSession>,
-) -> bool {
+fn any_peer_requires_turn(voice_active: bool, peers: &HashMap<String, PeerSession>) -> bool {
     let any_peer_in_voice = peers.values().any(|p| p.voice_in_call);
     let all_voice_peers_direct = any_peer_in_voice
         && peers
@@ -8495,8 +9766,10 @@ async fn handle_udp_packet_with_provenance(
                 }
                 // Receiving PunchPing only proves inbound reachability; trigger reverse ping until Pong confirms outbound
                 if !peer.bidirectional_verified {
-                    let rev_ts = insert_unique_probe(&mut peer.pending_pings, epoch_ms(start_instant));
-                    if let Some(rev_pkt) = peer.crypto.seal(&P2pWireFrame::PunchPing { ts_ms: rev_ts })
+                    let rev_ts =
+                        insert_unique_probe(&mut peer.pending_pings, epoch_ms(start_instant));
+                    if let Some(rev_pkt) =
+                        peer.crypto.seal(&P2pWireFrame::PunchPing { ts_ms: rev_ts })
                     {
                         let _ = reply_sock.send_to(&rev_pkt, active).await;
                     }
@@ -8550,13 +9823,17 @@ async fn handle_udp_packet_with_provenance(
             }
         }
         P2pWireFrame::KeepAlive { ts_ms: echo_ts_ms } => {
-            // Inbound KeepAlive proves inbound reachability only; never mark outbound healthy on it.
+            // Inbound KeepAlive proves inbound reachability only; never promote out of
+            // FallbackSyncplay or mark outbound healthy until bidirectional verification succeeds.
             if !via_turn {
-                peer.state = if is_lan_ip(active.ip()) {
-                    LinkTransportState::DirectLan
-                } else {
-                    LinkTransportState::DirectWan
-                };
+                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified
+                {
+                    peer.state = if is_lan_ip(active.ip()) {
+                        LinkTransportState::DirectLan
+                    } else {
+                        LinkTransportState::DirectWan
+                    };
+                }
                 if let Some(pkt) = peer.crypto.seal(&P2pWireFrame::PunchPong { echo_ts_ms }) {
                     let _ = reply_sock.send_to(&pkt, active).await;
                 }
@@ -8565,14 +9842,19 @@ async fn handle_udp_packet_with_provenance(
         }
         P2pWireFrame::Datagram { data } => {
             if !via_turn {
-                peer.state = if is_lan_ip(active.ip()) {
-                    LinkTransportState::DirectLan
-                } else {
-                    LinkTransportState::DirectWan
-                };
+                if peer.state != LinkTransportState::FallbackSyncplay || peer.bidirectional_verified
+                {
+                    peer.state = if is_lan_ip(active.ip()) {
+                        LinkTransportState::DirectLan
+                    } else {
+                        LinkTransportState::DirectWan
+                    };
+                }
                 if !peer.bidirectional_verified {
-                    let rev_ts = insert_unique_probe(&mut peer.pending_pings, epoch_ms(start_instant));
-                    if let Some(rev_pkt) = peer.crypto.seal(&P2pWireFrame::PunchPing { ts_ms: rev_ts })
+                    let rev_ts =
+                        insert_unique_probe(&mut peer.pending_pings, epoch_ms(start_instant));
+                    if let Some(rev_pkt) =
+                        peer.crypto.seal(&P2pWireFrame::PunchPing { ts_ms: rev_ts })
                     {
                         let _ = reply_sock.send_to(&rev_pkt, active).await;
                     }
@@ -8583,7 +9865,10 @@ async fn handle_udp_packet_with_provenance(
                 .map(|m| UdpPacketEvent::Datagram(peer_key, m))
         }
         other => {
-            if !via_turn {
+            if !via_turn
+                && (peer.state != LinkTransportState::FallbackSyncplay
+                    || peer.bidirectional_verified)
+            {
                 peer.state = if is_lan_ip(active.ip()) {
                     LinkTransportState::DirectLan
                 } else {
@@ -8596,7 +9881,9 @@ async fn handle_udp_packet_with_provenance(
                         .outbound_health
                         .reliable_sent_times
                         .get(&msg_id)
-                        .is_some_and(|sent_at| *sent_at >= peer.outbound_health.probe_epoch_started_at);
+                        .is_some_and(|sent_at| {
+                            *sent_at >= peer.outbound_health.probe_epoch_started_at
+                        });
                     if ack_is_fresh {
                         peer.outbound_health.last_outbound_ack_at = Some(Instant::now());
                         peer.outbound_health.consecutive_misses = 0;
@@ -8635,11 +9922,15 @@ async fn handle_udp_packet_with_provenance(
                     let _ = reply_sock.send_to(&pkt, active).await;
                 }
             }
-            if let Some(msg) =
-                assembled.and_then(|bytes| serde_json::from_slice::<P2pAppMessage>(&bytes).ok())
-            {
-                Some(UdpPacketEvent::App(peer_key, msg))
-            } else if !was_direct && is_direct_peer(peer) {
+            if let Some(bytes) = assembled {
+                if let Some(msg) = decode_p2p_app_message(&bytes) {
+                    if bytes.starts_with(&[0xEB]) {
+                        peer.outbound_health.peer_supports_bin_app = true;
+                    }
+                    return Some(UdpPacketEvent::App(peer_key, msg));
+                }
+            }
+            if !was_direct && is_direct_peer(peer) {
                 Some(UdpPacketEvent::Connected(peer_key))
             } else {
                 None
@@ -8858,8 +10149,14 @@ async fn handle_peer_app_msg(
         relay_targets,
         ttl,
         session_id: msg_session_id,
+        supports_bin_app,
     } = msg
     {
+        if supports_bin_app {
+            if let Some(peer) = peers.get_mut(peer_key) {
+                peer.outbound_health.peer_supports_bin_app = true;
+            }
+        }
         let sender_display: String = if username.trim().is_empty() {
             peers
                 .get(peer_key)
@@ -8925,7 +10222,7 @@ async fn handle_peer_app_msg(
                 on_battery,
                 est_upload_kbps,
                 relay_cap,
-                clean_blocked.clone(),
+                Some(clean_blocked.clone()),
             )
         } else {
             false
@@ -8975,6 +10272,84 @@ async fn handle_peer_app_msg(
                 relay_targets: Vec::new(),
                 ttl: ttl - 1,
                 session_id: effective_sid,
+                supports_bin_app: true,
+            };
+            forward_chat_relay(
+                peers,
+                relay_targets,
+                peer_key,
+                &sender_key,
+                local_username,
+                &fwd,
+                sock_v4,
+                sock_v6,
+                start_instant,
+            )
+            .await;
+        }
+        return;
+    }
+
+    if let P2pAppMessage::RoomVoiceNote {
+        id,
+        sender,
+        avatar_id,
+        duration_ms,
+        data_b64,
+        waveform,
+        relay_targets,
+        ttl,
+    } = msg
+    {
+        let clean_id = sanitize_chat_id(&id);
+        if clean_id.is_empty() || data_b64.is_empty() || data_b64.len() > 64 * 1024 {
+            return;
+        }
+        let sender_display = if sender.trim().is_empty() {
+            peers
+                .get(peer_key)
+                .map(|p| p.username.clone())
+                .unwrap_or_else(|| peer_key.to_string())
+        } else if ttl == 0 {
+            sender
+        } else {
+            peers
+                .get(peer_key)
+                .map(|p| p.username.clone())
+                .unwrap_or(sender)
+        };
+        if sender_display.eq_ignore_ascii_case(local_username) {
+            return;
+        }
+        let sender_key = sender_display.to_ascii_lowercase();
+        let clean_avatar = sanitize_avatar_id(&avatar_id);
+        let clean_dur = duration_ms.clamp(200, 25_000);
+        let clean_wave: Vec<u8> = waveform.into_iter().take(40).collect();
+        if record_seen_chat_msg(seen_chat_msgs, &sender_key, &clean_id) {
+            emit_opt_gated(
+                Some(gate),
+                app,
+                "sync://room-voice-note",
+                serde_json::json!({
+                    "id": clean_id,
+                    "username": sender_display,
+                    "avatarId": clean_avatar,
+                    "durationMs": clean_dur,
+                    "dataB64": data_b64,
+                    "waveform": clean_wave,
+                }),
+            );
+        }
+        if ttl > 0 && !relay_targets.is_empty() {
+            let fwd = P2pAppMessage::RoomVoiceNote {
+                id: clean_id,
+                sender: sender_display,
+                avatar_id: clean_avatar,
+                duration_ms: clean_dur,
+                data_b64,
+                waveform: clean_wave,
+                relay_targets: Vec::new(),
+                ttl: ttl - 1,
             };
             forward_chat_relay(
                 peers,
@@ -9029,6 +10404,7 @@ async fn handle_peer_app_msg(
                     relay_targets: Vec::new(),
                     ttl: 0,
                     session_id: p.beacon.session_id,
+                    supports_bin_app: true,
                 })
                 .ok()
             })
@@ -9091,7 +10467,47 @@ async fn handle_peer_app_msg(
             if !allowed {
                 return;
             }
-            if let Some(room_name) = epilod_core::p2p::decode_epn_room_name(clean_text.trim()) {
+            if let Some(pkt) = epilod_core::p2p::decode_epp_poll_create(clean_text.trim()) {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://poll-create",
+                    serde_json::json!({
+                        "id": pkt.id,
+                        "question": pkt.question,
+                        "options": pkt.options,
+                        "ttlSecs": pkt.ttl_secs,
+                        "allowAddOptions": pkt.allow_add_options,
+                        "creator": sender_display,
+                    }),
+                );
+            } else if let Some(pkt) = epilod_core::p2p::decode_epq_poll_vote(clean_text.trim()) {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://poll-vote",
+                    serde_json::json!({
+                        "pollId": pkt.poll_id,
+                        "optionIdx": pkt.option_idx,
+                        "username": sender_display,
+                    }),
+                );
+            } else if let Some(pkt) =
+                epilod_core::p2p::decode_epo_poll_add_option(clean_text.trim())
+            {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://poll-add-option",
+                    serde_json::json!({
+                        "pollId": pkt.poll_id,
+                        "text": pkt.text,
+                        "username": sender_display,
+                    }),
+                );
+            } else if let Some(room_name) =
+                epilod_core::p2p::decode_epn_room_name(clean_text.trim())
+            {
                 emit_opt_gated(
                     Some(gate),
                     app,
@@ -9100,6 +10516,30 @@ async fn handle_peer_app_msg(
                         "username": sender_display,
                         "roomName": room_name,
                         "silent": false,
+                    }),
+                );
+            } else if let Some(brb) = epilod_core::p2p::decode_epb_brb(clean_text.trim()) {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://party-brb",
+                    serde_json::json!({
+                        "username": sender_display,
+                        "active": brb.active,
+                        "durationSecs": brb.duration_secs,
+                        "countdownSecs": brb.countdown_secs,
+                    }),
+                );
+            } else if let Some(hl) = epilod_core::p2p::decode_eph_highlight(clean_text.trim()) {
+                emit_opt_gated(
+                    Some(gate),
+                    app,
+                    "sync://timeline-highlight",
+                    serde_json::json!({
+                        "username": sender_display,
+                        "positionSecs": hl.position_secs,
+                        "label": hl.label,
+                        "id": hl.id,
                     }),
                 );
             } else {
@@ -9776,8 +11216,11 @@ async fn handle_peer_app_msg(
                     relay_targets: Vec::new(),
                     ttl: 1,
                 };
-                if let Ok(payload) = serde_json::to_vec(&data_msg) {
-                    if let Some(peer) = peers.get_mut(peer_key) {
+                if let Some(peer) = peers.get_mut(peer_key) {
+                    if let Some(payload) = encode_p2p_app_message_for_peer(
+                        &data_msg,
+                        peer.outbound_health.peer_supports_bin_app,
+                    ) {
                         let now_ms = epoch_ms(start_instant);
                         let voice_busy = voice_handle.in_voice.load(Ordering::Relaxed);
                         let _ = send_reliable_payload_paced(
@@ -9844,7 +11287,8 @@ async fn handle_peer_app_msg(
         | P2pAppMessage::ChatImageData { .. }
         | P2pAppMessage::ChatImageRequest { .. }
         | P2pAppMessage::VoiceState { .. }
-        | P2pAppMessage::VoiceRosterRequest => {}
+        | P2pAppMessage::VoiceRosterRequest
+        | P2pAppMessage::RoomVoiceNote { .. } => {}
         P2pAppMessage::OfferRequest => {
             if !peers
                 .get_mut(peer_key)
@@ -12682,6 +14126,7 @@ mod tests {
                 &flood_pkt,
                 &voice_rx_peers,
                 &peers,
+                None,
                 &mut unauthed_bucket,
                 1000,
             ) {
@@ -12693,6 +14138,7 @@ mod tests {
             &flood_pkt,
             &voice_rx_peers,
             &peers,
+            None,
             &mut unauthed_bucket,
             1000
         ));
@@ -12704,6 +14150,7 @@ mod tests {
             &known_pkt,
             &voice_rx_peers,
             &peers,
+            None,
             &mut unauthed_bucket,
             1000
         ));
@@ -12713,6 +14160,7 @@ mod tests {
             &known_pkt[..10],
             &voice_rx_peers,
             &peers,
+            None,
             &mut unauthed_bucket,
             1000
         ));
@@ -14355,6 +15803,7 @@ mod tests {
                     relay_targets: vec![],
                     ttl: 0,
                     session_id: 0,
+                    supports_bin_app: false,
                 })
                 .unwrap();
                 let mut rel = ReliableChannel::new();
@@ -15595,16 +17044,13 @@ mod tests {
         assert!(rx.try_recv().is_err(), "m2 must not be delivered");
     }
 
-    #[derive(Clone, Copy, Debug)]
-    #[derive(Default)]
+    #[derive(Clone, Copy, Debug, Default)]
     struct DirImpairment {
         loss_pct: u32,
         base_delay_ms: u64,
         jitter_ms: u64,
         blackout: bool,
     }
-
-    
 
     struct ProxyPolicy {
         a_to_b: DirImpairment,
@@ -15850,8 +17296,10 @@ mod tests {
             .await;
 
         tokio::time::sleep(Duration::from_millis(160)).await;
-        a.voice.notify_local_state(true, 1, false, false, true, true);
-        b.voice.notify_local_state(true, 1, false, false, true, true);
+        a.voice
+            .notify_local_state(true, 1, false, false, true, true);
+        b.voice
+            .notify_local_state(true, 1, false, false, true, true);
         tokio::time::sleep(Duration::from_millis(260)).await;
 
         (a, b, proxy)
@@ -15870,7 +17318,10 @@ mod tests {
 
         // Scenario A: Stable sustained connection (3.0s, 150 frames each way across multiple 1s KeepAlive ticks)
         let (rx_a, rx_b) = exchange_voice_burst(&a, &b, 1, 150, 20).await;
-        assert!(rx_a >= 140 && rx_b >= 140, "Scenario A failed: rx_a={rx_a}, rx_b={rx_b}");
+        assert!(
+            rx_a >= 140 && rx_b >= 140,
+            "Scenario A failed: rx_a={rx_a}, rx_b={rx_b}"
+        );
         assert!(peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice));
         assert!(peer_in_voice_roster(&b, "alice").is_some_and(|r| r.in_voice));
         events.push(format!(
@@ -15912,7 +17363,10 @@ mod tests {
         });
         let (jc_a, jc_b) = exchange_voice_burst(&a, &b, 1000, 40, 20).await;
         tokio::time::sleep(Duration::from_millis(120)).await;
-        assert!(jc_a >= 35 && jc_b >= 35, "Scenario C failed: jc_a={jc_a}, jc_b={jc_b}");
+        assert!(
+            jc_a >= 35 && jc_b >= 35,
+            "Scenario C failed: jc_a={jc_a}, jc_b={jc_b}"
+        );
         assert!(peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice));
         assert!(peer_in_voice_roster(&b, "alice").is_some_and(|r| r.in_voice));
         events.push(format!(
@@ -15931,7 +17385,10 @@ mod tests {
         proxy.set_both(DirImpairment::default());
         tokio::time::sleep(Duration::from_millis(300)).await;
         let (rec_a, rec_b) = exchange_voice_burst(&a, &b, 1300, 25, 20).await;
-        assert!(rec_a >= 20 && rec_b >= 20, "Scenario D recovery failed: rec_a={rec_a}, rec_b={rec_b}");
+        assert!(
+            rec_a >= 20 && rec_b >= 20,
+            "Scenario D recovery failed: rec_a={rec_a}, rec_b={rec_b}"
+        );
         assert!(peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice));
         assert!(peer_in_voice_roster(&b, "alice").is_some_and(|r| r.in_voice));
         events.push(format!(
@@ -15948,7 +17405,10 @@ mod tests {
         proxy.set_both(DirImpairment::default());
         tokio::time::sleep(Duration::from_millis(1500)).await;
         let (hb_a, hb_b) = exchange_voice_burst(&a, &b, 1500, 25, 20).await;
-        assert!(hb_a >= 20 && hb_b >= 20, "Scenario E heartbeat recovery failed: hb_a={hb_a}, hb_b={hb_b}");
+        assert!(
+            hb_a >= 20 && hb_b >= 20,
+            "Scenario E heartbeat recovery failed: hb_a={hb_a}, hb_b={hb_b}"
+        );
         assert!(peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice));
         assert!(peer_in_voice_roster(&b, "alice").is_some_and(|r| r.in_voice));
         events.push(format!(
@@ -15959,17 +17419,24 @@ mod tests {
         // Scenario G: 20 repeated disconnect/reconnect cycles (run before genuine permanent shutdown)
         for cycle in 1..=20u8 {
             let epoch = cycle + 1;
-            a.voice.notify_local_state(false, epoch, false, false, true, true);
-            b.voice.notify_local_state(false, epoch, false, false, true, true);
+            a.voice
+                .notify_local_state(false, epoch, false, false, true, true);
+            b.voice
+                .notify_local_state(false, epoch, false, false, true, true);
             tokio::time::sleep(Duration::from_millis(45)).await;
-            a.voice.notify_local_state(true, epoch + 100, false, false, true, true);
-            b.voice.notify_local_state(true, epoch + 100, false, false, true, true);
+            a.voice
+                .notify_local_state(true, epoch + 100, false, false, true, true);
+            b.voice
+                .notify_local_state(true, epoch + 100, false, false, true, true);
             tokio::time::sleep(Duration::from_millis(65)).await;
             assert!(peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice));
             assert!(peer_in_voice_roster(&b, "alice").is_some_and(|r| r.in_voice));
         }
         let (cyc_a, cyc_b) = exchange_voice_burst(&a, &b, 2000, 15, 15).await;
-        assert!(cyc_a >= 12 && cyc_b >= 12, "Scenario G cycle 20 failed: cyc_a={cyc_a}, cyc_b={cyc_b}");
+        assert!(
+            cyc_a >= 12 && cyc_b >= 12,
+            "Scenario G cycle 20 failed: cyc_a={cyc_a}, cyc_b={cyc_b}"
+        );
         events.push(format!(
             "t={}ms Scenario G (20 cycles) PASS cyc_a={cyc_a}/15 cyc_b={cyc_b}/15",
             t_start.elapsed().as_millis()
@@ -15986,27 +17453,39 @@ mod tests {
                 ..Default::default()
             },
         );
-        b.voice.notify_local_state(false, 200, false, false, true, true);
+        b.voice
+            .notify_local_state(false, 200, false, false, true, true);
         tokio::time::sleep(Duration::from_millis(120)).await;
         // Asymmetric state: B left voice, while A still considers B in_voice because B->A was blocked
         let a_sees_b_asym = peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice);
-        assert!(a_sees_b_asym, "Scenario H precondition: A should transiently see B until state arrives");
+        assert!(
+            a_sees_b_asym,
+            "Scenario H precondition: A should transiently see B until state arrives"
+        );
         // Restore transport and let B's VoiceState propagate (plus PeerJoined / UpdateLocalVoiceState)
         proxy.set_both(DirImpairment::default());
         let _ = a.cmd_tx.send(P2pControlCmd::PeerJoined("Bob".into())).await;
         let _ = b.cmd_tx.send(P2pControlCmd::UpdateLocalVoiceState).await;
         tokio::time::sleep(Duration::from_millis(450)).await;
         let a_sees_b_converged = peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice);
-        assert!(!a_sees_b_converged, "Scenario H failed: A did not converge to B=not_in_voice");
+        assert!(
+            !a_sees_b_converged,
+            "Scenario H failed: A did not converge to B=not_in_voice"
+        );
         // Re-join B and verify both converge to in_voice=true
-        b.voice.notify_local_state(true, 201, false, false, true, true);
+        b.voice
+            .notify_local_state(true, 201, false, false, true, true);
         tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice));
         assert!(peer_in_voice_roster(&b, "alice").is_some_and(|r| r.in_voice));
-        events.push(format!("t={}ms Scenario H PASS", t_start.elapsed().as_millis()));
+        events.push(format!(
+            "t={}ms Scenario H PASS",
+            t_start.elapsed().as_millis()
+        ));
 
         // Scenario F: Genuine disconnect (Bob leaves & shuts down -> Alice observes removal)
-        b.voice.notify_local_state(false, 210, false, false, true, true);
+        b.voice
+            .notify_local_state(false, 210, false, false, true, true);
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(
             !peer_in_voice_roster(&a, "bob").is_some_and(|r| r.in_voice),
@@ -16015,7 +17494,9 @@ mod tests {
         let _ = b.cmd_tx.send(P2pControlCmd::Shutdown).await;
         let _ = a
             .cmd_tx
-            .send(P2pControlCmd::UpdateParticipants(vec![make_test_participant("Alice")]))
+            .send(P2pControlCmd::UpdateParticipants(vec![
+                make_test_participant("Alice"),
+            ]))
             .await;
         tokio::time::sleep(Duration::from_millis(150)).await;
         events.push(format!(
@@ -16048,7 +17529,11 @@ mod tests {
             seq = seq.wrapping_add(25);
             let a_sees_bob = peer_in_voice_roster(&a, "bob");
             let b_sees_alice = peer_in_voice_roster(&b, "alice");
-            if rx_a < 20 || rx_b < 20 || !a_sees_bob.as_ref().is_some_and(|r| r.in_voice) || !b_sees_alice.as_ref().is_some_and(|r| r.in_voice) {
+            if rx_a < 20
+                || rx_b < 20
+                || !a_sees_bob.as_ref().is_some_and(|r| r.in_voice)
+                || !b_sees_alice.as_ref().is_some_and(|r| r.in_voice)
+            {
                 println!(
                     "[soak t={}s iter={iteration}] ANOMALY rx_a={rx_a}/25 rx_b={rx_b}/25 a_sees_bob={:?} b_sees_alice={:?}",
                     started_at.elapsed().as_secs(),
@@ -16056,7 +17541,10 @@ mod tests {
                     b_sees_alice.as_ref().map(|r| r.in_voice),
                 );
             }
-            assert!(rx_a >= 20 && rx_b >= 20, "15m soak drop: rx_a={rx_a}, rx_b={rx_b}");
+            assert!(
+                rx_a >= 20 && rx_b >= 20,
+                "15m soak drop: rx_a={rx_a}, rx_b={rx_b}"
+            );
             assert!(a_sees_bob.is_some_and(|r| r.in_voice));
             assert!(b_sees_alice.is_some_and(|r| r.in_voice));
             if last_snapshot.elapsed() >= Duration::from_secs(60) {
@@ -16152,7 +17640,11 @@ mod tests {
 
             let peer_addrs = Arc::new(std::sync::RwLock::new(initial_peer_addrs));
             let policies = Arc::new(std::sync::RwLock::new(vec![
-                vec![MeshEdgeImpairment::default(); n];
+                vec![
+                    MeshEdgeImpairment::default(
+                    );
+                    n
+                ];
                 n
             ]));
             let mut stats_rows = Vec::with_capacity(n);
@@ -16200,7 +17692,8 @@ mod tests {
                             let d = g[dst_idx];
                             (s, d)
                         };
-                        let (Some(src_idx), Some(dst_addr)) = (src_idx_opt, dst_peer_addr_opt) else {
+                        let (Some(src_idx), Some(dst_addr)) = (src_idx_opt, dst_peer_addr_opt)
+                        else {
                             continue;
                         };
                         if src_idx == dst_idx {
@@ -16262,7 +17755,9 @@ mod tests {
                         if delay_ms == 0 {
                             if tx_sock.send_to(&pkt, dst_addr).await.is_ok() {
                                 edge_stat.forwarded.fetch_add(1, Ordering::Relaxed);
-                                edge_stat.bytes_forwarded.fetch_add(len as u64, Ordering::Relaxed);
+                                edge_stat
+                                    .bytes_forwarded
+                                    .fetch_add(len as u64, Ordering::Relaxed);
                             }
                         } else {
                             let stats_tx = Arc::clone(&stats_ref);
@@ -16329,11 +17824,10 @@ mod tests {
             let mut delay_sum = 0u64;
             let mut delayed_pkts = 0u64;
             for i in 0..self.n {
-                for j in 0..self.n {
+                for (j, s) in self.stats[i].iter().enumerate().take(self.n) {
                     if i == j {
                         continue;
                     }
-                    let s = &self.stats[i][j];
                     snap.forwarded += s.forwarded.load(Ordering::Relaxed);
                     snap.loss_dropped += s.loss_dropped.load(Ordering::Relaxed);
                     snap.burst_dropped += s.burst_dropped.load(Ordering::Relaxed);
@@ -16358,7 +17852,8 @@ mod tests {
                 let _ = t.await;
             }
             let wait_deadline = Instant::now() + Duration::from_secs(3);
-            while self.in_flight_tasks.load(Ordering::Acquire) > 0 && Instant::now() < wait_deadline {
+            while self.in_flight_tasks.load(Ordering::Acquire) > 0 && Instant::now() < wait_deadline
+            {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert_eq!(
@@ -16436,7 +17931,13 @@ mod tests {
             0
         }
 
-        fn sample(&mut self) -> (f64 /* cpu_pct */, f64 /* rss_mb */, f64 /* commit_mb */) {
+        fn sample(
+            &mut self,
+        ) -> (
+            f64, /* cpu_pct */
+            f64, /* rss_mb */
+            f64, /* commit_mb */
+        ) {
             let now = Instant::now();
             let dt_s = now.duration_since(self.last_wall).as_secs_f64().max(0.001);
             let cpu_now = Self::read_cpu_100ns();
@@ -16466,7 +17967,13 @@ mod tests {
         denoiser: epilod_core::voice_dsp::VoiceDenoiser,
         gate: epilod_core::voice_dsp::VoiceGate,
         compressor: epilod_core::voice_dsp::VoiceCompressor,
-        rx_decoders: HashMap<String, (epilod_core::voice_dsp::PeerJitterBuffer, audiopus::coder::Decoder)>,
+        rx_decoders: HashMap<
+            String,
+            (
+                epilod_core::voice_dsp::PeerJitterBuffer,
+                audiopus::coder::Decoder,
+            ),
+        >,
     }
 
     #[derive(Default, Clone)]
@@ -16610,13 +18117,19 @@ mod tests {
                     let ps = &mut self.peers[rx_idx];
                     node.voice.drain_rx_packets(|pkt| {
                         self.metrics.packets_rx += 1;
-                        let entry = ps.rx_decoders.entry(pkt.origin_key.clone()).or_insert_with(|| {
-                            (
-                                PeerJitterBuffer::new(),
-                                audiopus::coder::Decoder::new(SampleRate::Hz48000, Channels::Mono)
-                                    .expect("opus decoder"),
-                            )
-                        });
+                        let entry =
+                            ps.rx_decoders
+                                .entry(pkt.origin_key.clone())
+                                .or_insert_with(|| {
+                                    (
+                                        PeerJitterBuffer::new(),
+                                        audiopus::coder::Decoder::new(
+                                            SampleRate::Hz48000,
+                                            Channels::Mono,
+                                        )
+                                        .expect("opus decoder"),
+                                    )
+                                });
                         entry.0.push(
                             JitterPacket {
                                 seq: pkt.seq,
@@ -16669,8 +18182,10 @@ mod tests {
                     }
 
                     if !decoded_peers.is_empty() {
-                        let peer_slices: Vec<(&[f32], f32, f32)> =
-                            decoded_peers.iter().map(|b| (&b[..], 1.0f32, 0.0f32)).collect();
+                        let peer_slices: Vec<(&[f32], f32, f32)> = decoded_peers
+                            .iter()
+                            .map(|b| (&b[..], 1.0f32, 0.0f32))
+                            .collect();
                         let mut stereo_interleaved = [0.0f32; VOICE_FRAME_20MS * 2];
                         mix_mono_peers_to_stereo(&peer_slices, &mut stereo_interleaved);
                         if frame_dbfs(&stereo_interleaved) > -60.0 {
@@ -16709,8 +18224,14 @@ mod tests {
                 let ni = nodes[i].as_ref().unwrap();
                 let nj = nodes[j].as_ref().unwrap();
                 assert_ne!(ni.beacon.pubkey, nj.beacon.pubkey, "Duplicate P2P identity");
-                assert_ne!(ni.beacon.session_id, nj.beacon.session_id, "Duplicate session ID");
-                assert_ne!(ni.beacon.candidates[0].addr, nj.beacon.candidates[0].addr, "Duplicate UDP socket");
+                assert_ne!(
+                    ni.beacon.session_id, nj.beacon.session_id,
+                    "Duplicate session ID"
+                );
+                assert_ne!(
+                    ni.beacon.candidates[0].addr, nj.beacon.candidates[0].addr,
+                    "Duplicate UDP socket"
+                );
             }
         }
 
@@ -16722,7 +18243,10 @@ mod tests {
 
         for (i, n_opt) in nodes.iter().enumerate().take(n) {
             let ni = n_opt.as_ref().unwrap();
-            let _ = ni.cmd_tx.send(P2pControlCmd::UpdateParticipants(parts.clone())).await;
+            let _ = ni
+                .cmd_tx
+                .send(P2pControlCmd::UpdateParticipants(parts.clone()))
+                .await;
             for (j, nj_opt) in nodes.iter().enumerate().take(n) {
                 if i == j {
                     continue;
@@ -16746,7 +18270,14 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(250)).await;
         for (i, n_opt) in nodes.iter().enumerate() {
             if let Some(nd) = n_opt {
-                nd.voice.notify_local_state(true, (i as u8).saturating_add(1), false, false, true, true);
+                nd.voice.notify_local_state(
+                    true,
+                    (i as u8).saturating_add(1),
+                    false,
+                    false,
+                    true,
+                    true,
+                );
             }
         }
 
@@ -16803,8 +18334,10 @@ mod tests {
                     continue;
                 };
                 active_pairs += 1;
-                let i_sees_j = peer_in_voice_roster(ni, &format!("peer{j}")).is_some_and(|r| r.in_voice);
-                let j_sees_i = peer_in_voice_roster(nj, &format!("peer{i}")).is_some_and(|r| r.in_voice);
+                let i_sees_j =
+                    peer_in_voice_roster(ni, &format!("peer{j}")).is_some_and(|r| r.in_voice);
+                let j_sees_i =
+                    peer_in_voice_roster(nj, &format!("peer{i}")).is_some_and(|r| r.in_voice);
                 if i_sees_j != j_sees_i {
                     asym_pairs += 1;
                 }
@@ -16840,7 +18373,9 @@ mod tests {
             max_bps: 0,
             queue_cap_pkts: 64,
         });
-        audio.run_talkspurt(&nodes, &active_flags, &[0, 5, 11], 0, 25, 0).await;
+        audio
+            .run_talkspurt(&nodes, &active_flags, &[0, 5, 11], 0, 25, 0)
+            .await;
         let (_pairs, asym) = check_room_asymmetry(&nodes, &active_flags);
         assert_eq!(asym, 0, "16-peer smoke test had unexpected asymmetry");
         assert!(audio.metrics.frames_encoded >= 70);
@@ -17072,7 +18607,14 @@ mod tests {
                                     let idx = room_n - 1 - k;
                                     epochs[idx] = epochs[idx].wrapping_add(1).max(1);
                                     if let Some(nd) = nodes[idx].as_ref() {
-                                        nd.voice.notify_local_state(false, epochs[idx], false, false, true, true);
+                                        nd.voice.notify_local_state(
+                                            false,
+                                            epochs[idx],
+                                            false,
+                                            false,
+                                            true,
+                                            true,
+                                        );
                                         active_flags[idx] = false;
                                     }
                                 }
@@ -17081,7 +18623,14 @@ mod tests {
                                     let idx = room_n - 1 - k;
                                     epochs[idx] = epochs[idx].wrapping_add(1).max(1);
                                     if let Some(nd) = nodes[idx].as_ref() {
-                                        nd.voice.notify_local_state(true, epochs[idx], false, false, true, true);
+                                        nd.voice.notify_local_state(
+                                            true,
+                                            epochs[idx],
+                                            false,
+                                            false,
+                                            true,
+                                            true,
+                                        );
                                         active_flags[idx] = true;
                                     }
                                 }
@@ -17093,7 +18642,14 @@ mod tests {
                                 let idx = room_n - 1 - k;
                                 epochs[idx] = epochs[idx].wrapping_add(1).max(1);
                                 if let Some(nd) = nodes[idx].as_ref() {
-                                    nd.voice.notify_local_state(false, epochs[idx], false, false, true, true);
+                                    nd.voice.notify_local_state(
+                                        false,
+                                        epochs[idx],
+                                        false,
+                                        false,
+                                        true,
+                                        true,
+                                    );
                                     active_flags[idx] = false;
                                 }
                             }
@@ -17113,7 +18669,14 @@ mod tests {
                                 let idx = room_n - 1 - k;
                                 epochs[idx] = epochs[idx].wrapping_add(1).max(1);
                                 if let Some(nd) = nodes[idx].as_ref() {
-                                    nd.voice.notify_local_state(true, epochs[idx], false, false, true, true);
+                                    nd.voice.notify_local_state(
+                                        true,
+                                        epochs[idx],
+                                        false,
+                                        false,
+                                        true,
+                                        true,
+                                    );
                                     active_flags[idx] = true;
                                 }
                             }
@@ -17131,7 +18694,10 @@ mod tests {
                             let parts_now: Vec<RoomParticipantUpdate> = (0..room_n)
                                 .map(|pi| make_test_participant(&format!("Peer{pi}")))
                                 .collect();
-                            let _ = fresh.cmd_tx.send(P2pControlCmd::UpdateParticipants(parts_now)).await;
+                            let _ = fresh
+                                .cmd_tx
+                                .send(P2pControlCmd::UpdateParticipants(parts_now))
+                                .await;
                             for (j, nj_opt) in nodes.iter().enumerate().take(room_n) {
                                 if j == idx {
                                     continue;
@@ -17166,7 +18732,14 @@ mod tests {
                                 }
                             }
                             epochs[idx] = epochs[idx].wrapping_add(1).max(1);
-                            fresh.voice.notify_local_state(true, epochs[idx], false, false, true, true);
+                            fresh.voice.notify_local_state(
+                                true,
+                                epochs[idx],
+                                false,
+                                false,
+                                true,
+                                true,
+                            );
                             nodes[idx] = Some(fresh);
                             active_flags[idx] = true;
                             tokio::time::sleep(Duration::from_millis(450)).await;
@@ -17303,11 +18876,20 @@ mod tests {
                 audio.metrics.max_jitter_gap_frames,
                 audio.metrics.decoder_errors,
             );
-            log_line(&mut log_file, &format!("[t={}s] {summary}", suite_start.elapsed().as_secs()));
+            log_line(
+                &mut log_file,
+                &format!("[t={}s] {summary}", suite_start.elapsed().as_secs()),
+            );
             telemetry.phase_summaries.push(summary);
 
-            assert_eq!(final_asym, 0, "{block_name}: asymmetry did not resolve after Phase H");
-            assert_eq!(audio.metrics.decoder_errors, 0, "{block_name}: unexpected Opus decoder errors");
+            assert_eq!(
+                final_asym, 0,
+                "{block_name}: asymmetry did not resolve after Phase H"
+            );
+            assert_eq!(
+                audio.metrics.decoder_errors, 0,
+                "{block_name}: unexpected Opus decoder errors"
+            );
             shutdown_proxied_mesh_room(nodes, proxy).await;
         }
 
@@ -17330,9 +18912,18 @@ mod tests {
             ),
         );
 
-        assert_eq!(telemetry.unexpected_disconnects, 0, "Healthy peers disconnected unexpectedly");
-        assert_eq!(telemetry.stale_peer_failures, 0, "Stale peers remained in roster after leave");
-        assert_eq!(telemetry.duplicate_session_failures, 0, "Duplicate peer sessions detected");
+        assert_eq!(
+            telemetry.unexpected_disconnects, 0,
+            "Healthy peers disconnected unexpectedly"
+        );
+        assert_eq!(
+            telemetry.stale_peer_failures, 0,
+            "Stale peers remained in roster after leave"
+        );
+        assert_eq!(
+            telemetry.duplicate_session_failures, 0,
+            "Duplicate peer sessions detected"
+        );
     }
 
     #[tokio::test]
@@ -17455,7 +19046,10 @@ mod tests {
             .into_iter()
             .find(|r| r.username == "Alice")
             .unwrap();
-        assert!(r2.in_voice && r2.muted, "newer issued_at_ms heartbeat with same voice_gen must be accepted");
+        assert!(
+            r2.in_voice && r2.muted,
+            "newer issued_at_ms heartbeat with same voice_gen must be accepted"
+        );
 
         // Stale replay with older issued_at_ms (now_ms + 10) and same voice_gen=1 must be rejected
         let vs_stale = encode_ep2_voice_state(
@@ -17734,7 +19328,8 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
-        let resigned_beacon = resigned_beacon.expect("expected freshly re-signed beacon after UpdateLocalUsername");
+        let resigned_beacon =
+            resigned_beacon.expect("expected freshly re-signed beacon after UpdateLocalUsername");
         let server_now_ms = voice.calibrated_unix_ms();
         assert!(
             decode_and_verify_ep2_beacon_v2(
@@ -17891,8 +19486,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(60)).await;
         let diag = voice.sync_diag_snapshot();
         assert!(
-            diag.iter()
-                .any(|l| l.contains("peer=Stale") && l.contains("beacon-rejected") && l.contains("freshness")),
+            diag.iter().any(|l| l.contains("peer=Stale")
+                && l.contains("beacon-rejected")
+                && l.contains("freshness")),
             "stale beacon rejection must be explained in sync diagnostics, got {diag:?}"
         );
 
@@ -18086,10 +19682,16 @@ mod tests {
             .find(|r| r.username == "Bob")
             .expect("Bob in roster");
         assert_eq!(bob_turn.transport, "turnRelayed");
-        assert!(bob_turn.bitrate_kbps <= 28, "TURN bitrate must be capped <= 28 kbps");
+        assert!(
+            bob_turn.bitrate_kbps <= 28,
+            "TURN bitrate must be capped <= 28 kbps"
+        );
         {
             let targets = voice_handle.tx_targets.read().unwrap();
-            let t = targets.iter().find(|t| t.peer_key == "bob").expect("Bob tx target");
+            let t = targets
+                .iter()
+                .find(|t| t.peer_key == "bob")
+                .expect("Bob tx target");
             assert!(t.turn_sink.is_some());
             assert!(t.turn_tls_tx.is_some());
         }
@@ -18120,7 +19722,10 @@ mod tests {
         assert_eq!(bob_direct.transport, "directWan");
         {
             let targets = voice_handle.tx_targets.read().unwrap();
-            let t = targets.iter().find(|t| t.peer_key == "bob").expect("Bob direct tx target");
+            let t = targets
+                .iter()
+                .find(|t| t.peer_key == "bob")
+                .expect("Bob direct tx target");
             assert!(t.turn_sink.is_none());
             assert!(t.turn_tls_tx.is_none());
         }
@@ -18135,17 +19740,35 @@ mod tests {
             pubkey: [1u8; 32],
             session_id: 42,
             candidates: vec![
-                P2pCandidate { addr: "192.168.1.10:5000".parse().unwrap(), kind: P2pCandidateKind::Lan },
-                P2pCandidate { addr: "203.0.113.5:5000".parse().unwrap(), kind: P2pCandidateKind::Wan },
-                P2pCandidate { addr: "[2001:db8::1]:5000".parse().unwrap(), kind: P2pCandidateKind::Ipv6 },
-                P2pCandidate { addr: "10.0.0.5:5000".parse().unwrap(), kind: P2pCandidateKind::Lan },
+                P2pCandidate {
+                    addr: "192.168.1.10:5000".parse().unwrap(),
+                    kind: P2pCandidateKind::Lan,
+                },
+                P2pCandidate {
+                    addr: "203.0.113.5:5000".parse().unwrap(),
+                    kind: P2pCandidateKind::Wan,
+                },
+                P2pCandidate {
+                    addr: "[2001:db8::1]:5000".parse().unwrap(),
+                    kind: P2pCandidateKind::Ipv6,
+                },
+                P2pCandidate {
+                    addr: "10.0.0.5:5000".parse().unwrap(),
+                    kind: P2pCandidateKind::Lan,
+                },
             ],
         };
         let my_turn_addr: SocketAddr = "198.51.100.2:40000".parse().unwrap();
         inject_turn_candidate(&mut beacon, my_turn_addr);
         assert_eq!(beacon.candidates.len(), 4);
-        assert!(beacon.candidates.iter().any(|c| c.kind == P2pCandidateKind::TurnRelay && c.addr == my_turn_addr));
-        assert!(beacon.candidates.iter().any(|c| c.kind == P2pCandidateKind::Wan));
+        assert!(beacon
+            .candidates
+            .iter()
+            .any(|c| c.kind == P2pCandidateKind::TurnRelay && c.addr == my_turn_addr));
+        assert!(beacon
+            .candidates
+            .iter()
+            .any(|c| c.kind == P2pCandidateKind::Wan));
 
         // 2. 10-user room (local + 9 remote peers): 4 DirectWan, 4 turnRelayed, 1 deafened turnRelayed
         let (cmd_tx, _cmd_rx) = mpsc::channel(64);
@@ -18265,10 +19888,25 @@ mod tests {
         assert!(voice_handle.turn_relayed_active.load(Ordering::Relaxed));
         let roster = voice_handle.roster_snapshot();
         assert_eq!(roster.len(), 9);
-        assert_eq!(roster.iter().filter(|r| r.transport == "directWan").count(), 4);
-        assert_eq!(roster.iter().filter(|r| r.transport == "turnRelayed").count(), 5);
-        assert!(roster.iter().filter(|r| r.transport == "turnRelayed").all(|r| r.bitrate_kbps <= 28));
-        assert!(roster.iter().filter(|r| r.transport == "directWan").all(|r| r.bitrate_kbps == 64));
+        assert_eq!(
+            roster.iter().filter(|r| r.transport == "directWan").count(),
+            4
+        );
+        assert_eq!(
+            roster
+                .iter()
+                .filter(|r| r.transport == "turnRelayed")
+                .count(),
+            5
+        );
+        assert!(roster
+            .iter()
+            .filter(|r| r.transport == "turnRelayed")
+            .all(|r| r.bitrate_kbps <= 28));
+        assert!(roster
+            .iter()
+            .filter(|r| r.transport == "directWan")
+            .all(|r| r.bitrate_kbps == 64));
         // Peer9 is deafened -> excluded from tx_targets to save bandwidth (8 targets instead of 9)
         assert_eq!(voice_handle.tx_targets.read().unwrap().len(), 8);
 
@@ -18290,7 +19928,12 @@ mod tests {
             Some(&turn_alloc),
         );
         assert!(!voice_handle.turn_relayed_active.load(Ordering::Relaxed));
-        assert!(voice_handle.tx_targets.read().unwrap().iter().all(|t| t.turn_sink.is_none()));
+        assert!(voice_handle
+            .tx_targets
+            .read()
+            .unwrap()
+            .iter()
+            .all(|t| t.turn_sink.is_none()));
     }
 
     async fn spawn_mock_turn_udp_for_p2p(
@@ -18305,11 +19948,8 @@ mod tests {
             let mut buf = [0u8; 2048];
             let ltk = crate::turn::compute_long_term_key("u1", "cloudflare.com", "pass1");
             loop {
-                let Ok(Ok((n, cli))) = tokio::time::timeout(
-                    Duration::from_secs(15),
-                    srv.recv_from(&mut buf),
-                )
-                .await
+                let Ok(Ok((n, cli))) =
+                    tokio::time::timeout(Duration::from_secs(15), srv.recv_from(&mut buf)).await
                 else {
                     break;
                 };
@@ -18358,7 +19998,12 @@ mod tests {
                     0x0009 => {
                         bind_reqs_c.fetch_add(1, Ordering::Relaxed);
                         if !drop_channel_bind.load(Ordering::Acquire) {
-                            let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                            let ok = crate::turn::build_stun_message(
+                                0x0109,
+                                &msg.tx_id,
+                                &[],
+                                Some(&ltk),
+                            );
                             let _ = srv.send_to(&ok, cli).await;
                         }
                     }
@@ -18370,7 +20015,11 @@ mod tests {
                             Some(&ltk),
                         );
                         let _ = srv.send_to(&ok, cli).await;
-                        if n >= 30 && buf[..n].windows(8).any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]) {
+                        if n >= 30
+                            && buf[..n]
+                                .windows(8)
+                                .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0])
+                        {
                             break;
                         }
                     }
@@ -18407,7 +20056,12 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_secs(4);
         loop {
-            if let Some(r) = a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob") {
+            if let Some(r) = a
+                .voice
+                .roster_snapshot()
+                .into_iter()
+                .find(|r| r.username == "Bob")
+            {
                 if (r.transport == "directLan" || r.transport == "directWan") && r.in_voice {
                     break;
                 }
@@ -18442,7 +20096,12 @@ mod tests {
             let start = Instant::now();
             let mut demoted_elapsed = None;
             while start.elapsed() < Duration::from_millis(2500) {
-                if let Some(r) = a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob") {
+                if let Some(r) = a
+                    .voice
+                    .roster_snapshot()
+                    .into_iter()
+                    .find(|r| r.username == "Bob")
+                {
                     if r.transport == "turnRelayed" {
                         demoted_elapsed = Some(start.elapsed());
                         break;
@@ -18471,7 +20130,8 @@ mod tests {
     #[tokio::test]
     async fn inbound_packets_do_not_mask_outbound_probe_failures() {
         let drop_bind = Arc::new(AtomicBool::new(false));
-        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) = setup_proxied_voice_pair(drop_bind).await;
+        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) =
+            setup_proxied_voice_pair(drop_bind).await;
 
         {
             let mut g = proxy.policy.lock().unwrap();
@@ -18479,11 +20139,20 @@ mod tests {
         }
         // Bob continuously sends voice frames to Alice while Alice -> Bob is blackholed
         for seq in 1..=60u16 {
-            b.voice.send_voice_frame(seq, seq as u32 * 960, false, &[0xAAu8; 24]);
+            b.voice
+                .send_voice_frame(seq, seq as u32 * 960, false, &[0xAAu8; 24]);
             tokio::time::sleep(Duration::from_millis(45)).await;
         }
-        let bob = a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob").unwrap();
-        assert_eq!(bob.transport, "turnRelayed", "inbound packets must not mask outbound failure");
+        let bob = a
+            .voice
+            .roster_snapshot()
+            .into_iter()
+            .find(|r| r.username == "Bob")
+            .unwrap();
+        assert_eq!(
+            bob.transport, "turnRelayed",
+            "inbound packets must not mask outbound failure"
+        );
 
         proxy.shutdown().await;
         let _ = a.cmd_tx.send(P2pControlCmd::Shutdown).await;
@@ -18494,7 +20163,8 @@ mod tests {
     #[tokio::test]
     async fn delayed_pong_does_not_trigger_false_demotion() {
         let drop_bind = Arc::new(AtomicBool::new(false));
-        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) = setup_proxied_voice_pair(drop_bind).await;
+        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) =
+            setup_proxied_voice_pair(drop_bind).await;
 
         // 400ms one-way delay (800ms RTT) -> pongs arrive, so no false demotion
         {
@@ -18503,7 +20173,12 @@ mod tests {
             g.b_to_a.base_delay_ms = 400;
         }
         tokio::time::sleep(Duration::from_millis(2400)).await;
-        let bob = a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob").unwrap();
+        let bob = a
+            .voice
+            .roster_snapshot()
+            .into_iter()
+            .find(|r| r.username == "Bob")
+            .unwrap();
         assert!(
             bob.transport == "directLan" || bob.transport == "directWan",
             "delayed pongs must not trigger false demotion (got {})",
@@ -18542,7 +20217,12 @@ mod tests {
             },
             crypto: crx,
             voice_tx: Arc::new(std::sync::Mutex::new(lvtx)),
-            voice_e2e_auth: id_local.establish_voice_e2e_auth_with_psk("r", id_bob.pubkey, id_bob.session_id, None),
+            voice_e2e_auth: id_local.establish_voice_e2e_auth_with_psk(
+                "r",
+                id_bob.pubkey,
+                id_bob.session_id,
+                None,
+            ),
             reliable: ReliableChannel::new(),
             state: LinkTransportState::DirectLan,
             started_at: Instant::now(),
@@ -18593,21 +20273,49 @@ mod tests {
             test_drop_direct: false,
         };
         // 1) Pre-epoch probe in pending_pings
-        peer.pending_pings
-            .insert(111, peer.outbound_health.probe_epoch_started_at - Duration::from_secs(1));
+        peer.pending_pings.insert(
+            111,
+            peer.outbound_health.probe_epoch_started_at - Duration::from_secs(1),
+        );
         peers.insert("bob".into(), peer);
 
-        let pkt_stale = ctx.seal(&P2pWireFrame::PunchPong { echo_ts_ms: 111 }).unwrap();
-        handle_udp_packet(&mut peers, &pkt_stale, src_addr, &sock, &mut global_aead, start_instant).await;
+        let pkt_stale = ctx
+            .seal(&P2pWireFrame::PunchPong { echo_ts_ms: 111 })
+            .unwrap();
+        handle_udp_packet(
+            &mut peers,
+            &pkt_stale,
+            src_addr,
+            &sock,
+            &mut global_aead,
+            start_instant,
+        )
+        .await;
         let b = peers.get("bob").unwrap();
         assert_eq!(b.outbound_health.consecutive_misses, 3);
-        assert!(!b.bidirectional_verified, "pre-epoch PunchPong must not restore Direct");
+        assert!(
+            !b.bidirectional_verified,
+            "pre-epoch PunchPong must not restore Direct"
+        );
 
         // 2) Unmatched PunchPong after 20s demoted_at expiry must NOT bypass 2-pong hysteresis
-        let pkt_unmatched = ctx.seal(&P2pWireFrame::PunchPong { echo_ts_ms: 99999 }).unwrap();
-        handle_udp_packet(&mut peers, &pkt_unmatched, src_addr, &sock, &mut global_aead, start_instant).await;
+        let pkt_unmatched = ctx
+            .seal(&P2pWireFrame::PunchPong { echo_ts_ms: 99999 })
+            .unwrap();
+        handle_udp_packet(
+            &mut peers,
+            &pkt_unmatched,
+            src_addr,
+            &sock,
+            &mut global_aead,
+            start_instant,
+        )
+        .await;
         let b = peers.get("bob").unwrap();
-        assert!(!b.bidirectional_verified, "unmatched PunchPong after 20s expiry must not restore Direct");
+        assert!(
+            !b.bidirectional_verified,
+            "unmatched PunchPong after 20s expiry must not restore Direct"
+        );
     }
 
     #[tokio::test]
@@ -18634,7 +20342,12 @@ mod tests {
             },
             crypto: crx,
             voice_tx: Arc::new(std::sync::Mutex::new(lvtx)),
-            voice_e2e_auth: id_local.establish_voice_e2e_auth_with_psk("r", id_bob.pubkey, id_bob.session_id, None),
+            voice_e2e_auth: id_local.establish_voice_e2e_auth_with_psk(
+                "r",
+                id_bob.pubkey,
+                id_bob.session_id,
+                None,
+            ),
             reliable: ReliableChannel::new(),
             state: LinkTransportState::DirectLan,
             started_at: Instant::now(),
@@ -18684,9 +20397,10 @@ mod tests {
             test_drop_direct: false,
         };
         let (msg_id, _) = peer.reliable.enqueue_message(b"pre-demotion").unwrap();
-        peer.outbound_health
-            .reliable_sent_times
-            .insert(msg_id, peer.outbound_health.probe_epoch_started_at - Duration::from_secs(2));
+        peer.outbound_health.reliable_sent_times.insert(
+            msg_id,
+            peer.outbound_health.probe_epoch_started_at - Duration::from_secs(2),
+        );
         peers.insert("bob".into(), peer);
 
         let pkt_ack = ctx
@@ -18696,11 +20410,22 @@ mod tests {
                 mask: 0,
             })
             .unwrap();
-        handle_udp_packet(&mut peers, &pkt_ack, src_addr, &sock, &mut global_aead, start_instant).await;
+        handle_udp_packet(
+            &mut peers,
+            &pkt_ack,
+            src_addr,
+            &sock,
+            &mut global_aead,
+            start_instant,
+        )
+        .await;
         let b = peers.get("bob").unwrap();
         assert_eq!(b.outbound_health.consecutive_misses, 3);
         assert!(!b.bidirectional_verified);
-        assert!(!b.reliable.is_pending(msg_id), "normal reliable ACK delivery still completes");
+        assert!(
+            !b.reliable.is_pending(msg_id),
+            "normal reliable ACK delivery still completes"
+        );
     }
 
     #[test]
@@ -18719,8 +20444,10 @@ mod tests {
     fn cant_relay_to_cleanup_is_reachable_while_direct_unverified() {
         let mut cant_relay_to = HashSet::new();
         cant_relay_to.insert("alice".to_string());
-        let mut health = OutboundProbeHealth::default();
-        health.last_cant_relay_clear_at = Instant::now() - Duration::from_secs(21);
+        let mut health = OutboundProbeHealth {
+            last_cant_relay_clear_at: Instant::now() - Duration::from_secs(21),
+            ..OutboundProbeHealth::default()
+        };
         // Even if last_repunch_at was just reset 1s ago, cant_relay_to cleanup is independent
         if health.last_cant_relay_clear_at.elapsed() >= Duration::from_secs(20) {
             health.last_cant_relay_clear_at = Instant::now();
@@ -18732,10 +20459,16 @@ mod tests {
     #[tokio::test]
     async fn healthy_bidirectional_direct_path_does_not_demote() {
         let drop_bind = Arc::new(AtomicBool::new(false));
-        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) = setup_proxied_voice_pair(drop_bind).await;
+        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) =
+            setup_proxied_voice_pair(drop_bind).await;
 
         tokio::time::sleep(Duration::from_millis(2500)).await;
-        let bob = a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob").unwrap();
+        let bob = a
+            .voice
+            .roster_snapshot()
+            .into_iter()
+            .find(|r| r.username == "Bob")
+            .unwrap();
         assert!(
             bob.transport == "directLan" || bob.transport == "directWan",
             "healthy bidirectional path must stay direct (got {})",
@@ -18751,7 +20484,8 @@ mod tests {
     #[tokio::test]
     async fn direct_path_recovers_after_asymmetric_blackhole_is_removed() {
         let drop_bind = Arc::new(AtomicBool::new(false));
-        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) = setup_proxied_voice_pair(drop_bind).await;
+        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) =
+            setup_proxied_voice_pair(drop_bind).await;
 
         {
             let mut g = proxy.policy.lock().unwrap();
@@ -18759,13 +20493,22 @@ mod tests {
         }
         let d1 = Instant::now() + Duration::from_secs(4);
         while Instant::now() < d1 {
-            if a.voice.roster_snapshot().into_iter().any(|r| r.username == "Bob" && r.transport == "turnRelayed") {
+            if a.voice
+                .roster_snapshot()
+                .into_iter()
+                .any(|r| r.username == "Bob" && r.transport == "turnRelayed")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
         }
         assert_eq!(
-            a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob").unwrap().transport,
+            a.voice
+                .roster_snapshot()
+                .into_iter()
+                .find(|r| r.username == "Bob")
+                .unwrap()
+                .transport,
             "turnRelayed"
         );
 
@@ -18785,7 +20528,10 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
-        assert!(recovered, "Direct path must auto-recover after asymmetric blackhole clears");
+        assert!(
+            recovered,
+            "Direct path must auto-recover after asymmetric blackhole clears"
+        );
 
         proxy.shutdown().await;
         let _ = a.cmd_tx.send(P2pControlCmd::Shutdown).await;
@@ -18796,7 +20542,8 @@ mod tests {
     #[tokio::test]
     async fn asymmetric_failure_does_not_reset_voice_crypto_or_sequence_state() {
         let drop_bind = Arc::new(AtomicBool::new(false));
-        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) = setup_proxied_voice_pair(drop_bind).await;
+        let (a, b, mut proxy, _turn_srv, _reqs, turn_task) =
+            setup_proxied_voice_pair(drop_bind).await;
 
         let seq_before = {
             let targets = a.voice.tx_targets.read().unwrap();
@@ -18826,7 +20573,11 @@ mod tests {
         }
         let d1 = Instant::now() + Duration::from_secs(4);
         while Instant::now() < d1 {
-            if a.voice.roster_snapshot().into_iter().any(|r| r.username == "Bob" && r.transport == "turnRelayed") {
+            if a.voice
+                .roster_snapshot()
+                .into_iter()
+                .any(|r| r.username == "Bob" && r.transport == "turnRelayed")
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(60)).await;
@@ -18851,7 +20602,10 @@ mod tests {
                 .unwrap();
             u64::from_le_bytes(pkt[4..12].try_into().unwrap())
         };
-        assert!(seq_turn > seq_before, "voice tx_seq must stay monotonic across Direct -> TURN");
+        assert!(
+            seq_turn > seq_before,
+            "voice tx_seq must stay monotonic across Direct -> TURN"
+        );
 
         proxy.shutdown().await;
         let _ = a.cmd_tx.send(P2pControlCmd::Shutdown).await;
@@ -18874,7 +20628,12 @@ mod tests {
             g.a_to_b.blackout = true;
         }
         tokio::time::sleep(Duration::from_millis(2400)).await;
-        let r_pending = a.voice.roster_snapshot().into_iter().find(|r| r.username == "Bob").unwrap();
+        let r_pending = a
+            .voice
+            .roster_snapshot()
+            .into_iter()
+            .find(|r| r.username == "Bob")
+            .unwrap();
         assert_ne!(
             r_pending.transport, "turnRelayed",
             "must NOT route via unconfirmed TURN channel"
@@ -18886,7 +20645,11 @@ mod tests {
         let d1 = Instant::now() + Duration::from_secs(4);
         let mut became_turn = false;
         while Instant::now() < d1 {
-            if a.voice.roster_snapshot().into_iter().any(|r| r.username == "Bob" && r.transport == "turnRelayed") {
+            if a.voice
+                .roster_snapshot()
+                .into_iter()
+                .any(|r| r.username == "Bob" && r.transport == "turnRelayed")
+            {
                 became_turn = true;
                 break;
             }
@@ -18915,7 +20678,10 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(80)).await;
         }
-        assert!(recovered, "Direct path must still recover after TURN fallback");
+        assert!(
+            recovered,
+            "Direct path must still recover after TURN fallback"
+        );
 
         proxy.shutdown().await;
         let _ = a.cmd_tx.send(P2pControlCmd::Shutdown).await;
@@ -18937,11 +20703,8 @@ mod tests {
         let turn_task = tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             loop {
-                let Ok(Ok((n, cli))) = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    srv.recv_from(&mut buf),
-                )
-                .await
+                let Ok(Ok((n, cli))) =
+                    tokio::time::timeout(Duration::from_secs(10), srv.recv_from(&mut buf)).await
                 else {
                     break;
                 };
@@ -18976,21 +20739,26 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = srv.send_to(&ok, cli).await;
                     }
                     0x0009 => {
-                        let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                        let ok =
+                            crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = srv.send_to(&ok, cli).await;
                     }
-                    0x0004 => {
-                        // Refresh(0) has ATTR_LIFETIME (0x000D, len 4, value 0)
-                        if buf[..n].windows(8).any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]) {
-                            rz_c.store(true, Ordering::Release);
-                            break;
-                        }
+                    0x0004
+                        if buf[..n]
+                            .windows(8)
+                            .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]) =>
+                    {
+                        rz_c.store(true, Ordering::Release);
+                        break;
                     }
                     _ => {}
                 }
@@ -19063,7 +20831,8 @@ mod tests {
             })
             .await;
         voice.notify_local_state(true, 1, false, false, true, true);
-        b.voice.notify_local_state(true, 1, false, false, true, true);
+        b.voice
+            .notify_local_state(true, 1, false, false, true, true);
         tokio::time::sleep(Duration::from_millis(250)).await;
         // Stop Bob so Alice's Direct path fails and Alice allocates TURN
         let _ = b.cmd_tx.send(P2pControlCmd::Shutdown).await;
@@ -19072,7 +20841,11 @@ mod tests {
                 enabled: true,
                 username: "u1".to_string(),
                 credential: "pass1".to_string(),
-                urls: vec![format!("turn:{}:{}?transport=udp", srv_addr.ip(), srv_addr.port())],
+                urls: vec![format!(
+                    "turn:{}:{}?transport=udp",
+                    srv_addr.ip(),
+                    srv_addr.port()
+                )],
                 ttl_secs: 600,
             })
             .await;
@@ -19089,7 +20862,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
         assert!(
-            voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-allocated")),
+            voice
+                .sync_diag_snapshot()
+                .iter()
+                .any(|e| e.contains("turn-allocated")),
             "TURN allocation must succeed before testing drop cleanup"
         );
 
@@ -19123,11 +20899,8 @@ mod tests {
         let turn_task = tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             loop {
-                let Ok(Ok((n, cli))) = tokio::time::timeout(
-                    Duration::from_secs(10),
-                    srv.recv_from(&mut buf),
-                )
-                .await
+                let Ok(Ok((n, cli))) =
+                    tokio::time::timeout(Duration::from_secs(10), srv.recv_from(&mut buf)).await
                 else {
                     break;
                 };
@@ -19148,7 +20921,8 @@ mod tests {
                             let _ = srv.send_to(&err, cli).await;
                         } else {
                             let mut xor_relayed = vec![0x00, 0x01];
-                            xor_relayed.extend_from_slice(&(relayed.port() ^ 0x2112u16).to_be_bytes());
+                            xor_relayed
+                                .extend_from_slice(&(relayed.port() ^ 0x2112u16).to_be_bytes());
                             if let IpAddr::V4(v4) = relayed.ip() {
                                 for (o, c) in v4.octets().iter().zip(0x2112_A442u32.to_be_bytes()) {
                                     xor_relayed.push(o ^ c);
@@ -19157,13 +20931,17 @@ mod tests {
                             let ok = crate::turn::build_stun_message(
                                 0x0103,
                                 &msg.tx_id,
-                                &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                                &[
+                                    (0x0016, xor_relayed),
+                                    (0x000D, 600u32.to_be_bytes().to_vec()),
+                                ],
                                 None,
                             );
                             let _ = srv.send_to(&ok, cli).await;
                         }
                     } else if msg.msg_type == 0x0009 {
-                        let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                        let ok =
+                            crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = srv.send_to(&ok, cli).await;
                     }
                 }
@@ -19177,7 +20955,11 @@ mod tests {
                 enabled: true,
                 username: "u1".to_string(),
                 credential: "pass1".to_string(),
-                urls: vec![format!("turn:{}:{}?transport=udp", srv_addr.ip(), srv_addr.port())],
+                urls: vec![format!(
+                    "turn:{}:{}?transport=udp",
+                    srv_addr.ip(),
+                    srv_addr.port()
+                )],
                 ttl_secs: 600,
             })
             .await;
@@ -19237,7 +21019,9 @@ mod tests {
         for frame in [
             P2pWireFrame::PunchPing { ts_ms: 111 },
             P2pWireFrame::KeepAlive { ts_ms: 222 },
-            P2pWireFrame::PunchPong { echo_ts_ms: probe_ts },
+            P2pWireFrame::PunchPong {
+                echo_ts_ms: probe_ts,
+            },
         ] {
             let pkt = peer_crypto.seal(&frame).unwrap();
             let _ = handle_udp_packet_with_provenance(
@@ -19260,8 +21044,14 @@ mod tests {
         let direct_src: SocketAddr = "192.168.1.50:41000".parse().unwrap();
         peers.get_mut("bob").unwrap().active_addr = Some(direct_src);
         for ts in [8001u64, 8002u64] {
-            peers.get_mut("bob").unwrap().pending_pings.insert(ts, Instant::now());
-            let pkt = peer_crypto.seal(&P2pWireFrame::PunchPong { echo_ts_ms: ts }).unwrap();
+            peers
+                .get_mut("bob")
+                .unwrap()
+                .pending_pings
+                .insert(ts, Instant::now());
+            let pkt = peer_crypto
+                .seal(&P2pWireFrame::PunchPong { echo_ts_ms: ts })
+                .unwrap();
             let _ = handle_udp_packet_with_provenance(
                 &mut peers,
                 &pkt,
@@ -19292,11 +21082,8 @@ mod tests {
         let turn_task = tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             loop {
-                let Ok(Ok((n, cli))) = tokio::time::timeout(
-                    Duration::from_secs(12),
-                    srv.recv_from(&mut buf),
-                )
-                .await
+                let Ok(Ok((n, cli))) =
+                    tokio::time::timeout(Duration::from_secs(12), srv.recv_from(&mut buf)).await
                 else {
                     break;
                 };
@@ -19331,13 +21118,17 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = srv.send_to(&ok, cli).await;
                     }
                     0x0009 => {
-                        let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                        let ok =
+                            crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = srv.send_to(&ok, cli).await;
                     }
                     0x0004 if !dr_c.load(Ordering::Relaxed) => {
@@ -19375,26 +21166,42 @@ mod tests {
 
         let t_alloc = Instant::now();
         while t_alloc.elapsed() < Duration::from_secs(3) {
-            if a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-allocated")) {
+            if a.voice
+                .sync_diag_snapshot()
+                .iter()
+                .any(|e| e.contains("turn-allocated"))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        assert!(a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-allocated")));
+        assert!(a
+            .voice
+            .sync_diag_snapshot()
+            .iter()
+            .any(|e| e.contains("turn-allocated")));
 
         // Wait up to 2.2s for poll_udp_health (600ms idle + 2*420ms probe timeout) to fire turn-udp-dead
         let t_detect = Instant::now();
         let mut detected_ms = None;
         while t_detect.elapsed() < Duration::from_millis(2200) {
-            if a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-udp-dead")) {
+            if a.voice
+                .sync_diag_snapshot()
+                .iter()
+                .any(|e| e.contains("turn-udp-dead"))
+            {
                 detected_ms = Some(t_detect.elapsed().as_millis());
                 break;
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        let ms = detected_ms.expect("turn-udp-dead must fire within ~1.44-2.0s on silent TURN UDP blackhole");
+        let ms = detected_ms
+            .expect("turn-udp-dead must fire within ~1.44-2.0s on silent TURN UDP blackhole");
         println!("turn_udp_dead_detected_ms={ms}");
-        assert!(ms <= 2000, "TURN UDP blackhole detection took too long: {ms}ms");
+        assert!(
+            ms <= 2000,
+            "TURN UDP blackhole detection took too long: {ms}ms"
+        );
 
         proxy.shutdown().await;
         let _ = a.cmd_tx.send(P2pControlCmd::Shutdown).await;
@@ -19459,9 +21266,18 @@ mod tests {
             Some(&turn_alloc),
         );
         let r1 = voice.roster_snapshot();
-        assert_eq!(r1.iter().find(|r| r.username == "N2").unwrap().transport, "directLan");
-        assert_eq!(r1.iter().find(|r| r.username == "N3").unwrap().transport, "directLan");
-        assert_eq!(r1.iter().find(|r| r.username == "N4").unwrap().transport, "turnRelayed");
+        assert_eq!(
+            r1.iter().find(|r| r.username == "N2").unwrap().transport,
+            "directLan"
+        );
+        assert_eq!(
+            r1.iter().find(|r| r.username == "N3").unwrap().transport,
+            "directLan"
+        );
+        assert_eq!(
+            r1.iter().find(|r| r.username == "N4").unwrap().transport,
+            "turnRelayed"
+        );
         assert_eq!(voice.tx_targets.read().unwrap().len(), 3);
 
         // Phase 2: N4 recovers Direct + N3 departs -> N2 stays Direct, N4 upgrades, N3 removed
@@ -19484,8 +21300,14 @@ mod tests {
             Some(&turn_alloc),
         );
         let r2 = voice.roster_snapshot();
-        assert_eq!(r2.iter().find(|r| r.username == "N2").unwrap().transport, "directLan");
-        assert_eq!(r2.iter().find(|r| r.username == "N4").unwrap().transport, "directLan");
+        assert_eq!(
+            r2.iter().find(|r| r.username == "N2").unwrap().transport,
+            "directLan"
+        );
+        assert_eq!(
+            r2.iter().find(|r| r.username == "N4").unwrap().transport,
+            "directLan"
+        );
         assert!(r2.iter().all(|r| r.username != "N3"));
         assert_eq!(voice.tx_targets.read().unwrap().len(), 2);
     }
@@ -19506,11 +21328,8 @@ mod tests {
         let turn_task = tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             loop {
-                let Ok(Ok((n, cli))) = tokio::time::timeout(
-                    Duration::from_secs(12),
-                    srv_rx.recv_from(&mut buf),
-                )
-                .await
+                let Ok(Ok((n, cli))) =
+                    tokio::time::timeout(Duration::from_secs(12), srv_rx.recv_from(&mut buf)).await
                 else {
                     break;
                 };
@@ -19546,13 +21365,17 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = srv_rx.send_to(&ok, cli).await;
                     }
                     0x0009 => {
-                        let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                        let ok =
+                            crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = srv_rx.send_to(&ok, cli).await;
                     }
                     // Blackhole all 0x0004 Refresh probes
@@ -19565,7 +21388,8 @@ mod tests {
         let srv_tx = Arc::clone(&srv);
         let cli_tx = Arc::clone(&client_addr);
         let spam_task = tokio::spawn(async move {
-            let pkt = crate::turn::TurnAllocation::wrap_channel_data(0x4000, b"inbound-media", false);
+            let pkt =
+                crate::turn::TurnAllocation::wrap_channel_data(0x4000, b"inbound-media", false);
             loop {
                 tokio::time::sleep(Duration::from_millis(80)).await;
                 let cli = { *cli_tx.lock().unwrap() };
@@ -19596,18 +21420,30 @@ mod tests {
 
         let d_alloc = Instant::now() + Duration::from_secs(3);
         while Instant::now() < d_alloc {
-            if a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-allocated")) {
+            if a.voice
+                .sync_diag_snapshot()
+                .iter()
+                .any(|e| e.contains("turn-allocated"))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
-        assert!(a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-allocated")));
+        assert!(a
+            .voice
+            .sync_diag_snapshot()
+            .iter()
+            .any(|e| e.contains("turn-allocated")));
 
         // Even with continuous inbound ChannelData every 80ms, turn-udp-dead must still fire <= 3.5s
         let t0 = Instant::now();
         let mut dead_seen = false;
         while t0.elapsed() < Duration::from_millis(3600) {
-            if a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-udp-dead")) {
+            if a.voice
+                .sync_diag_snapshot()
+                .iter()
+                .any(|e| e.contains("turn-udp-dead"))
+            {
                 dead_seen = true;
                 break;
             }
@@ -19641,11 +21477,8 @@ mod tests {
         let turn_task = tokio::spawn(async move {
             let mut buf = [0u8; 2048];
             loop {
-                let Ok(Ok((n, cli))) = tokio::time::timeout(
-                    Duration::from_secs(12),
-                    srv.recv_from(&mut buf),
-                )
-                .await
+                let Ok(Ok((n, cli))) =
+                    tokio::time::timeout(Duration::from_secs(12), srv.recv_from(&mut buf)).await
                 else {
                     break;
                 };
@@ -19681,13 +21514,17 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = srv.send_to(&ok, cli).await;
                     }
                     0x0009 => {
-                        let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                        let ok =
+                            crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = srv.send_to(&ok, cli).await;
                     }
                     0x0004 if !dr_c.load(Ordering::Relaxed) => {
@@ -19724,13 +21561,25 @@ mod tests {
         // Wait for UDP allocate -> turn-udp-dead -> TLS fail (turn-failed)
         let d = Instant::now() + Duration::from_secs(7);
         while Instant::now() < d {
-            if a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-failed")) {
+            if a.voice
+                .sync_diag_snapshot()
+                .iter()
+                .any(|e| e.contains("turn-failed"))
+            {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-udp-dead")));
-        assert!(a.voice.sync_diag_snapshot().iter().any(|e| e.contains("turn-failed")));
+        assert!(a
+            .voice
+            .sync_diag_snapshot()
+            .iter()
+            .any(|e| e.contains("turn-udp-dead")));
+        assert!(a
+            .voice
+            .sync_diag_snapshot()
+            .iter()
+            .any(|e| e.contains("turn-failed")));
         let first_allocs = alloc_reqs.load(Ordering::Relaxed);
         assert_eq!(first_allocs, 1);
 
@@ -19756,7 +21605,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ipv4_path_change_invalidates_stale_udp_and_tls_allocations_and_preserves_newer_attempt() {
+    async fn ipv4_path_change_invalidates_stale_udp_and_tls_allocations_and_preserves_newer_attempt(
+    ) {
         let cmd_tx = mpsc::channel::<P2pControlCmd>(8).0;
         let voice = Arc::new(VoiceTransportHandle::new(cmd_tx));
         voice.notify_local_state(true, 1, false, false, true, true);
@@ -19850,7 +21700,9 @@ mod tests {
         .await;
 
         // Stale gen 1 must send Refresh(0) and NOT clear gen 2's turn_alloc_in_flight.
-        let pkt_udp = rx_udp.try_recv().expect("stale UDP alloc must send Refresh(0)");
+        let pkt_udp = rx_udp
+            .try_recv()
+            .expect("stale UDP alloc must send Refresh(0)");
         let parsed_udp = crate::turn::parse_stun_message(&pkt_udp).unwrap();
         assert_eq!(parsed_udp.msg_type, 0x0004);
         assert_eq!(parsed_udp.lifetime, Some(0));
@@ -19912,8 +21764,13 @@ mod tests {
             &beacon_tx,
         )
         .await;
-        let pkt_tls = rx_tls.try_recv().expect("stale TLS alloc must send Refresh(0)");
-        assert_eq!(crate::turn::parse_stun_message(&pkt_tls).unwrap().lifetime, Some(0));
+        let pkt_tls = rx_tls
+            .try_recv()
+            .expect("stale TLS alloc must send Refresh(0)");
+        assert_eq!(
+            crate::turn::parse_stun_message(&pkt_tls).unwrap().lifetime,
+            Some(0)
+        );
         assert!(turn_alloc.is_none());
 
         // 3. Newer gen 5 TLS attempt starts -> stale gen 4 Err arrives -> must NOT reset turn_prefer_tls or backoff.
@@ -19986,7 +21843,12 @@ mod tests {
         assert!(turn_alloc.is_some());
         assert!(!turn_alloc_in_flight);
         assert_eq!(
-            voice.roster_snapshot().iter().find(|r| r.username == "N4").unwrap().transport,
+            voice
+                .roster_snapshot()
+                .iter()
+                .find(|r| r.username == "N4")
+                .unwrap()
+                .transport,
             "turnRelayed"
         );
     }
@@ -20040,14 +21902,19 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = srv.send_to(&ok, cli).await;
                     }
                     0x0004 => {
                         let auth_ok = crate::turn::verify_stun_message_integrity(&buf[..n], &ltk);
-                        let has_zero_lifetime = buf[..n].windows(8).any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]);
+                        let has_zero_lifetime = buf[..n]
+                            .windows(8)
+                            .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]);
                         if auth_ok && has_zero_lifetime {
                             got_refresh0_c.store(true, Ordering::SeqCst);
                             break;
@@ -20062,7 +21929,11 @@ mod tests {
         let creds = crate::turn::TurnCredentials {
             username: "u1".to_string(),
             credential: "pass1".to_string(),
-            urls: vec![format!("turn:{}:{}?transport=udp", srv_addr.ip(), srv_addr.port())],
+            urls: vec![format!(
+                "turn:{}:{}?transport=udp",
+                srv_addr.ip(),
+                srv_addr.port()
+            )],
             fetched_at: Instant::now(),
             ttl_secs: 600,
         };
@@ -20125,7 +21996,10 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = srv.send_to(&ok, cli).await;
@@ -20140,7 +22014,11 @@ mod tests {
         let creds = crate::turn::TurnCredentials {
             username: "u1".to_string(),
             credential: "pass1".to_string(),
-            urls: vec![format!("turn:{}:{}?transport=udp", srv_addr.ip(), srv_addr.port())],
+            urls: vec![format!(
+                "turn:{}:{}?transport=udp",
+                srv_addr.ip(),
+                srv_addr.port()
+            )],
             fetched_at: Instant::now(),
             ttl_secs: 600,
         };
@@ -20187,7 +22065,9 @@ mod tests {
                     break;
                 };
                 if (buf[0] & 0xC0) == 0x40 {
-                    if let Some((_ch, payload)) = crate::turn::TurnAllocation::unwrap_channel_data(&buf[..n]) {
+                    if let Some((_ch, payload)) =
+                        crate::turn::TurnAllocation::unwrap_channel_data(&buf[..n])
+                    {
                         if dr_c.load(Ordering::Relaxed) {
                             udp_media_after_c.fetch_add(1, Ordering::Relaxed);
                         }
@@ -20214,7 +22094,8 @@ mod tests {
                     }
                     0x0003 => {
                         let mut xor_relayed = vec![0x00, 0x01];
-                        xor_relayed.extend_from_slice(&(udp_relayed.port() ^ 0x2112u16).to_be_bytes());
+                        xor_relayed
+                            .extend_from_slice(&(udp_relayed.port() ^ 0x2112u16).to_be_bytes());
                         if let IpAddr::V4(v4) = udp_relayed.ip() {
                             for (o, c) in v4.octets().iter().zip(0x2112_A442u32.to_be_bytes()) {
                                 xor_relayed.push(o ^ c);
@@ -20223,13 +22104,17 @@ mod tests {
                         let ok = crate::turn::build_stun_message(
                             0x0103,
                             &msg.tx_id,
-                            &[(0x0016, xor_relayed), (0x000D, 600u32.to_be_bytes().to_vec())],
+                            &[
+                                (0x0016, xor_relayed),
+                                (0x000D, 600u32.to_be_bytes().to_vec()),
+                            ],
                             None,
                         );
                         let _ = udp_srv.send_to(&ok, cli).await;
                     }
                     0x0009 => {
-                        let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
+                        let ok =
+                            crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk));
                         let _ = udp_srv.send_to(&ok, cli).await;
                     }
                     0x0004 if !dr_c.load(Ordering::Relaxed) => {
@@ -20247,11 +22132,18 @@ mod tests {
         });
 
         // 1. Establish working TURN UDP allocation and confirmed ChannelBind.
-        let udp_url = format!("turn:{}:{}?transport=udp", udp_srv_addr.ip(), udp_srv_addr.port());
+        let udp_url = format!(
+            "turn:{}:{}?transport=udp",
+            udp_srv_addr.ip(),
+            udp_srv_addr.port()
+        );
         let mut udp_alloc = crate::turn::allocate_turn_udp_dedicated(&[udp_url], "u1", "pass1")
             .await
             .expect("UDP TURN allocation must succeed");
-        udp_alloc.request_bind_peer_channel(peer_turn_addr).await.unwrap();
+        udp_alloc
+            .request_bind_peer_channel(peer_turn_addr)
+            .await
+            .unwrap();
         let reply = tokio::time::timeout(
             Duration::from_millis(300),
             udp_alloc.bind_reply_rx.as_mut().unwrap().recv(),
@@ -20308,17 +22200,34 @@ mod tests {
             turn_alloc.as_ref(),
         );
         assert_eq!(
-            voice.roster_snapshot().iter().find(|r| r.username == "N4").unwrap().transport,
+            voice
+                .roster_snapshot()
+                .iter()
+                .find(|r| r.username == "N4")
+                .unwrap()
+                .transport,
             "turnRelayed"
         );
 
         // 2. Verify successful UDP media delivery.
         let t0 = Instant::now();
         {
-            let target = voice.tx_targets.read().unwrap().iter().find(|t| t.peer_key == "N4").unwrap().clone();
+            let target = voice
+                .tx_targets
+                .read()
+                .unwrap()
+                .iter()
+                .find(|t| t.peer_key == "N4")
+                .unwrap()
+                .clone();
             let (ch, srv_dst) = target.turn_sink.unwrap();
             let frame = crate::turn::TurnAllocation::wrap_channel_data(ch, b"voice-udp-1", false);
-            target.turn_udp_sock.unwrap().send_to(&frame, srv_dst).await.unwrap();
+            target
+                .turn_udp_sock
+                .unwrap()
+                .send_to(&frame, srv_dst)
+                .await
+                .unwrap();
         }
         let got_udp = tokio::time::timeout(Duration::from_millis(300), udp_media_rx.recv())
             .await
@@ -20341,7 +22250,10 @@ mod tests {
             {
                 break;
             }
-            assert!(t_blackhole.elapsed() < Duration::from_millis(2200), "UDP blackhole detection timed out");
+            assert!(
+                t_blackhole.elapsed() < Duration::from_millis(2200),
+                "UDP blackhole detection timed out"
+            );
         }
         let udp_dead_detected_ms = t_blackhole.elapsed().as_millis();
 
@@ -20374,35 +22286,50 @@ mod tests {
         let tls_srv_task = tokio::spawn(async move {
             let mut buf = Vec::new();
             let mut tmp = [0u8; 2048];
-            loop {
-                let Ok(n) = server_stream.read(&mut tmp).await else { break };
-                if n == 0 { break; }
+            while let Ok(n) = server_stream.read(&mut tmp).await {
+                if n == 0 {
+                    break;
+                }
                 buf.extend_from_slice(&tmp[..n]);
                 loop {
                     if buf.len() >= 4 && (buf[0] & 0xC0) == 0x40 {
                         let plen = u16::from_be_bytes([buf[2], buf[3]]) as usize;
                         let padded = 4 + ((plen + 3) & !3);
-                        if buf.len() < padded { break; }
-                        if let Some((_ch, payload)) = crate::turn::TurnAllocation::unwrap_channel_data(&buf[..4 + plen]) {
+                        if buf.len() < padded {
+                            break;
+                        }
+                        if let Some((_ch, payload)) =
+                            crate::turn::TurnAllocation::unwrap_channel_data(&buf[..4 + plen])
+                        {
                             let _ = tls_media_tx.try_send(payload.to_vec());
                         }
                         buf.drain(..padded);
                     } else if buf.len() >= 20 {
                         let mlen = u16::from_be_bytes([buf[2], buf[3]]) as usize;
                         let total = 20 + mlen;
-                        if buf.len() < total { break; }
+                        if buf.len() < total {
+                            break;
+                        }
                         if let Some(msg) = crate::turn::parse_stun_message(&buf[..total]) {
                             match msg.msg_type {
                                 0x0009 => {
-                                    let ok = crate::turn::build_stun_message(0x0109, &msg.tx_id, &[], Some(&ltk_srv));
+                                    let ok = crate::turn::build_stun_message(
+                                        0x0109,
+                                        &msg.tx_id,
+                                        &[],
+                                        Some(&ltk_srv),
+                                    );
                                     let _ = server_stream.write_all(&ok).await;
                                 }
-                                0x0004 => {
-                                    if crate::turn::verify_stun_message_integrity(&buf[..total], &ltk_srv)
-                                        && buf[..total].windows(8).any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0])
-                                    {
-                                        tls_refresh0_c.store(true, Ordering::SeqCst);
-                                    }
+                                0x0004
+                                    if crate::turn::verify_stun_message_integrity(
+                                        &buf[..total],
+                                        &ltk_srv,
+                                    ) && buf[..total]
+                                        .windows(8)
+                                        .any(|w| w == [0x00, 0x0D, 0x00, 0x04, 0, 0, 0, 0]) =>
+                                {
+                                    tls_refresh0_c.store(true, Ordering::SeqCst);
                                 }
                                 _ => {}
                             }
@@ -20426,10 +22353,13 @@ mod tests {
             sink: crate::turn::TurnTransportSink::Tls { tx: tls_tx },
             lifetime_secs: 600,
             last_refresh_at: Instant::now(),
+            last_bindings_refresh_at: Instant::now(),
             peer_channels: HashMap::new(),
             channel_peers: HashMap::new(),
+            assigned_channels: HashMap::new(),
             pending_binds: HashMap::new(),
-            failed_binds: HashSet::new(),
+            failed_binds: HashMap::new(),
+            recent_bind_failure: false,
             next_channel: 0x4000,
             tls_rx: Some(tls_rx),
             nonce_rx: Some(tls_nonce_rx),
@@ -20475,7 +22405,13 @@ mod tests {
         // 5. Confirm authenticated ChannelBind (0x0109) and rebuild routing to TLS.
         let bind_reply = tokio::time::timeout(
             Duration::from_millis(300),
-            turn_alloc.as_mut().unwrap().bind_reply_rx.as_mut().unwrap().recv(),
+            turn_alloc
+                .as_mut()
+                .unwrap()
+                .bind_reply_rx
+                .as_mut()
+                .unwrap()
+                .recv(),
         )
         .await
         .unwrap()
@@ -20496,8 +22432,18 @@ mod tests {
         );
 
         // 6. Verify first TLS media delivery and ZERO duplicate UDP media delivery.
-        let target = voice.tx_targets.read().unwrap().iter().find(|t| t.peer_key == "N4").unwrap().clone();
-        assert!(target.turn_udp_sock.is_none(), "TLS route must not retain UDP socket");
+        let target = voice
+            .tx_targets
+            .read()
+            .unwrap()
+            .iter()
+            .find(|t| t.peer_key == "N4")
+            .unwrap()
+            .clone();
+        assert!(
+            target.turn_udp_sock.is_none(),
+            "TLS route must not retain UDP socket"
+        );
         let (ch, _) = target.turn_sink.unwrap();
         let tls_frame = crate::turn::TurnAllocation::wrap_channel_data(ch, b"voice-tls-1", true);
         target.turn_tls_tx.unwrap().send(tls_frame).await.unwrap();
@@ -20521,5 +22467,658 @@ mod tests {
         drop(turn_alloc);
         let _ = tokio::time::timeout(Duration::from_millis(200), tls_srv_task).await;
         udp_task.abort();
+    }
+
+    #[test]
+    fn p2p_binary_image_and_gzip_subtitle_roundtrip_and_fallback() {
+        let raw_img = vec![0x52u8, 0x49, 0x46, 0x46, 0xAA, 0xBB, 0xCC, 0xDD];
+        let b64 = encode_std_base64(&raw_img);
+        let img_msg = P2pAppMessage::ChatImageData {
+            id: "img-1".into(),
+            sender: "Alice".into(),
+            data_b64: b64.clone(),
+            relay_targets: vec!["bob".into()],
+            ttl: 1,
+        };
+        let bin_bytes = encode_p2p_app_message_for_peer(&img_msg, true).unwrap();
+        assert_eq!(bin_bytes[0], P2P_BIN_APP_MAGIC);
+        assert_eq!(bin_bytes[1], P2P_BIN_KIND_CHAT_IMAGE);
+        match decode_p2p_app_message(&bin_bytes).unwrap() {
+            P2pAppMessage::ChatImageData { id, data_b64, .. } => {
+                assert_eq!(id, "img-1");
+                assert_eq!(data_b64, b64);
+            }
+            _ => panic!("expected ChatImageData"),
+        }
+        let legacy_img_bytes = encode_p2p_app_message_for_peer(&img_msg, false).unwrap();
+        assert_eq!(legacy_img_bytes[0], b'{');
+        assert!(decode_p2p_app_message(&legacy_img_bytes).is_some());
+
+        let long_sub = "1\n00:00:01,000 --> 00:00:03,000\nHello Epilod Party!\n\n".repeat(40);
+        let sub_msg = P2pAppMessage::SubtitleShare {
+            id: "sub-1".into(),
+            sender: "Alice".into(),
+            file_name: "movie.srt".into(),
+            ext: "srt".into(),
+            lang: Some("en".into()),
+            content: long_sub.clone(),
+            relay_targets: vec![],
+            ttl: 1,
+        };
+        let gz_bytes = encode_p2p_app_message_for_peer(&sub_msg, true).unwrap();
+        let json_bytes = encode_p2p_app_message_for_peer(&sub_msg, false).unwrap();
+        assert_eq!(gz_bytes[0], P2P_BIN_APP_MAGIC);
+        assert_eq!(gz_bytes[1], P2P_BIN_KIND_GZIP_JSON);
+        assert!(gz_bytes.len() < json_bytes.len() / 2);
+        match decode_p2p_app_message(&gz_bytes).unwrap() {
+            P2pAppMessage::SubtitleShare { id, content, .. } => {
+                assert_eq!(id, "sub-1");
+                assert_eq!(content, long_sub);
+            }
+            _ => panic!("expected SubtitleShare"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_transport_direct_roundtrip_and_turn_isolation() {
+        let sock_a = recreate_udp_socket("127.0.0.1:0").await.unwrap();
+        let sock_b = recreate_udp_socket("127.0.0.1:0").await.unwrap();
+        let addr_a = sock_a.local_addr().unwrap();
+        let addr_b = sock_b.local_addr().unwrap();
+
+        let id_a = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let ca = id_a
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
+        let cb = id_b
+            .try_establish_stream_with_psk(id_a.pubkey, id_a.session_id, None)
+            .unwrap();
+
+        let th_a = StreamTransportHandle::new(0);
+        let th_b = StreamTransportHandle::new(0);
+        th_a.set_sock_v4(Some(Arc::clone(&sock_a)));
+        th_b.set_sock_v4(Some(Arc::clone(&sock_b)));
+        th_a.register_peer("bob", ca, None);
+        th_a.set_peer_addr("bob", addr_b);
+        th_b.register_peer("alice", cb, None);
+        th_b.set_peer_addr("alice", addr_a);
+
+        let (in_tx, mut in_rx) = mpsc::channel(8);
+        th_b.set_inbound_tx(in_tx);
+
+        let ping = epilod_core::p2p_stream::StreamPacket::DelayPing {
+            nonce: 7,
+            sender_tx_ms: 1234,
+        };
+        th_a.send_packet("bob", &ping).await.unwrap();
+
+        let mut buf = [0u8; 2048];
+        let (n, src) = tokio::time::timeout(Duration::from_secs(2), sock_b.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(epilod_core::p2p_stream::is_stream_datagram(&buf[..n]));
+        let mut bucket = PeerTokenBucket::new(1.0, 1.0, 0);
+        let empty_voice = HashMap::new();
+        let empty_peers = HashMap::new();
+        // Known stream rx_tag is admitted without consuming unauthed bucket.
+        assert!(admit_udp_packet(
+            &buf[..n],
+            &empty_voice,
+            &empty_peers,
+            Some(&th_b),
+            &mut bucket,
+            100,
+        ));
+        assert!(th_b.matches_registered_stream_datagram(&buf[..n]));
+        assert!(th_b.dispatch_inbound(src, &buf[..n], 100));
+        let (rx_src, raw) = in_rx.recv().await.unwrap();
+        assert_eq!(rx_src, addr_a);
+        let (peer, decoded) = th_b.open_from_addr(rx_src, &raw).unwrap();
+        assert_eq!(peer, "alice");
+        assert_eq!(decoded, ping);
+
+        // Regression: NAT port-remapped authenticated stream packets still resolve via rx_tag + AEAD.
+        let remapped_src: SocketAddr = "127.0.0.1:49999".parse().unwrap();
+        let ping2 = epilod_core::p2p_stream::StreamPacket::DelayPing {
+            nonce: 8,
+            sender_tx_ms: 2345,
+        };
+        th_a.send_packet("bob", &ping2).await.unwrap();
+        let (n2, _) = tokio::time::timeout(Duration::from_secs(2), sock_b.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        let (peer2, decoded2) = th_b.open_from_addr(remapped_src, &buf[..n2]).unwrap();
+        assert_eq!(peer2, "alice");
+        assert_eq!(decoded2, ping2);
+
+        // Regression: unregistered P2P/voice datagrams starting with 0x80..=0xBF must NOT be hijacked.
+        let mut fake_voice = [0u8; 48];
+        fake_voice[0] = 0x9A;
+        fake_voice[1] = 0x11;
+        fake_voice[2] = 0x22;
+        fake_voice[3] = 0x33;
+        assert!(!th_b.matches_registered_stream_datagram(&fake_voice));
+        assert!(!th_b.dispatch_inbound(addr_a, &fake_voice, 100));
+    }
+
+    #[test]
+    fn canonical_stream_slots_agree_across_shuffled_nodes() {
+        let users = ["host", "v1", "v2", "v3", "v4", "v5", "v6", "v7"];
+        let handles: Vec<StreamTransportHandle> = (0..users.len())
+            .map(|_| StreamTransportHandle::new(0))
+            .collect();
+
+        for (i, local) in users.iter().enumerate() {
+            // Feed participants in a different rotated/reversed order on each node.
+            let mut active: HashSet<String> = HashSet::new();
+            for offset in 0..users.len() {
+                let idx = if i % 2 == 0 {
+                    (i + offset) % users.len()
+                } else {
+                    (users.len() + i - (offset % users.len())) % users.len()
+                };
+                active.insert(users[idx].to_ascii_uppercase());
+            }
+            let canonical = build_canonical_stream_slots(&active, local);
+            assert_eq!(canonical.len(), users.len());
+            handles[i].set_canonical_peer_slots(&canonical);
+        }
+
+        // Every node must assign the exact same slot (1..=8) and peer_for_slot mapping.
+        for (slot_idx, expected_user) in users.iter().enumerate() {
+            let expected_slot = (slot_idx + 1) as u8;
+            for (node_idx, h) in handles.iter().enumerate() {
+                assert_eq!(
+                    h.assign_or_get_slot(expected_user),
+                    expected_slot,
+                    "node {node_idx} disagreed on slot for {expected_user}"
+                );
+                assert_eq!(
+                    h.peer_for_slot(expected_slot).as_deref(),
+                    Some(*expected_user),
+                    "node {node_idx} disagreed on peer_for_slot({expected_slot})"
+                );
+            }
+        }
+
+        // Verify reachable_peers_mask agrees for a CGNAT peer `v7` reachable via `v2` (not `host`).
+        let v7_addr: SocketAddr = "127.0.0.1:41007".parse().unwrap();
+        let host_handle = &handles[0];
+        let v2_handle = &handles[2];
+        let id_host = P2pIdentity::generate();
+        let id_v2 = P2pIdentity::generate();
+        let id_peer = P2pIdentity::generate();
+        for peer in ["v1", "v2", "v3"] {
+            let crypto = id_host
+                .try_establish_stream_with_psk(id_peer.pubkey, id_peer.session_id, None)
+                .unwrap();
+            host_handle.register_peer(peer, crypto, None);
+            host_handle.set_peer_addr(peer, "127.0.0.1:41001".parse().unwrap());
+        }
+        let v2_v7_crypto = id_v2
+            .try_establish_stream_with_psk(id_peer.pubkey, id_peer.session_id, None)
+            .unwrap();
+        v2_handle.register_peer("v7", v2_v7_crypto, None);
+        v2_handle.set_peer_addr("v7", v7_addr);
+
+        let v7_slot = host_handle.assign_or_get_slot("v7");
+        let host_mask = host_handle.reachable_peers_mask();
+        let v2_mask = v2_handle.reachable_peers_mask();
+        assert_eq!(host_mask & (1u16 << v7_slot), 0);
+        assert_ne!(v2_mask & (1u16 << v7_slot), 0);
+    }
+
+    #[test]
+    fn bound_turn_peer_does_not_drop_to_unavailable_during_repunch() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let peer_turn_addr: SocketAddr = "198.51.100.77:41000".parse().unwrap();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::Punching, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.beacon = P2pBeacon {
+            version: 2,
+            session_id: id_bob.session_id,
+            pubkey: id_bob.pubkey,
+            nat_symmetric: true,
+            candidates: vec![P2pCandidate {
+                kind: P2pCandidateKind::TurnRelay,
+                addr: peer_turn_addr,
+            }],
+        };
+        peer.state = LinkTransportState::Punching;
+        peer.started_at = Instant::now();
+        peer.active_addr = None;
+        peer.bidirectional_verified = false;
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+        let (turn_alloc, _tls_rx) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.1:40000".parse().unwrap(),
+            peer_turn_addr,
+            0x4000,
+        );
+
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            Some(&turn_alloc),
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "turnRelayed");
+    }
+
+    #[test]
+    fn demoted_direct_peer_without_turn_reports_unavailable_not_blocked() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        voice_handle.notify_local_state(true, 1, false, false, true, true);
+
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::DirectWan, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.beacon = P2pBeacon {
+            version: 2,
+            session_id: id_bob.session_id,
+            pubkey: id_bob.pubkey,
+            nat_symmetric: false,
+            candidates: Vec::new(),
+        };
+        peer.state = LinkTransportState::DirectWan;
+        peer.active_addr = None;
+        peer.bidirectional_verified = false;
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            None,
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "unavailable");
+
+        peers.get_mut("bob").unwrap().state = LinkTransportState::FallbackSyncplay;
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            None,
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "blocked");
+    }
+
+    #[tokio::test]
+    async fn handle_turn_allocated_sets_echo_pending_when_beacon_not_ready_or_channel_full() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        voice_handle.notify_local_state(true, 1, false, false, true, true);
+
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::FallbackSyncplay, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+        let actor_gate = ActorGate {
+            shutdown_flag: Arc::new(AtomicBool::new(false)),
+            active_gen: None,
+        };
+
+        let (raw_btx, _raw_brx) = mpsc::channel(1);
+        let beacon_tx = GatedSender {
+            tx: raw_btx,
+            gate: actor_gate.clone(),
+        };
+
+        // 1. local_raw_beacon = None -> must set beacon_echo_pending = true
+        let (alloc1, _rx1) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.1:40000".parse().unwrap(),
+            "198.51.100.77:41000".parse().unwrap(),
+            0x4000,
+        );
+        let mut turn_alloc_gen = 1u64;
+        let mut turn_alloc_in_flight = true;
+        let mut turn_prefer_tls = false;
+        let mut turn_alloc_failed_until = None;
+        let mut turn_alloc = None;
+        let mut turn_unused_since = None;
+        let mut local_raw_beacon = None;
+        let mut last_beacon_sent_at = None;
+        let mut sent_beacon_to_room = false;
+        let mut beacon_echo_pending = false;
+
+        handle_turn_allocated_event(
+            1,
+            Ok(alloc1),
+            &mut turn_alloc_gen,
+            &mut turn_alloc_in_flight,
+            &mut turn_prefer_tls,
+            &mut turn_alloc_failed_until,
+            &mut turn_alloc,
+            &mut turn_unused_since,
+            &mut local_raw_beacon,
+            &mut last_beacon_sent_at,
+            &mut sent_beacon_to_room,
+            &mut beacon_echo_pending,
+            &actor_gate,
+            None,
+            "test-room",
+            "alice",
+            id_local.session_id,
+            None,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            &beacon_tx,
+        )
+        .await;
+        assert!(
+            beacon_echo_pending,
+            "must set echo pending when local_raw_beacon is None"
+        );
+
+        // 2. Full beacon_tx channel + local_raw_beacon = Some(...) -> must keep beacon_echo_pending = true
+        assert!(beacon_tx.try_send("occupied".to_string()).is_ok());
+        let (alloc2, _rx2) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.2:40000".parse().unwrap(),
+            "198.51.100.77:41000".parse().unwrap(),
+            0x4001,
+        );
+        local_raw_beacon = Some(P2pBeacon {
+            version: 2,
+            session_id: id_local.session_id,
+            pubkey: id_local.pubkey,
+            nat_symmetric: false,
+            candidates: Vec::new(),
+        });
+        beacon_echo_pending = false;
+        turn_alloc_in_flight = true;
+
+        handle_turn_allocated_event(
+            1,
+            Ok(alloc2),
+            &mut turn_alloc_gen,
+            &mut turn_alloc_in_flight,
+            &mut turn_prefer_tls,
+            &mut turn_alloc_failed_until,
+            &mut turn_alloc,
+            &mut turn_unused_since,
+            &mut local_raw_beacon,
+            &mut last_beacon_sent_at,
+            &mut sent_beacon_to_room,
+            &mut beacon_echo_pending,
+            &actor_gate,
+            None,
+            "test-room",
+            "alice",
+            id_local.session_id,
+            None,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            &beacon_tx,
+        )
+        .await;
+        assert!(
+            beacon_echo_pending,
+            "must set echo pending when beacon_tx is full"
+        );
+        assert!(!sent_beacon_to_room);
+    }
+
+    #[tokio::test]
+    async fn fallback_peer_with_pending_turn_bind_reports_unavailable_not_blocked() {
+        let id_local = P2pIdentity::generate();
+        let id_bob = P2pIdentity::generate();
+        let peer_turn_addr: SocketAddr = "198.51.100.88:42000".parse().unwrap();
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let voice_handle = Arc::new(VoiceTransportHandle::new(cmd_tx));
+        voice_handle.notify_local_state(true, 1, false, false, true, true);
+
+        let mut peer = make_dummy_peer_session("Bob", LinkTransportState::FallbackSyncplay, false);
+        peer.crypto = id_local.establish_with(id_bob.pubkey, id_bob.session_id);
+        peer.beacon = P2pBeacon {
+            version: 2,
+            session_id: id_bob.session_id,
+            pubkey: id_bob.pubkey,
+            nat_symmetric: true,
+            candidates: vec![P2pCandidate {
+                kind: P2pCandidateKind::TurnRelay,
+                addr: peer_turn_addr,
+            }],
+        };
+        peer.state = LinkTransportState::FallbackSyncplay;
+        peer.active_addr = None;
+        peer.bidirectional_verified = false;
+        peer.voice_in_call = true;
+        peer.voice_allow_relayed_voice = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer);
+        let participants = HashMap::new();
+        let mut relay_routes = HashMap::new();
+
+        let (mut turn_alloc, _tls_rx) = crate::turn::TurnAllocation::new_for_test(
+            "192.0.2.1:443".parse().unwrap(),
+            "198.51.100.1:40000".parse().unwrap(),
+            "198.51.100.99:40001".parse().unwrap(),
+            0x4000,
+        );
+        assert!(turn_alloc
+            .request_bind_peer_channel(peer_turn_addr)
+            .await
+            .is_ok());
+        assert!(turn_alloc.is_bind_pending(peer_turn_addr));
+
+        rebuild_voice_routing(
+            None,
+            None,
+            "alice",
+            id_local.session_id,
+            &participants,
+            &peers,
+            &voice_handle,
+            &mut relay_routes,
+            Some(&turn_alloc),
+        );
+
+        let roster = voice_handle.roster_snapshot();
+        let bob = roster
+            .iter()
+            .find(|r| r.username == "Bob")
+            .expect("Bob in roster");
+        assert_eq!(bob.transport, "unavailable");
+    }
+
+    #[test]
+    fn reachable_peers_mask_excluding_omits_host_slot_collision() {
+        let th = StreamTransportHandle::new(0);
+        let id_local = P2pIdentity::generate();
+        let id_host = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let c_host = id_local
+            .try_establish_stream_with_psk(id_host.pubkey, id_host.session_id, None)
+            .unwrap();
+        let c_b = id_local
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
+        th.register_peer("host", c_host, None);
+        th.set_peer_addr("host", "127.0.0.1:40001".parse().unwrap());
+        // Only host reachable -> excluding host MUST be 0 (never collide with another viewer's slot 1).
+        assert_eq!(th.reachable_peers_mask_excluding("host"), 0);
+        assert_ne!(th.reachable_peers_mask(), 0);
+        // Once another viewer is directly reachable, its bit appears.
+        th.register_peer("viewer_b", c_b, None);
+        th.set_peer_addr("viewer_b", "127.0.0.1:40002".parse().unwrap());
+        let mask = th.reachable_peers_mask_excluding("host");
+        let vb_slot = th.assign_or_get_slot("viewer_b");
+        assert_eq!(mask, 1u16 << vb_slot);
+    }
+
+    #[test]
+    fn measured_upload_kbps_starts_zero_until_explicitly_probed() {
+        let th = StreamTransportHandle::new(0);
+        assert_eq!(th.measured_upload_kbps(), 0);
+        assert_eq!(th.local_upload_kbps(), 1_000);
+        th.set_measured_upload_kbps(250);
+        assert_eq!(th.measured_upload_kbps(), 250);
+        assert_eq!(th.local_upload_kbps(), 250);
+        // Simulate the 120ms voice-mirror tick overwriting est_upload_kbps.
+        th.est_upload_kbps.store(1_000, Ordering::Relaxed);
+        assert_eq!(th.measured_upload_kbps(), 250);
+        assert_eq!(th.local_upload_kbps(), 250);
+        // Clearing restores fallback to voice-mirrored est_upload_kbps.
+        th.clear_measured_upload_kbps();
+        assert_eq!(th.measured_upload_kbps(), 0);
+        assert_eq!(th.local_upload_kbps(), 1_000);
+    }
+
+    #[test]
+    fn peer_lifecycle_events_track_remove_and_reregister() {
+        let th = StreamTransportHandle::new(0);
+        let mut cursor = th.current_peer_lifecycle_seq();
+        let empty = th.drain_peer_lifecycle_events_since(&mut cursor);
+        assert!(!empty.overflowed);
+        assert!(empty.peers.is_empty());
+
+        let id_a = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let c1 = id_a
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
+        th.register_peer("alice", c1, None);
+        let d1 = th.drain_peer_lifecycle_events_since(&mut cursor);
+        assert!(!d1.overflowed);
+        assert_eq!(d1.peers, vec!["alice"]);
+        assert!(th
+            .drain_peer_lifecycle_events_since(&mut cursor)
+            .peers
+            .is_empty());
+
+        th.remove_peer("alice");
+        let c2 = id_a
+            .try_establish_stream_with_psk(id_b.pubkey, id_b.session_id, None)
+            .unwrap();
+        th.register_peer("alice", c2, None);
+        let d2 = th.drain_peer_lifecycle_events_since(&mut cursor);
+        assert!(!d2.overflowed);
+        assert_eq!(d2.peers, vec!["alice", "alice"]);
+    }
+
+    #[test]
+    fn peer_lifecycle_events_detect_overflow_and_preserve_subsequent_events() {
+        let th = StreamTransportHandle::new(0);
+        let mut cursor_exact = th.current_peer_lifecycle_seq();
+        let mut cursor_slow = cursor_exact;
+
+        // Exactly 128 events: no overflow.
+        for i in 0..128 {
+            th.remove_peer(&format!("p{i}"));
+        }
+        let d_128 = th.drain_peer_lifecycle_events_since(&mut cursor_exact);
+        assert!(!d_128.overflowed, "exactly 128 events must not overflow");
+        assert_eq!(d_128.peers.len(), 128);
+
+        // 129th event pushes p0 out for cursor_slow -> overflow detected!
+        th.remove_peer("p128");
+        let d_129 = th.drain_peer_lifecycle_events_since(&mut cursor_slow);
+        assert!(d_129.overflowed, "129 events must report overflow");
+        assert_eq!(d_129.peers.len(), 128);
+        assert_eq!(d_129.peers.last().map(String::as_str), Some("p128"));
+
+        // Subsequent events after overflow are delivered cleanly without losing any.
+        th.remove_peer("after_overflow");
+        let d_next = th.drain_peer_lifecycle_events_since(&mut cursor_slow);
+        assert!(!d_next.overflowed);
+        assert_eq!(d_next.peers, vec!["after_overflow"]);
+
+        // Several hundred events before draining -> overflow detected and cursor advances safely.
+        let mut cursor_stale = cursor_slow;
+        for i in 0..350 {
+            th.remove_peer(&format!("burst_{i}"));
+        }
+        let d_burst = th.drain_peer_lifecycle_events_since(&mut cursor_stale);
+        assert!(d_burst.overflowed);
+        assert_eq!(d_burst.peers.len(), 128);
+        assert_eq!(d_burst.peers.last().map(String::as_str), Some("burst_349"));
+
+        // Independent second consumer catches up cleanly too.
+        let d_exact2 = th.drain_peer_lifecycle_events_since(&mut cursor_exact);
+        assert!(d_exact2.overflowed);
+        assert_eq!(d_exact2.peers.len(), 128);
+    }
+
+    #[test]
+    fn canonical_slot_topology_gen_increments_only_on_mapping_change() {
+        let th = StreamTransportHandle::new(0);
+        assert_eq!(th.slot_topology_gen(), 0);
+        th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 1);
+        // Same mapping does not bump topology generation.
+        th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 1);
+        // Join shifts existing slots -> bumps generation.
+        th.set_canonical_peer_slots(&["aaa".into(), "alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 2);
+        // Leave shifts existing slots -> bumps generation.
+        th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
+        assert_eq!(th.slot_topology_gen(), 3);
     }
 }

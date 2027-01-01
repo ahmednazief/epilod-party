@@ -1,7 +1,10 @@
-import { AppAlertIcon, AppFolderIcon } from "./ui/AppIcons";
+import { AppAlertIcon, AppFolderIcon, AppStreamBroadcastIcon } from "./ui/AppIcons";
 import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { Button } from "./ui/Button";
 import { LogoMark } from "./ui/LogoMark";
+import { formatReadableMediaName } from "../lib/fileMismatch";
+import { useStreamRequestState } from "../lib/useStreamRequestState";
+import { useI18n } from "../i18n";
 
 interface ViewportPlaceholderProps {
   loaded: boolean;
@@ -12,6 +15,11 @@ interface ViewportPlaceholderProps {
   onChooseFile: () => void;
   onChooseFolder?: () => void;
   onRetryPlayer?: () => void;
+  onWatchStream?: () => void;
+  onRequestStream?: () => void;
+  activeStreamMedia?: string | null;
+  activeStreamHost?: string | null;
+  peerHasMedia?: boolean;
 }
 
 export function ViewportPlaceholder({
@@ -23,13 +31,21 @@ export function ViewportPlaceholder({
   onChooseFile,
   onChooseFolder,
   onRetryPlayer,
+  onWatchStream,
+  onRequestStream,
+  activeStreamMedia = null,
+  activeStreamHost = null,
+  peerHasMedia = false,
 }: ViewportPlaceholderProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
+  const reqState = useStreamRequestState();
   if (loaded && !playerError) return null;
   if (isLoading && !playerError && !isDragActive) return null;
 
   const offsetClass =
     clearanceBottom === "extended"
-      ? "-translate-y-24"
+      ? "-translate-y-[min(6rem,18vh)]"
       : clearanceBottom === "bar"
         ? "-translate-y-6"
         : "translate-y-0";
@@ -42,13 +58,17 @@ export function ViewportPlaceholder({
       </div>
       {playerError ? (
         <div
-          className={`ep-glass-sheet anim-fade-slide-up relative z-10 max-w-md w-full rounded-[24px] p-7 text-center flex flex-col items-center gap-3.5 transition-[translate,scale,transform] duration-200 ${offsetClass}`}
+          dir={dir}
+          data-glass-region="true"
+          className={`ep-glass-error anim-fade-slide-up relative z-10 max-w-md w-full rounded-[24px] p-7 text-center flex flex-col items-center gap-3.5 transition-[translate,scale,transform] duration-200 ${offsetClass}`}
         >
-          <div className="h-11 w-11 rounded-full bg-bad/15 text-bad flex items-center justify-center">
+          <div className="ep-error-badge h-11 w-11 rounded-full text-rose-300 flex items-center justify-center">
             <AppAlertIcon variant="warn" size={20} />
           </div>
           <div className="space-y-1.5">
-            <h3 className="text-sm font-medium text-white">Playback Engine Issue</h3>
+            <h3 className="text-sm font-medium text-white">
+              {isAr ? "مشكلة في مشغل الفيديو" : "Playback Engine Issue"}
+            </h3>
             <p className="text-xs text-secondary leading-relaxed">{playerError}</p>
           </div>
           <div
@@ -65,7 +85,7 @@ export function ViewportPlaceholder({
                 className="w-full justify-center"
                 onClick={onRetryPlayer}
               >
-                Retry Player
+                {isAr ? "إعادة المحاولة" : "Retry Player"}
               </Button>
             )}
             <Button
@@ -74,12 +94,13 @@ export function ViewportPlaceholder({
               className={onRetryPlayer ? "w-full justify-center" : ""}
               onClick={onChooseFile}
             >
-              Choose Another File
+              {isAr ? "اختيار ملف آخر" : "Choose Another File"}
             </Button>
           </div>
         </div>
       ) : (
         <div
+          dir={dir}
           className={`relative z-10 max-w-md w-full rounded-[26px] p-8 text-center flex flex-col items-center gap-4 transition-[translate,scale,transform,background-color] duration-200 ${offsetClass} ${
             isDragActive ? "ep-glass-sheet scale-[1.02]" : ""
           }`}
@@ -95,22 +116,94 @@ export function ViewportPlaceholder({
           </div>
           <div className="space-y-1.5">
             <p className="text-base font-medium tracking-tight text-white">
-              {isDragActive ? "Drop video, subtitle, or season folder" : "Drop a movie or season folder"}
+              {isDragActive
+                ? isAr
+                  ? "أفلت الفيديو أو الترجمة أو مجلد الموسم هنا"
+                  : "Drop video, subtitle, or season folder"
+                : activeStreamMedia && activeStreamHost
+                  ? formatReadableMediaName(activeStreamMedia).label || activeStreamMedia
+                  : isAr
+                    ? "اسحب فيلماً أو مجلد موسم هنا"
+                    : "Drop a movie or season folder"}
             </p>
-            <p className="text-xs text-secondary leading-relaxed max-w-xs mx-auto">
-              Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime.
+            <p
+              className={`text-xs text-secondary leading-relaxed max-w-xs mx-auto ${
+                activeStreamMedia && activeStreamHost && !isDragActive ? "truncate" : ""
+              }`}
+            >
+              {activeStreamMedia && activeStreamHost && !isDragActive
+                ? isAr ? (
+                    <>
+                      بث من{" "}
+                      <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                        {activeStreamHost}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      Shared by{" "}
+                      <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
+                        {activeStreamHost}
+                      </span>
+                    </>
+                  )
+                : isAr
+                  ? <>يعمل مباشرة من جهازك — اسحب مجلد موسم كامل أو ملف ترجمة (<span dir="ltr" className="inline-block">.srt / .ass / .vtt</span>) في أي وقت.</>
+                  : "Plays directly from your device — drag an entire season folder or an .srt, .ass, or .vtt file anytime."}
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
-            <Button variant="primary" size="md" onClick={onChooseFile}>
-              <OpenMediaIcon bare size={16} />
-              Choose Video File
-            </Button>
-            {onChooseFolder && (
-              <Button variant="secondary" size="md" onClick={onChooseFolder}>
-                <AppFolderIcon size={16} />
-                Season Folder
-              </Button>
+            {onWatchStream && activeStreamMedia ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onWatchStream}
+                  className="ep-glass-stream-pill ep-press h-10 px-5 rounded-full inline-flex items-center justify-center gap-2 text-[13px] font-semibold text-white cursor-pointer whitespace-nowrap"
+                >
+                  <AppStreamBroadcastIcon size={15} className="shrink-0 text-emerald-100" />
+                  <span>{isAr ? "مشاهدة البث" : "Watch Stream"}</span>
+                </button>
+                <Button variant="secondary" size="md" onClick={onChooseFile}>
+                  <OpenMediaIcon bare size={15} />
+                  {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button variant="primary" size="md" onClick={onChooseFile}>
+                  <OpenMediaIcon bare size={16} />
+                  {isAr ? "اختيار ملف فيديو" : "Choose Video File"}
+                </Button>
+                {onChooseFolder && (
+                  <Button variant="secondary" size="md" onClick={onChooseFolder}>
+                    <AppFolderIcon size={16} />
+                    {isAr ? "مجلد موسم" : "Season Folder"}
+                  </Button>
+                )}
+                {peerHasMedia && onRequestStream && (
+                  <button
+                    type="button"
+                    disabled={reqState.disabled}
+                    onClick={onRequestStream}
+                    className="ep-glass-stream-soft ep-press h-10 px-4 rounded-full inline-flex items-center justify-center gap-2 text-xs font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap disabled:opacity-65 disabled:cursor-default"
+                  >
+                    <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300" />
+                    <span>
+                      {reqState.requestPending
+                        ? isAr
+                          ? "بانتظار البث…"
+                          : "Waiting for stream…"
+                        : reqState.cooldownSecs > 0
+                          ? isAr
+                            ? `طلب بث (${reqState.cooldownSecs}ث)`
+                            : `Request (${reqState.cooldownSecs}s)`
+                          : isAr
+                            ? "طلب بث"
+                            : "Request Stream"}
+                    </span>
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>

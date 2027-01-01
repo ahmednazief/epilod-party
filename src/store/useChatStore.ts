@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { unregisterChatImageObjectUrl } from "../lib/chatImages";
 
 export type ChatTransportVia = "local" | "p2p" | "p2pRelay" | "syncplay" | "system";
@@ -31,6 +32,24 @@ export interface PeerSeenEntry {
   seenAtMs: number;
 }
 
+export interface RoomVoiceNoteAttachment {
+  id: string;
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}
+
+export interface ChatPollSnapshot {
+  id: string;
+  question: string;
+  options: string[];
+  addedBy: Record<number, string>;
+  creator: string;
+  votes: Record<string, number>;
+  totalVotes: number;
+  endedAtMs: number;
+}
+
 export interface ChatMessage {
   id: string;
   kind: "message" | "system";
@@ -46,6 +65,8 @@ export interface ChatMessage {
   deliveryStatus?: ChatDeliveryStatus;
   deliveryError?: string | null;
   image?: ChatImageAttachment;
+  voiceNote?: RoomVoiceNoteAttachment;
+  pollResult?: ChatPollSnapshot;
 }
 
 export interface ChatPeekItem {
@@ -148,6 +169,21 @@ interface ChatState {
   setSidebarWidth: (width: number) => void;
   setMessageDeliveryStatus: (id: string, status: ChatDeliveryStatus, error?: string | null) => void;
   recordPeerSeen: (username: string, lastMsgId: string, nowMs?: number) => void;
+  appendVoiceNoteMessage: (msg: {
+    id: string;
+    sender: string;
+    avatarId: string;
+    durationMs: number;
+    dataB64: string;
+    waveform: number[];
+    isSelf: boolean;
+    via: ChatTransportVia;
+    timestampMs?: number;
+  }) => void;
+  appendPollResultMessage: (
+    snapshot: ChatPollSnapshot,
+    options: { text: string; avatarId?: string; isSelf?: boolean },
+  ) => ChatMessage | null;
   appendLocalImageMessage: (msg: {
     id: string;
     sender: string;
@@ -240,18 +276,19 @@ interface ChatState {
 export const CHAT_EDIT_WINDOW_MS = 5 * 60 * 1000;
 
 export function canEditChatMessage(
-  msg: Pick<ChatMessage, "kind" | "isSelf" | "text" | "timestampMs">,
+  msg: Pick<ChatMessage, "kind" | "isSelf" | "text" | "timestampMs" | "pollResult">,
   nowMs = Date.now(),
 ): boolean {
   return (
     msg.kind === "message" &&
+    !msg.pollResult &&
     msg.isSelf &&
     msg.text.trim().length > 0 &&
     nowMs - msg.timestampMs <= CHAT_EDIT_WINDOW_MS
   );
 }
 
-const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|CR|CS|C):/;
+const INTERNAL_WIRE_CHAT_RE = /^~EP(?:2|T|R|V|P|Q|O|N|B|H|CR|CS|C):/;
 
 export function isInternalWireChatPayload(text: string): boolean {
   return INTERNAL_WIRE_CHAT_RE.test(text.trim());
@@ -283,6 +320,66 @@ export const useChatStore = create<ChatState>((set, get) => ({
       unreadSinceId: open ? s.unreadSinceId : null,
       peeks: open ? [] : s.peeks,
     })),
+  appendVoiceNoteMessage: (msg) =>
+    set((s) => {
+      if (s.messages.some((m) => m.id === msg.id)) return s;
+      const nextMsg: ChatMessage = {
+        id: msg.id,
+        kind: "message",
+        sender: msg.sender,
+        avatarId: msg.avatarId,
+        text: "",
+        replyToId: null,
+        isSelf: msg.isSelf,
+        timestampMs: msg.timestampMs ?? Date.now(),
+        editedAtMs: null,
+        reactions: {},
+        via: msg.via,
+        deliveryStatus: "delivered",
+        voiceNote: {
+          id: msg.id,
+          durationMs: msg.durationMs,
+          dataB64: msg.dataB64,
+          waveform: msg.waveform,
+        },
+      };
+      const messages = appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount);
+      return {
+        messages,
+        unreadCount: s.chatOpen || msg.isSelf ? s.unreadCount : s.unreadCount + 1,
+      };
+    }),
+
+  appendPollResultMessage: (snapshot, options) => {
+    const msgId = `poll-res-${snapshot.id}`;
+    if (get().messages.some((m) => m.id === msgId)) return null;
+    const nextMsg: ChatMessage = {
+      id: msgId,
+      kind: "message",
+      sender: snapshot.creator,
+      avatarId: options.avatarId ?? "",
+      text: options.text,
+      replyToId: null,
+      isSelf: Boolean(options.isSelf),
+      timestampMs: snapshot.endedAtMs,
+      editedAtMs: null,
+      reactions: {},
+      via: "system",
+      deliveryStatus: "delivered",
+      pollResult: snapshot,
+    };
+    set((s) => {
+      if (s.messages.some((m) => m.id === msgId)) return s;
+      const messages = appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount);
+      const counts = !(s.chatOpen || options.isSelf);
+      return {
+        messages,
+        unreadCount: counts ? s.unreadCount + 1 : s.unreadCount,
+        unreadSinceId: counts ? s.unreadSinceId ?? nextMsg.id : s.unreadSinceId,
+      };
+    });
+    return nextMsg;
+  },
 
   setReplyToId: (replyToId) =>
     set((s) => ({
@@ -439,7 +536,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ? m.isSelf
         : !m.isSelf && m.sender.trim().toLowerCase() === actorLower;
       if (!matchesOwner) return m;
-      if (options?.isSelf && editedAt - m.timestampMs > CHAT_EDIT_WINDOW_MS) return m;
+      if (editedAt - m.timestampMs > CHAT_EDIT_WINDOW_MS) return m;
       if (m.text === newText) return m;
       updated = true;
       return {
@@ -696,7 +793,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     };
 
     const shouldPeek = !state.chatOpen && (options.allowPeek ?? true);
-    const peekText = msg.caption?.trim() ? `📷 ${msg.caption.trim()}` : "📷 Sent a photo";
+    const peekText = msg.caption?.trim()
+      ? `📷 ${msg.caption.trim()}`
+      : getLocale() === "ar"
+        ? "📷 أرسل صورة"
+        : "📷 Sent a photo";
     const nextPeeks = shouldPeek
       ? [
           ...state.peeks.filter((p) => p.expiresAtMs > nowMs && p.id !== msg.id),

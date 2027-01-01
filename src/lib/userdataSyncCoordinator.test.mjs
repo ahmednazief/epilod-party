@@ -261,16 +261,15 @@ test("8: slow write exceeding 1500ms does not cause premature closure", async ()
   assert.equal(controller.isFinalCloseAuthorized(), true);
 });
 
-test("9: failed flush keeps window open and permits retry on next close request", async () => {
+test("9: failed flush still authorizes bounded close, reports incomplete flush, and keeps pending state", async () => {
   const timers = createFakeTimers();
-  let shouldFail = true;
   let closeCalls = 0;
   let incompleteCalls = 0;
 
   const coord = createUserdataSyncCoordinator({
     setTimeoutFn: timers.setTimeoutFn,
     clearTimeoutFn: timers.clearTimeoutFn,
-    writeDomains: async () => !shouldFail,
+    writeDomains: async () => false,
   });
 
   const controller = createWindowCloseFlushController({
@@ -293,21 +292,112 @@ test("9: failed flush keeps window open and permits retry on next close request"
     },
   });
   assert.equal(prevented1, true);
-  assert.equal(closeCalls, 0);
+  assert.equal(closeCalls, 1);
   assert.equal(incompleteCalls, 1);
-  assert.equal(controller.isFinalCloseAuthorized(), false);
+  assert.equal(controller.isFinalCloseAuthorized(), true);
   assert.equal(coord.hasPendingState(), true);
 
-  // Storage recovers; next close request retries flush and closes cleanly
-  shouldFail = false;
+  // Subsequent close request passes through without preventing default
   let prevented2 = false;
   await controller.handleCloseRequested({
     preventDefault: () => {
       prevented2 = true;
     },
   });
-  assert.equal(prevented2, true);
+  assert.equal(prevented2, false);
+});
+
+test("11: close-flush timeout fires deterministically, calls onIncompleteFlush, authorizes final close, and preserves pending state", async () => {
+  const coordTimers = createFakeTimers();
+  const closeTimers = createFakeTimers();
+  const stalledWrite = createDeferred();
+  let closeCalls = 0;
+  let incompleteCalls = 0;
+
+  const coord = createUserdataSyncCoordinator({
+    setTimeoutFn: coordTimers.setTimeoutFn,
+    clearTimeoutFn: coordTimers.clearTimeoutFn,
+    writeDomains: () => stalledWrite.promise,
+  });
+
+  const controller = createWindowCloseFlushController({
+    hasPendingSync: coord.hasPendingState,
+    flushSync: coord.flush,
+    closeWindow: async () => {
+      closeCalls += 1;
+    },
+    onIncompleteFlush: () => {
+      incompleteCalls += 1;
+    },
+    flushTimeoutMs: 1500,
+    setTimeoutFn: closeTimers.setTimeoutFn,
+    clearTimeoutFn: closeTimers.clearTimeoutFn,
+  });
+
+  coord.schedule();
+
+  let prevented = false;
+  const closePromise = controller.handleCloseRequested({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+
+  // Yield microtasks so Promise.race registers the 1500ms timeout
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.equal(prevented, true);
+  assert.equal(closeCalls, 0);
+  assert.equal(incompleteCalls, 0);
+  assert.equal(controller.isFinalCloseAuthorized(), false);
+  assert.equal(closeTimers.activeCount(), 1);
+
+  // Fire the 1500ms close-flush timeout deterministically
+  assert.equal(closeTimers.fireNext(), true);
+  await closePromise;
+
+  assert.equal(incompleteCalls, 1);
   assert.equal(closeCalls, 1);
   assert.equal(controller.isFinalCloseAuthorized(), true);
+  assert.equal(coord.hasPendingState(), true);
+
+  // If the still-pending flush later resolves, pending state clears and no duplicate close/incomplete occurs
+  stalledWrite.resolve(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
   assert.equal(coord.hasPendingState(), false);
+  assert.equal(closeCalls, 1);
+  assert.equal(incompleteCalls, 1);
+});
+
+test("12: close-flush controller handles flushSync rejection without unhandled rejection", async () => {
+  let closeCalls = 0;
+  let incompleteCalls = 0;
+
+  const controller = createWindowCloseFlushController({
+    hasPendingSync: () => true,
+    flushSync: async () => {
+      throw new Error("flush boom");
+    },
+    closeWindow: async () => {
+      closeCalls += 1;
+    },
+    onIncompleteFlush: () => {
+      incompleteCalls += 1;
+    },
+  });
+
+  let prevented = false;
+  await controller.handleCloseRequested({
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+
+  assert.equal(prevented, true);
+  assert.equal(incompleteCalls, 1);
+  assert.equal(closeCalls, 1);
+  assert.equal(controller.isFinalCloseAuthorized(), true);
 });

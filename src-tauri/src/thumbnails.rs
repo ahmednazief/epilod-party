@@ -215,6 +215,12 @@ pub fn prune_thumbnail_cache_by_age(dir: &Path, max_idle: Duration) -> u64 {
     let mut freed = 0u64;
     for entry in entries.flatten() {
         let p = entry.path();
+        if p.is_dir() {
+            if p.file_name().and_then(|n| n.to_str()) == Some("resume") {
+                freed = freed.saturating_add(prune_thumbnail_cache_by_age(&p, max_idle));
+            }
+            continue;
+        }
         if !p.is_file() {
             continue;
         }

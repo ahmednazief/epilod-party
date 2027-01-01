@@ -1,5 +1,6 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { isDesktop, safeInvoke } from "./bridge";
+import { getLocale } from "../i18n";
 
 export interface RatingVoteEntry {
   username: string;
@@ -15,6 +16,14 @@ export interface SyncRatingVotePayload {
   key: string;
   score: number;
   hearted?: boolean;
+  via: "syncplay" | "cloud";
+}
+
+export interface SyncOutroHintPayload {
+  username: string;
+  key: string;
+  startSecs: number;
+  endSecs: number;
   via: "syncplay" | "cloud";
 }
 
@@ -111,8 +120,9 @@ export function computeConsensusBadge(voters: RatingVoteEntry[]): {
   label: string;
   tone: "consensus" | "split" | "neutral";
 } {
+  const isAr = getLocale() === "ar";
   if (voters.length < 2) {
-    return { label: "Party Score", tone: "neutral" };
+    return { label: isAr ? "تقييم الغرفة" : "Party Score", tone: "neutral" };
   }
   let min = 10;
   let max = 1;
@@ -122,12 +132,12 @@ export function computeConsensusBadge(voters: RatingVoteEntry[]): {
   }
   const spread = max - min;
   if (spread <= 1) {
-    return { label: "Consensus", tone: "consensus" };
+    return { label: isAr ? "إجماع" : "Consensus", tone: "consensus" };
   }
   if (spread >= 4) {
-    return { label: "Split Opinions", tone: "split" };
+    return { label: isAr ? "آراء متباينة" : "Split Opinions", tone: "split" };
   }
-  return { label: "Party Score", tone: "neutral" };
+  return { label: isAr ? "تقييم الغرفة" : "Party Score", tone: "neutral" };
 }
 
 export const RATING_LABELS: Record<number, string> = {
@@ -143,9 +153,25 @@ export const RATING_LABELS: Record<number, string> = {
   10: "Masterpiece",
 };
 
+const RATING_LABELS_AR: Record<number, string> = {
+  1: "سيء جداً",
+  2: "مخيب",
+  3: "ضعيف",
+  4: "أقل من العادي",
+  5: "متوسط",
+  6: "مقبول",
+  7: "جيد",
+  8: "رائع",
+  9: "ممتاز",
+  10: "تحفة فنية",
+};
+
 export function getRatingLabel(score: number): string {
   const s = normalizeRatingScore(score);
   const base = Math.max(1, Math.min(10, Math.floor(s)));
+  if (getLocale() === "ar") {
+    return RATING_LABELS_AR[base] ?? "جيد جداً";
+  }
   return RATING_LABELS[base] ?? "Good";
 }
 
@@ -277,6 +303,31 @@ export async function onSyncRatingVote(
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return () => {};
   return listen<SyncRatingVotePayload>("sync://rating-vote", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendOutroHint(
+  key: string,
+  startSecs: number,
+  endSecs = 0,
+): Promise<void> {
+  if (!isDesktop()) return;
+  if (!Number.isFinite(startSecs) || startSecs < 0 || startSecs > 86_400) return;
+  const cleanEnd =
+    Number.isFinite(endSecs) && endSecs >= 0 && endSecs <= 86_400 ? endSecs : 0;
+  await safeInvoke("sync_send_outro_hint", {
+    key,
+    startSecs,
+    endSecs: cleanEnd,
+  });
+}
+
+export async function onSyncOutroHint(
+  cb: (payload: SyncOutroHintPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return () => {};
+  return listen<SyncOutroHintPayload>("sync://outro-hint", (e) => {
     if (e.payload) cb(e.payload);
   });
 }

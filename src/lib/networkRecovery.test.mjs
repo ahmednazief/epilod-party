@@ -354,3 +354,76 @@ test("NET-10: openTargetSocket constructor throw schedules reconnect and dispose
   assert.equal(manager.hasPendingRetry("room-1"), false);
   assert.equal(timers.size, 0);
 });
+
+test("NET-11: createTargetSocketManager uses exponential backoff and resets only after sustained open", () => {
+  let now = 1_000;
+  let nextTimerId = 1;
+  const scheduled = [];
+  const timers = new Map();
+  const sockets = [];
+
+  const manager = createTargetSocketManager({
+    isVisible: () => true,
+    onMessage: () => {},
+    retryDelayMs: 3_000,
+    maxRetryDelayMs: 120_000,
+    sustainedOpenMs: 10_000,
+    nowFn: () => now,
+    randomFn: () => 0.5, // jitterFactor === 1.0 (exact exponential steps)
+    setTimeoutFn: (cb, ms) => {
+      const id = nextTimerId++;
+      scheduled.push(ms);
+      timers.set(id, cb);
+      return id;
+    },
+    clearTimeoutFn: (id) => {
+      timers.delete(id);
+    },
+    setIntervalFn: () => 999,
+    clearIntervalFn: () => {},
+    createSocket: () => {
+      const sock = {
+        readyState: 1,
+        send: () => {},
+        close: () => {},
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+      };
+      sockets.push(sock);
+      return sock;
+    },
+  });
+
+  manager.openTargetSocket("room-1", "wss://sync.epilod.com/watch");
+  // Instant open -> immediate close (e.g. quota error) must NOT reset backoff
+  sockets[0].onopen?.();
+  now += 200;
+  sockets[0].onclose?.();
+  assert.equal(scheduled[0], 3_000);
+
+  Array.from(timers.values())[0]();
+  timers.clear();
+  sockets[1].onopen?.();
+  now += 500;
+  sockets[1].onclose?.();
+  assert.equal(scheduled[1], 6_000);
+
+  Array.from(timers.values())[0]();
+  timers.clear();
+  sockets[2].onopen?.();
+  now += 1_000;
+  sockets[2].onclose?.();
+  assert.equal(scheduled[2], 12_000);
+
+  // Sustained open (>= 10s) must reset backoff back to 3_000
+  Array.from(timers.values())[0]();
+  timers.clear();
+  sockets[3].onopen?.();
+  now += 15_000;
+  sockets[3].onclose?.();
+  assert.equal(scheduled[3], 3_000);
+
+  manager.dispose();
+});

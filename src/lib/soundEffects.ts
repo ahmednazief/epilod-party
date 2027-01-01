@@ -51,7 +51,19 @@ export type SoundCue =
   | "callEnd"
   | "watchTogetherSend"
   | "duoHighFive"
-  | "errorTone";
+  | "errorTone"
+  | "roomLocked"
+  | "roomUnlocked"
+  | "subSyncPushed"
+  | "miniModeSnap"
+  | "streamStarted"
+  | "streamStopped"
+  | "streamReadyLock"
+  | "streamRequestNudge"
+  | "streamSeekLanded"
+  | "notifyWarn"
+  | "notifySuccess"
+  | "notifyPrompt";
 
 export interface PlaySoundOptions {
   /** Quiets and softens cues automatically when video is actively playing. */
@@ -1013,9 +1025,254 @@ const CUE_RECIPES: Record<SoundCue, CueRecipe> = {
       },
     ],
   },
+  // Tactile velvet brass latch closing (E4 -> B3)
+  roomLocked: {
+    cutoffHz: 960,
+    ambienceWet: 0.08,
+    notes: [
+      {
+        freqHz: 329.63,
+        transientHz: 980,
+        transientGain: 0.014,
+        delayMs: 0,
+        durationMs: 70,
+        gain: 0.036,
+      },
+      {
+        startFreqHz: 261.63,
+        freqHz: 246.94,
+        detuneCents: -4,
+        delayMs: 52,
+        durationMs: 120,
+        gain: 0.04,
+      },
+    ],
+  },
+  // Soft velvet latch opening (B3 -> E4)
+  roomUnlocked: {
+    cutoffHz: 1180,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        freqHz: 246.94,
+        delayMs: 0,
+        durationMs: 68,
+        gain: 0.032,
+      },
+      {
+        startFreqHz: 311.13,
+        freqHz: 329.63,
+        harmonicFreqHz: 659.25,
+        harmonicRatio: 0.12,
+        delayMs: 48,
+        durationMs: 135,
+        gain: 0.038,
+      },
+    ],
+  },
+  // Subtle crystal chime when subtitle timing is synced across the room
+  subSyncPushed: {
+    cutoffHz: 1520,
+    ambienceWet: 0.14,
+    notes: [
+      {
+        freqHz: 392.0,
+        pan: -0.1,
+        delayMs: 0,
+        durationMs: 85,
+        gain: 0.034,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 880.0,
+        harmonicRatio: 0.14,
+        pan: 0.12,
+        delayMs: 54,
+        durationMs: 165,
+        gain: 0.038,
+      },
+    ],
+  },
+  // Airy soft glide for Mini Mode snap transition
+  miniModeSnap: {
+    cutoffHz: 1080,
+    ambienceWet: 0.06,
+    notes: [
+      {
+        startFreqHz: 349.23,
+        freqHz: 293.66,
+        delayMs: 0,
+        durationMs: 90,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Warm velvet broadcast chime (G4 -> D5 shimmer)
+  streamStarted: {
+    cutoffHz: 1380,
+    ambienceWet: 0.18,
+    notes: [
+      {
+        startFreqHz: 369.99,
+        freqHz: 392.0,
+        harmonicFreqHz: 196.0,
+        harmonicRatio: 0.28,
+        pan: -0.12,
+        delayMs: 0,
+        durationMs: 170,
+        gain: 0.044,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 880.0,
+        harmonicRatio: 0.12,
+        pan: 0.12,
+        delayMs: 65,
+        durationMs: 240,
+        gain: 0.042,
+      },
+    ],
+  },
+  // Soft descending release (D4 -> A3)
+  streamStopped: {
+    cutoffHz: 980,
+    ambienceWet: 0.12,
+    notes: [
+      {
+        startFreqHz: 311.13,
+        freqHz: 293.66,
+        delayMs: 0,
+        durationMs: 130,
+        gain: 0.032,
+      },
+      {
+        startFreqHz: 233.08,
+        freqHz: 220.0,
+        delayMs: 55,
+        durationMs: 170,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Subtle crystal lock when stream buffer hits ready threshold
+  streamReadyLock: {
+    cutoffHz: 1520,
+    ambienceWet: 0.12,
+    notes: [
+      {
+        startFreqHz: 493.88,
+        freqHz: 523.25,
+        harmonicFreqHz: 1046.5,
+        harmonicRatio: 0.12,
+        delayMs: 0,
+        durationMs: 120,
+        gain: 0.028,
+      },
+    ],
+  },
+  // Gentle tap nudge when a guest requests a stream
+  streamRequestNudge: {
+    cutoffHz: 1280,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        startFreqHz: 415.3,
+        freqHz: 440.0,
+        delayMs: 0,
+        durationMs: 95,
+        gain: 0.03,
+      },
+      {
+        startFreqHz: 523.25,
+        freqHz: 554.37,
+        delayMs: 70,
+        durationMs: 135,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Whisper-soft landing thump after a big stream seek settles
+  streamSeekLanded: {
+    cutoffHz: 1120,
+    ambienceWet: 0.08,
+    notes: [
+      {
+        startFreqHz: 246.94,
+        freqHz: 293.66,
+        delayMs: 0,
+        durationMs: 110,
+        gain: 0.024,
+      },
+    ],
+  },
+  // Warm muted amber double-note for notification warnings
+  notifyWarn: {
+    cutoffHz: 1020,
+    ambienceWet: 0.1,
+    notes: [
+      {
+        startFreqHz: 349.23,
+        freqHz: 329.63,
+        pan: -0.06,
+        delayMs: 0,
+        durationMs: 120,
+        gain: 0.032,
+      },
+      {
+        startFreqHz: 293.66,
+        freqHz: 277.18,
+        pan: 0.06,
+        delayMs: 68,
+        durationMs: 155,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Delicate ascending emerald crystal chime for generic success toasts
+  notifySuccess: {
+    cutoffHz: 1520,
+    ambienceWet: 0.14,
+    notes: [
+      {
+        startFreqHz: 415.3,
+        freqHz: 440.0,
+        pan: -0.08,
+        delayMs: 0,
+        durationMs: 115,
+        gain: 0.028,
+      },
+      {
+        startFreqHz: 554.37,
+        freqHz: 587.33,
+        harmonicFreqHz: 1174.66,
+        harmonicRatio: 0.12,
+        pan: 0.08,
+        delayMs: 56,
+        durationMs: 160,
+        gain: 0.026,
+      },
+    ],
+  },
+  // Whisper-soft glass air tap for actionable info prompts
+  notifyPrompt: {
+    cutoffHz: 1360,
+    ambienceWet: 0.08,
+    notes: [
+      {
+        startFreqHz: 493.88,
+        freqHz: 523.25,
+        delayMs: 0,
+        durationMs: 95,
+        gain: 0.022,
+      },
+    ],
+  },
 };
 
-const PEER_REJOIN_FLAP_MS = 4000;
+const PEER_REJOIN_FLAP_MS = 25_000;
+const PEER_JOIN_DEDUP_MS = 25_000;
 const CUE_COOLDOWN_MS = 900;
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -1153,9 +1410,14 @@ function scheduleNote(
 }
 
 let lastPeerLeftSoundAtMs = 0;
+let lastNonHoverCueAtMs = 0;
 
 export function wasPeerLeftCuePlayedRecently(withinMs = 8000): boolean {
   return lastPeerLeftSoundAtMs > 0 && Date.now() - lastPeerLeftSoundAtMs < withinMs;
+}
+
+export function wasRecentSoundCuePlayed(withinMs = 650): boolean {
+  return lastNonHoverCueAtMs > 0 && Date.now() - lastNonHoverCueAtMs < withinMs;
 }
 
 export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): void {
@@ -1171,6 +1433,9 @@ export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): voi
   }
   if (cue === "peerLeft") {
     lastPeerLeftSoundAtMs = Date.now();
+  }
+  if (cue !== "pillHoverTick") {
+    lastNonHoverCueAtMs = Date.now();
   }
 
   const ctx = getAudioContext();
@@ -1251,7 +1516,14 @@ export function playReactionSoundCue(
   emoji: string,
   options: PlayReactionSoundOptions = {},
 ): void {
-  if (!useAppStore.getState().soundEffectsEnabled) {
+  if (
+    !shouldPlaySoundCueWithPrefs(
+      "reactionPop",
+      useNotificationPrefsStore.getState().prefs,
+      useAppStore.getState().soundEffectsEnabled,
+      false,
+    )
+  ) {
     return;
   }
 
@@ -1340,18 +1612,22 @@ function normalizePeerKey(name: string): string {
 
 export class RoomSoundTracker {
   private wasConnected = false;
+  private hasConnectedInSession = false;
   private initialRosterSeeded = false;
   private wasAllReady = false;
   private knownPeers = new Map<string, TrackedPeer>();
   private recentLeftAtMs = new Map<string, number>();
+  private recentJoinedAtMs = new Map<string, number>();
   private lastCueAtMs = new Map<SoundCue, number>();
 
   reset(): void {
     this.wasConnected = false;
+    this.hasConnectedInSession = false;
     this.initialRosterSeeded = false;
     this.wasAllReady = false;
     this.knownPeers.clear();
     this.recentLeftAtMs.clear();
+    this.recentJoinedAtMs.clear();
     this.lastCueAtMs.clear();
   }
 
@@ -1374,9 +1650,20 @@ export class RoomSoundTracker {
     const connected = status.state === "connected";
 
     if (!connected) {
-      if (this.wasConnected) {
-        this.reset();
+      if (status.state === "reconnecting" || status.state === "connecting") {
+        if (this.wasConnected) {
+          this.wasConnected = false;
+          this.initialRosterSeeded = false;
+          for (const key of this.knownPeers.keys()) {
+            this.recentJoinedAtMs.set(key, nowMs);
+          }
+        }
+        return cues;
       }
+      this.wasConnected = false;
+      this.initialRosterSeeded = false;
+      this.wasAllReady = false;
+      this.knownPeers.clear();
       return cues;
     }
 
@@ -1385,10 +1672,10 @@ export class RoomSoundTracker {
       this.initialRosterSeeded = false;
       this.wasAllReady = false;
       this.knownPeers.clear();
-      this.recentLeftAtMs.clear();
-      if (this.allowCue("roomConnected", nowMs)) {
+      if (!this.hasConnectedInSession && this.allowCue("roomConnected", nowMs)) {
         cues.push("roomConnected");
       }
+      this.hasConnectedInSession = true;
     }
 
     const selfKey = normalizePeerKey(resolveEffectiveUsername(status, localUsername));
@@ -1407,14 +1694,22 @@ export class RoomSoundTracker {
         this.initialRosterSeeded = true;
         this.knownPeers = currentPeers;
         this.wasAllReady = allReadyNow;
+        for (const key of currentPeers.keys()) {
+          this.recentJoinedAtMs.set(key, nowMs);
+        }
       }
       return cues;
     }
 
-    // Expire old reconnect flap markers
+    // Expire old reconnect flap and join dedup markers
     for (const [key, leftAt] of this.recentLeftAtMs) {
       if (nowMs - leftAt >= PEER_REJOIN_FLAP_MS) {
         this.recentLeftAtMs.delete(key);
+      }
+    }
+    for (const [key, joinedAt] of this.recentJoinedAtMs) {
+      if (nowMs - joinedAt >= PEER_JOIN_DEDUP_MS) {
+        this.recentJoinedAtMs.delete(key);
       }
     }
 
@@ -1426,9 +1721,14 @@ export class RoomSoundTracker {
       const prev = this.knownPeers.get(key);
       if (!prev) {
         const leftAt = this.recentLeftAtMs.get(key);
-        if (leftAt === undefined || nowMs - leftAt >= PEER_REJOIN_FLAP_MS) {
+        const joinedAt = this.recentJoinedAtMs.get(key);
+        if (
+          (leftAt === undefined || nowMs - leftAt >= PEER_REJOIN_FLAP_MS) &&
+          (joinedAt === undefined || nowMs - joinedAt >= PEER_JOIN_DEDUP_MS)
+        ) {
           joinedDetected = true;
         }
+        this.recentJoinedAtMs.set(key, nowMs);
         this.recentLeftAtMs.delete(key);
       } else if (!prev.isReady && peer.isReady) {
         peerBecameReady = true;

@@ -1,4 +1,5 @@
 import { memo } from "react";
+import { useI18n } from "../../i18n";
 
 export interface EpisodeTitleCardState {
   id: number;
@@ -20,10 +21,12 @@ export const EpisodeTitleCard = memo(function EpisodeTitleCard({
   card,
   belowTitleBar,
 }: EpisodeTitleCardProps) {
+  const { dir } = useI18n();
   if (!card) return null;
 
   return (
     <div
+      dir={dir}
       aria-live="polite"
       className={`pointer-events-none fixed left-5 sm:left-7 z-[39] transition-[top] duration-300 ${
         belowTitleBar ? "top-14" : "top-6"
@@ -31,6 +34,7 @@ export const EpisodeTitleCard = memo(function EpisodeTitleCard({
     >
       <div
         key={card.id}
+        data-glass-region="true"
         className={`ep-liquid-card-soft px-3.5 py-2 rounded-2xl max-w-[300px] ${
           card.exiting ? "ep-title-card-out" : "ep-title-card-in"
         }`}
@@ -42,7 +46,7 @@ export const EpisodeTitleCard = memo(function EpisodeTitleCard({
         )}
         <div
           dir="auto"
-          className="text-[13px] font-semibold text-white/95 truncate leading-snug mt-0.5"
+          className="text-[13px] font-semibold text-white/95 truncate leading-snug mt-0.5 rtl:text-right"
         >
           {card.title}
         </div>

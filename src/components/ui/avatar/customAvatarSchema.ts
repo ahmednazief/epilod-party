@@ -71,7 +71,6 @@ export interface CustomAvatarRecipe {
 }
 
 export const CUSTOM_AVATAR_PREFIX = "c1-";
-export const CUSTOM_AVATAR_SLOT_COUNT = 15;
 export const CUSTOM_AVATARS_STORAGE_KEY = "ep.customAvatars";
 export const MAX_SAVED_CUSTOM_AVATARS = 4;
 
@@ -348,11 +347,6 @@ export function coerceHairForBase(hairStyleIdx: number, base: AvatarBase): numbe
   const current = HAIR_STYLES[clamped];
   if (current && current.gender === base) return clamped;
   return getDefaultHairForBase(base, current?.category === "hijab" && base === "boy" ? "short" : current?.category);
-}
-
-export function isHeadwearCompatibleWithHijab(headwearIdx: number): boolean {
-  const hw = HEADWEAR_OPTIONS[clampIndex(headwearIdx, HEADWEAR_OPTIONS.length)];
-  return hw.hijabCompatible;
 }
 
 export function clampIndex(value: number, length: number): number {

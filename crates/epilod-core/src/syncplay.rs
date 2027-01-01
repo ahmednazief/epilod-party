@@ -42,6 +42,8 @@ pub struct WireFileInfo {
     #[serde(default)]
     pub size_hash: Option<String>,
     pub duration: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_stream_viewer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -654,6 +656,7 @@ fn parse_wire_file(obj: &Map<String, Value>) -> Option<WireFileInfo> {
         size,
         size_hash,
         duration,
+        is_stream_viewer: false,
     })
 }
 

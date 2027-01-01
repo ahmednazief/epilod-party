@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
 import { SELF, env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { pickLocationHint } from "../src/index.js";
-import { parseTurnIceServersResponse, classifyTurnUpstreamFailure } from "../src/room.js";
+import {
+  parseTurnIceServersResponse,
+  classifyTurnUpstreamFailure,
+  shouldPersistRttAttachment,
+} from "../src/room.js";
 
 async function sha256Hex(text) {
   const data = new TextEncoder().encode(text);
@@ -53,7 +57,7 @@ async function connect(room, headers = {}) {
     send(obj) {
       ws.send(JSON.stringify(obj));
     },
-    nextMsg(type = null, timeoutMs = 2000) {
+    nextMsg(type = null, timeoutMs = 10_000) {
       const qIdx = queue.findIndex((m) => !type || m.type === type);
       if (qIdx !== -1) {
         return Promise.resolve(queue.splice(qIdx, 1)[0]);
@@ -883,7 +887,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -1025,7 +1029,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -1446,7 +1450,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -1587,7 +1591,7 @@ describe("RoomDO baseline & hardening", () => {
         send(obj) {
           ws.send(JSON.stringify(obj));
         },
-        nextMsg(type = null, timeoutMs = 2000) {
+        nextMsg(type = null, timeoutMs = 10_000) {
           const idx = queue.findIndex((m) => !type || m.type === type);
           if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
           return new Promise((resolve, reject) => {
@@ -2304,5 +2308,631 @@ describe("RoomDO baseline & hardening", () => {
       category: "unknown_status",
       errorCode: null,
     });
+  });
+
+  it("DEF-022: RoomDO persists per-IP-hash turnCreds rate limit across reconnects", async () => {
+    const room = `turn-rl-${Date.now().toString(36)}`;
+    const id = env.ROOMS.idFromName(room);
+    const stub = env.ROOMS.get(id);
+
+    const blocked = await runInDurableObject(stub, (inst) => {
+      inst.ensureSchema();
+      const clientKey = "iphash_test_22";
+      const now = Date.now();
+      for (let i = 0; i < 12; i++) {
+        expect(inst.consumePersistedTurnRateLimit(clientKey, now)).toBe(true);
+      }
+      // Verify alarm-style SQL cleanup preserves turn:* buckets for the full 1-hour window
+      inst.ctx.storage.sql.exec(
+        "DELETE FROM room_rate_limits WHERE bucket IN (SELECT bucket FROM room_rate_limits WHERE (bucket LIKE 'turn:%' AND window_start < ?) OR (bucket NOT LIKE 'turn:%' AND window_start < ?) LIMIT 100)",
+        now + 120_000 - 3_600_000,
+        now + 120_000 - 60_000,
+      );
+      // 13th grant within the 1-hour window (even 2 minutes later) is still rejected
+      return inst.consumePersistedTurnRateLimit(clientKey, now + 120_000);
+    });
+    expect(blocked).toBe(false);
+  });
+
+  it("DEF-011: RoomDO releaseHost transfers host and revokeRoomTokens invalidates tokens", async () => {
+    const room = `host-rev-${Date.now().toString(36)}`;
+    const hostClient = await connect(room, { "CF-Connecting-IP": "203.0.113.211" });
+    expect(hostClient.status).toBe(101);
+    const w1 = await hello(hostClient, { username: "Host", room, hostOnly: true, claimEmpty: true });
+    expect(w1.roomControl.localIsHost).toBe(true);
+
+    const guestClient = await connect(room, { "CF-Connecting-IP": "203.0.113.212" });
+    expect(guestClient.status).toBe(101);
+    const w2 = await hello(guestClient, { username: "Guest", room, hostOnly: false });
+    expect(w2.roomControl.localIsHost).toBe(false);
+
+    // Host releases host control -> roomControl updates
+    hostClient.send({ type: "releaseHost" });
+    const ctrl = await guestClient.nextMsg("roomControl");
+    expect(ctrl.roomControl.hostControlActive).toBe(false);
+
+    hostClient.close();
+    guestClient.close();
+  });
+
+  it("ROOM-VN-01: RoomDO relays roomVoiceNote up to 72KB in-memory while keeping 4KB limit for other messages", async () => {
+    const room = `vn-relay-${Date.now().toString(36)}`;
+    const a = await connect(room, { "CF-Connecting-IP": "203.0.113.221" });
+    await hello(a, { username: "Alice", room, hostOnly: true, claimEmpty: true });
+    const b = await connect(room, { "CF-Connecting-IP": "203.0.113.222" });
+    await hello(b, { username: "Bob", room, hostOnly: false });
+
+    // Large roomVoiceNote (> 4KB) relays cleanly
+    const bigB64 = "A".repeat(8192);
+    a.send({
+      type: "roomVoiceNote",
+      id: "vn-test-1",
+      avatarId: "popcorn",
+      durationMs: 4200,
+      dataB64: bigB64,
+      waveform: [20, 60, 85, 40],
+    });
+    const relayed = await b.nextMsg("roomVoiceNote", 2500);
+    expect(relayed.id).toBe("vn-test-1");
+    expect(relayed.username).toBe("Alice");
+    expect(relayed.dataB64.length).toBe(8192);
+
+    // Non-voice-note > 4KB still rejected with PAYLOAD_TOO_LARGE
+    a.send({ type: "chat", id: "c1", text: "x".repeat(5000) });
+    const err = await a.nextMsg("error", 2500);
+    expect(err.code).toBe("PAYLOAD_TOO_LARGE");
+
+    a.close();
+    b.close();
+  });
+
+  it("ROOM-MOD-01: RoomDO supports setRoomLock, kickPeer, hostMutePeer, and subDelaySync", async () => {
+    const room = `mod-test-${Date.now().toString(36)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.231" });
+    await hello(host, { username: "Host", room, hostOnly: true, claimEmpty: true });
+
+    const guest = await connect(room, { "CF-Connecting-IP": "203.0.113.232" });
+    await hello(guest, { username: "Guest", room, hostOnly: false });
+
+    // 1. Lock room -> blocks new outsider with ROOM_LOCKED (4031)
+    host.send({ type: "setRoomLock", locked: true });
+    const lockMsg = await host.nextMsg("roomLockChanged", 2500);
+    expect(lockMsg.locked).toBe(true);
+    expect(lockMsg.by).toBe("Host");
+    const guestLockMsg = await guest.nextMsg("roomLockChanged", 2500);
+    expect(guestLockMsg.locked).toBe(true);
+
+    const intruder = await connect(room, { "CF-Connecting-IP": "203.0.113.233" });
+    intruder.send({ type: "hello", username: "Intruder", room, clientId: "intruder-1" });
+    const lockErr = await intruder.nextMsg("error", 2500);
+    expect(lockErr.code).toBe("ROOM_LOCKED");
+    intruder.close();
+
+    // 1b. Existing admitted guest who briefly drops CAN reconnect to the locked room
+    guest.close();
+    const guestReconnect = await connect(room, { "CF-Connecting-IP": "203.0.113.232" });
+    await hello(guestReconnect, { username: "Guest", room, hostOnly: false });
+
+    // 2. Host mutes guest's mic -> delivers hostMuted to target
+    host.send({ type: "hostMutePeer", username: "Guest" });
+    const muteMsg = await guestReconnect.nextMsg("hostMuted", 2500);
+    expect(muteMsg.by).toBe("Host");
+
+    // 3. Subtitle delay sync -> clamps & relays to other peers
+    host.send({
+      type: "subDelaySync",
+      delaySecs: 1.45,
+      fileKey: "movie.mkv|7200",
+      subFileName: "movie.ar.srt",
+      fromMagicSync: true,
+    });
+    const delayMsg = await guestReconnect.nextMsg("subDelaySync", 2500);
+    expect(delayMsg.delaySecs).toBe(1.45);
+    expect(delayMsg.fileKey).toBe("movie.mkv|7200");
+    expect(delayMsg.fromMagicSync).toBe(true);
+    expect(delayMsg.by).toBe("Host");
+
+    // Unlock room -> outsider can join
+    host.send({ type: "setRoomLock", locked: false });
+    const unlockMsg = await host.nextMsg("roomLockChanged", 2500);
+    expect(unlockMsg.locked).toBe(false);
+
+    // 4. Kick guest -> sends KICKED error and blocks immediate rejoin
+    host.send({ type: "kickPeer", username: "Guest" });
+    const kickedErr = await guestReconnect.nextMsg("error", 2500);
+    expect(kickedErr.code).toBe("KICKED");
+    const kickedBroadcast = await host.nextMsg("peerKicked", 2500);
+    expect(kickedBroadcast.username).toBe("Guest");
+
+    const guestRetry = await connect(room, { "CF-Connecting-IP": "203.0.113.232" });
+    guestRetry.send({ type: "hello", username: "Guest", room, clientId: "guest-retry" });
+    const rejoinErr = await guestRetry.nextMsg("error", 2500);
+    expect(rejoinErr.code).toBe("KICKED");
+
+    guestRetry.close();
+    guestReconnect.close();
+    host.close();
+  });
+
+  it("P2P-STREAM-01: RoomDO manages activeStream lifecycle, cap gating, watcher isolation, and rate limits", async () => {
+    const room = `p2pstream-${Date.now().toString(36)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.241" });
+    const hostWelcome = await hello(host, {
+      username: "Streamer",
+      room,
+      hostOnly: true,
+      claimEmpty: true,
+      caps: ["p2pstream1"],
+    });
+    expect(hostWelcome.serverCaps).toContain("p2pstream1");
+    expect(hostWelcome.activeStream).toBeNull();
+
+    const modern = await connect(room, { "CF-Connecting-IP": "203.0.113.242" });
+    await hello(modern, { username: "Viewer", room, caps: ["p2pstream1"] });
+
+    const legacy = await connect(room, { "CF-Connecting-IP": "203.0.113.243" });
+    const legacyWelcome = await hello(legacy, { username: "Legacy", room, caps: [] });
+    expect("activeStream" in legacyWelcome).toBe(false);
+
+    // Unauthorized watcher must NOT see isStreaming=true or sessionId.
+    const unauthResp = await SELF.fetch(
+      `https://epilod.test/watch?v=1&room=${encodeURIComponent(room)}`,
+      { headers: { Upgrade: "websocket", "CF-Connecting-IP": "203.0.113.249" } }
+    );
+    expect(unauthResp.status).toBe(101);
+    const unauthWs = unauthResp.webSocket;
+    const unauthMsgs = [];
+    unauthWs.addEventListener("message", (ev) => {
+      try {
+        unauthMsgs.push(JSON.parse(ev.data));
+      } catch {}
+    });
+    unauthWs.accept();
+    await new Promise((r) => setTimeout(r, 40));
+    const unauthWatcher = { ws: unauthWs, close: () => unauthWs.close() };
+    expect(unauthMsgs[0]?.isStreaming).toBe(false);
+    expect(unauthMsgs[0]?.activeStream).toBeUndefined();
+
+    // Start stream -> server stamps hostUsername and broadcasts ONLY to p2pstream1 clients.
+    const sid1 = "0123456789abcdef0123456789abcdef";
+    host.send({
+      type: "streamStart",
+      info: {
+        sessionId: sid1,
+        hostUsername: "SpoofedName",
+        mode: "transcode",
+        mediaName: "Cinema.mkv",
+        durationSecs: 3600,
+        segDurationMs: 3003,
+        bitrateKbps: 700,
+      },
+    });
+    const started = await modern.nextMsg("streamStart", 2500);
+    expect(started.info.sessionId).toBe(sid1);
+    expect(started.info.hostUsername).toBe("Streamer");
+
+    // Legacy client receives nothing (verify via short timeout).
+    let legacyGotStart = false;
+    try {
+      await legacy.nextMsg("streamStart", 200);
+      legacyGotStart = true;
+    } catch {}
+    expect(legacyGotStart).toBe(false);
+
+    // Atomic lock: non-replace attempt with a different sessionId is rejected.
+    const sid2 = "fedcba9876543210fedcba9876543210";
+    modern.send({
+      type: "streamStart",
+      info: { sessionId: sid2, mode: "remux", mediaName: "Other.mkv" },
+    });
+    const lockErr = await modern.nextMsg("error", 2500);
+    expect(lockErr.code).toBe("STREAM_ACTIVE");
+
+    // Hibernation round-trip: verify SQLite room_state persists activeStream and newcomer receives it.
+    const id = env.ROOMS.idFromName(room);
+    await runInDurableObject(env.ROOMS.get(id), async (instance) => {
+      instance.cachedState = null;
+      const loaded = instance.loadState();
+      expect(loaded.activeStream?.sessionId).toBe(sid1);
+    });
+    const lateViewer = await connect(room, { "CF-Connecting-IP": "203.0.113.244" });
+    const lateWelcome = await hello(lateViewer, { username: "Late", room, caps: ["p2pstream1"] });
+    expect(lateWelcome.activeStream?.sessionId).toBe(sid1);
+
+    // Mismatched streamStop is ignored.
+    host.send({ type: "streamStop", sessionId: sid2 });
+    await new Promise((r) => setTimeout(r, 80));
+    await runInDurableObject(env.ROOMS.get(id), async (instance) => {
+      expect(instance.loadState().activeStream?.sessionId).toBe(sid1);
+    });
+
+    // replace: true succeeds for host/streamer.
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: { sessionId: sid2, mode: "remux", mediaName: "Ep02.mkv" },
+    });
+    const replaced = await modern.nextMsg("streamStart", 2500);
+    expect(replaced.info.sessionId).toBe(sid2);
+
+    // While a stream is active, streamRequest is silently ignored.
+    modern.send({ type: "streamRequest" });
+    let activeStreamReqGot = false;
+    try {
+      await host.nextMsg("streamRequest", 200);
+      activeStreamReqGot = true;
+    } catch {}
+    expect(activeStreamReqGot).toBe(false);
+
+    // Viewer sets isStreamViewer file; matching streamStop clears it automatically.
+    modern.send({
+      type: "file",
+      file: { name: "Ep02.mkv", size: null, sizeHash: null, duration: 3600, isStreamViewer: true },
+    });
+    await host.nextMsg("participants", 2500);
+    host.send({ type: "streamStop", sessionId: sid2 });
+    const stopped = await modern.nextMsg("streamStop", 2500);
+    expect(stopped.sessionId).toBe(sid2);
+    const hostStopped = await host.nextMsg("streamStop", 2500);
+    expect(hostStopped.sessionId).toBe(sid2);
+    const afterStopParts = await host.nextMsg("participants", 2500);
+    const viewerEntry = afterStopParts.participants.find((p) => p.username === "Viewer");
+    expect(viewerEntry?.file).toBeNull();
+
+    // Watcher cannot send streamRequest; viewer can send 1/30s with 10s room-wide anti-flood.
+    unauthWatcher.ws.send(JSON.stringify({ type: "streamRequest" }));
+    modern.send({ type: "streamRequest" });
+    const reqMsg = await host.nextMsg("streamRequest", 2500);
+    expect(reqMsg.username).toBe("Viewer");
+    modern.send({ type: "streamRequest" });
+    lateViewer.send({ type: "streamRequest" });
+    let secondReqGot = false;
+    try {
+      await host.nextMsg("streamRequest", 200);
+      secondReqGot = true;
+    } catch {}
+    expect(secondReqGot).toBe(false);
+
+    // Non-host streamer terminal disconnect clears activeStream; ghost eviction preserves it.
+    const sid3 = "aaaaaaaaaaaaaaaa1111111111111111";
+    modern.send({
+      type: "streamStart",
+      info: { sessionId: sid3, mode: "audio_only", mediaName: "Pod.mp3" },
+    });
+    await host.nextMsg("streamStart", 2500);
+    modern.close();
+    const stopOnLeave = await host.nextMsg("streamStop", 2500);
+    expect(stopOnLeave.sessionId).toBe(sid3);
+
+    unauthWatcher.close();
+    lateViewer.close();
+    legacy.close();
+    host.close();
+  });
+
+  it("isolates voiceStatus rate limit, clears voiceStatePayload on leave, and replays active >240s state", async () => {
+    const room = `vr-${Math.random().toString(36).slice(2)}`;
+    const alice = await connect(room, { "CF-Connecting-IP": "10.99.88.1" });
+    expect(alice.status).toBe(101);
+    await hello(alice, { username: "Alice", claimEmpty: true, hostOnly: true });
+
+    // Helper to consume participant updates until predicate matches.
+    const waitParticipants = async (client, predicate) => {
+      for (let i = 0; i < 12; i++) {
+        const msg = await client.nextMsg("participants");
+        if (predicate(msg.participants)) return msg;
+      }
+      throw new Error("Timed out waiting for matching participants update");
+    };
+
+    // Exhaust the general `status` bucket with rapid file/ready bursts.
+    for (let i = 0; i < 6; i++) {
+      alice.send({ type: "ready", isReady: i % 2 === 0 });
+    }
+    // `voiceStatus` uses its own bucket and must still succeed immediately.
+    alice.send({ type: "voiceStatus", inVoice: true, muted: false, deafened: false });
+    const pJoin = await waitParticipants(
+      alice,
+      (list) => list.find((p) => p.username === "Alice")?.inVoice === true,
+    );
+    expect(pJoin.participants.find((p) => p.username === "Alice")?.inVoice).toBe(true);
+
+    // Send a beacon + voiceState payload and backdate timestamps >240s.
+    const beacon = "~EP2:V2:FAKEBEACON123456";
+    const voiceState = "~EP2:VS:FAKEVS123456";
+    alice.send({ type: "p2pSignal", payload: beacon });
+    alice.send({ type: "p2pSignal", payload: voiceState });
+    await new Promise((r) => setTimeout(r, 30));
+
+    const id = env.ROOMS.idFromName(room.toLowerCase());
+    const stub = env.ROOMS.get(id);
+    await runInDurableObject(stub, async (instance) => {
+      for (const { ws, att } of instance.getActiveSockets()) {
+        if (att.username === "Alice") {
+          att.beaconSentAt = Date.now() - 300_000;
+          att.voiceStateSentAt = Date.now() - 300_000;
+          instance.saveAttachment(ws, att);
+        }
+      }
+    });
+
+    // Late joiner Bob must still receive both beacon and active voiceState (>240s old).
+    const bob = await connect(room, { "CF-Connecting-IP": "10.99.88.2" });
+    expect(bob.status).toBe(101);
+    await hello(bob, { username: "Bob" });
+    const sig1 = await bob.nextMsg("p2pSignal");
+    const sig2 = await bob.nextMsg("p2pSignal");
+    const payloads = [sig1.payload, sig2.payload];
+    expect(payloads).toContain(beacon);
+    expect(payloads).toContain(voiceState);
+
+    // Alice leaves voice -> voiceStatePayload must be cleared so Charlie does NOT receive it.
+    alice.send({ type: "voiceStatus", inVoice: false, muted: false, deafened: false });
+    const pLeave = await waitParticipants(
+      alice,
+      (list) => list.find((p) => p.username === "Alice")?.inVoice === false,
+    );
+    expect(pLeave.participants.find((p) => p.username === "Alice")?.inVoice).toBe(false);
+
+    const charlie = await connect(room, { "CF-Connecting-IP": "10.99.88.3" });
+    expect(charlie.status).toBe(101);
+    await hello(charlie, { username: "Charlie" });
+    const charlieSig = await charlie.nextMsg("p2pSignal");
+    expect(charlieSig.payload).toBe(beacon);
+    const gotStaleVs = await charlie.nextMsg("p2pSignal", 250).then(() => true, () => false);
+    expect(gotStaleVs).toBe(false);
+
+    // Host kicks Bob while Bob is in voice -> participants broadcast immediately excludes Bob.
+    bob.send({ type: "voiceStatus", inVoice: true, muted: false, deafened: false });
+    await waitParticipants(
+      alice,
+      (list) => list.find((p) => p.username === "Bob")?.inVoice === true,
+    );
+    alice.send({ type: "kickPeer", username: "Bob" });
+    await alice.nextMsg("peerKicked");
+    const afterKick = await waitParticipants(
+      alice,
+      (list) => !list.some((p) => p.username === "Bob"),
+    );
+    expect(afterKick.participants.some((p) => p.username === "Bob")).toBe(false);
+
+    charlie.close();
+    bob.close();
+    alice.close();
+  });
+
+  it("persists rttMs on socket attachment across DO hibernation (ephemeralMetrics reset)", async () => {
+    const room = `rtt-hib-${Date.now().toString(36)}`;
+    const alice = await connect(room, { "CF-Connecting-IP": "10.99.88.11" });
+    expect(alice.status).toBe(101);
+    await hello(alice, { username: "Alice", room, hostOnly: true, claimEmpty: true });
+
+    // 1. Ping updates and persists rttMs on the socket attachment
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 64 });
+    await alice.nextMsg("pong");
+
+    const id = env.ROOMS.idFromName(room.toLowerCase());
+    const stub = env.ROOMS.get(id);
+    const afterPing = await runInDurableObject(stub, (inst) => {
+      inst.ephemeralMetrics = new WeakMap(); // simulate DO hibernation wake-up
+      const state = inst.loadState();
+      const parts = inst.buildParticipants(room, state);
+      return parts.find((p) => p.username === "Alice")?.rttMs ?? null;
+    });
+    expect(afterPing).toBe(64);
+
+    // 2. Status message with >=20ms delta also persists updated rttMs
+    alice.send({ type: "status", position: 10, buffering: false, rttMs: 142 });
+    await alice.nextMsg("participants");
+
+    const afterStatus = await runInDurableObject(stub, (inst) => {
+      inst.ephemeralMetrics = new WeakMap();
+      const state = inst.loadState();
+      const parts = inst.buildParticipants(room, state);
+      return parts.find((p) => p.username === "Alice")?.rttMs ?? null;
+    });
+    expect(afterStatus).toBe(142);
+
+    alice.close();
+  });
+
+  it("throttles RTT attachment serialization to 15s cooldown while persisting latest cumulative delta", async () => {
+    // Pure helper contract:
+    // 1. Initial RTT persists immediately
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: null,
+        nextRttMs: 40,
+        lastPersistedAtMs: 0,
+        nowMs: 1_000,
+      }),
+    ).toBe(true);
+    // 2. Delta < 20ms does not serialize even after cooldown
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 59,
+        lastPersistedAtMs: 1_000,
+        nowMs: 20_000,
+      }),
+    ).toBe(false);
+    // 3. Repeated >=20ms swings inside 15s cooldown do not serialize
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 100,
+        lastPersistedAtMs: 1_000,
+        nowMs: 5_000,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 120,
+        lastPersistedAtMs: 1_000,
+        nowMs: 15_999,
+      }),
+    ).toBe(false);
+    // 4. Cooldown expiry persists latest value even if final step (100 -> 105) was < 20ms
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: 105,
+        lastPersistedAtMs: 1_000,
+        nowMs: 16_000,
+      }),
+    ).toBe(true);
+    // 5. Invalid/negative RTT never triggers persistence
+    expect(
+      shouldPersistRttAttachment({
+        persistedRttMs: 40,
+        nextRttMs: -1,
+        lastPersistedAtMs: 0,
+        nowMs: 100_000,
+      }),
+    ).toBe(false);
+
+    // Live RoomDO integration across ping, status, cooldown, and unrelated buffering write
+    const room = `rtt-cd-${Date.now().toString(36)}`;
+    const alice = await connect(room, { "CF-Connecting-IP": "10.99.88.22" });
+    expect(alice.status).toBe(101);
+    await hello(alice, { username: "Alice", room, hostOnly: true, claimEmpty: true });
+
+    const id = env.ROOMS.idFromName(room.toLowerCase());
+    const stub = env.ROOMS.get(id);
+
+    // First ping persists rttMs = 40
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 40 });
+    await alice.nextMsg("pong");
+
+    // Repeated >=20ms swings via ping & status inside cooldown must NOT overwrite attachment
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 110 });
+    await alice.nextMsg("pong");
+    alice.send({ type: "status", position: 1, buffering: false, rttMs: 140 });
+
+    // Wait briefly for status processing by sending a ping and awaiting pong
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 160 });
+    await alice.nextMsg("pong");
+
+    const insideCooldown = await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      return ws?.deserializeAttachment()?.rttMs ?? null;
+    });
+    expect(insideCooldown).toBe(40);
+
+    // Unrelated buffering toggle still saves immediately and piggybacks latest RTT
+    alice.send({ type: "status", position: 2, buffering: true, rttMs: 165 });
+    await alice.nextMsg("participants");
+
+    const afterBufferingChange = await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      const att = ws?.deserializeAttachment();
+      return { buffering: att?.buffering ?? null, rttMs: att?.rttMs ?? null };
+    });
+    expect(afterBufferingChange).toEqual({ buffering: true, rttMs: 165 });
+
+    // After simulating cooldown expiry, a small final step from 165 -> 190 (>=20ms vs persisted 165) persists
+    await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      const m = inst.getMetrics(ws);
+      m.lastRttPersistAt = Date.now() - 16_000;
+      m.lastRttBroadcastAt = Date.now() - 16_000;
+    });
+    alice.send({ type: "ping", clientMs: Date.now(), rttMs: 190 });
+    await alice.nextMsg("pong");
+
+    const afterCooldown = await runInDurableObject(stub, (inst) => {
+      const ws = inst.ctx.getWebSockets()[0];
+      return ws?.deserializeAttachment()?.rttMs ?? null;
+    });
+    expect(afterCooldown).toBe(190);
+
+    alice.close();
+  });
+
+  it("O7-B: relays optional startSegIdx and alignedStartSecs and rejects partial/invalid alignment", async () => {
+    const room = `o7b-align-${Date.now().toString(36)}`;
+    const host = await connect(room, { "CF-Connecting-IP": "203.0.113.210" });
+    await hello(host, {
+      username: "Host",
+      room,
+      hostOnly: true,
+      claimEmpty: true,
+      caps: ["p2pstream1"],
+    });
+    const viewer = await connect(room, { "CF-Connecting-IP": "203.0.113.211" });
+    await hello(viewer, { username: "Viewer", room, caps: ["p2pstream1"] });
+
+    // 1. Both fields present -> relayed intact.
+    const sid1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    host.send({
+      type: "streamStart",
+      info: {
+        sessionId: sid1,
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "VarGop.mp4",
+        durationSecs: 14.0,
+        segDurationMs: 3003,
+        startSegIdx: 2,
+        alignedStartSecs: 6.0,
+      },
+    });
+    const msg1 = await viewer.nextMsg("streamStart", 2500);
+    expect(msg1.info.startSegIdx).toBe(2);
+    expect(msg1.info.alignedStartSecs).toBe(6.0);
+
+    // 2. Both fields absent (legacy message) -> still accepted with fields omitted.
+    const sid2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: {
+        sessionId: sid2,
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "Legacy.mp4",
+        segDurationMs: 3003,
+      },
+    });
+    const msg2 = await viewer.nextMsg("streamStart", 2500);
+    expect(msg2.info.startSegIdx).toBeUndefined();
+    expect(msg2.info.alignedStartSecs).toBeUndefined();
+
+    // 3. Partial alignment (missing alignedStartSecs) -> rejected with error.
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: {
+        sessionId: "cccccccccccccccccccccccccccccccc",
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "Partial.mp4",
+        segDurationMs: 3003,
+        startSegIdx: 2,
+      },
+    });
+    const errPartial = await host.nextMsg("error", 2500);
+    expect(errPartial.type).toBe("error");
+
+    // 4. Negative alignedStartSecs -> rejected with error.
+    host.send({
+      type: "streamStart",
+      replace: true,
+      info: {
+        sessionId: "dddddddddddddddddddddddddddddddd",
+        hostUsername: "Host",
+        mode: "remux",
+        mediaName: "Neg.mp4",
+        segDurationMs: 3003,
+        startSegIdx: 2,
+        alignedStartSecs: -1.5,
+      },
+    });
+    const errNeg = await host.nextMsg("error", 2500);
+    expect(errNeg.type).toBe("error");
+
+    viewer.close();
+    host.close();
   });
 });

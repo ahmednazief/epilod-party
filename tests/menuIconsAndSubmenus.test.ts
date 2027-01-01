@@ -165,6 +165,7 @@ test("All remaining app and installer controls use dedicated custom crystal icon
     path.normalize("src/components/ui/MenuIcons.tsx"),
     path.normalize("src/components/ui/PlayerIcons.tsx"),
     path.normalize("src/components/ui/ProfileAvatar.tsx"),
+    path.normalize("src/components/ui/RoomNameEmoji.tsx"),
     path.normalize("src/components/ui/avatar/AvatarCustomizerStudio.tsx"),
     path.normalize("installer/src/components/InstallerIcons.tsx"),
   ]);
@@ -265,7 +266,7 @@ test("Rounded floating menus clip corners with overflow-hidden shells and scroll
 
   const selectMenu = readRepoFile("src/components/ui/SelectMenu.tsx");
   assert.doesNotMatch(selectMenu, /ep-glass-submenu[^"]*overflow-y-auto/);
-  assert.match(selectMenu, /ep-glass-submenu fixed z-\[80\] overflow-hidden rounded-2xl py-2 flex flex-col/);
+  assert.match(selectMenu, /ep-glass-submenu fixed z-\[132\] overflow-hidden rounded-2xl py-2 flex flex-col/);
   assert.match(selectMenu, /ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-1\.5/);
 
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
@@ -311,7 +312,8 @@ test("Close series/video action lives in the right-click context menu instead of
 
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
   assert.equal(watchRoom.includes('id: "close-media"'), true);
-  assert.equal(watchRoom.includes('hasFolderEpisodes ? "Close Series" : "Close Video"'), true);
+  assert.equal(watchRoom.includes("Close Series"), true);
+  assert.equal(watchRoom.includes("Close Video"), true);
 });
 
 test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer menu distinct icons, and frosted date pills", async () => {
@@ -349,13 +351,32 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
     assert.equal(topEdge.resolvedPlacement, "bottom");
     assert.equal(topEdge.top, 45);
 
+    // Multi-line tooltip threshold (minSpace=88) flips near top edge and stays "top" when clear
+    const multiFlip = tipMod.computeGlassHoverTipCoords({ left: 100, width: 32, top: 60, bottom: 88 }, 720, "top", true, 88);
+    assert.equal(multiFlip.resolvedPlacement, "bottom");
+    const multiClear = tipMod.computeGlassHoverTipCoords({ left: 100, width: 32, top: 120, bottom: 148 }, 720, "top", true, 88);
+    assert.equal(multiClear.resolvedPlacement, "top");
+
     // Horizontal clamping prevents left/right viewport overflow
     assert.equal(tipMod.computeGlassHoverTipNudgeX(20, 120, 1280), 52); // minCenter=72 -> +52
     assert.equal(tipMod.computeGlassHoverTipNudgeX(1265, 120, 1280), -57); // maxCenter=1208 -> -57
     assert.equal(tipMod.computeGlassHoverTipNudgeX(640, 120, 1280), 0);
+
+    // Bottom-placed tooltips shift right past the cursor while still clamping inside viewport
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(640, 120, 1280, 12, "bottom"), 66);
+    assert.equal(tipMod.computeGlassHoverTipNudgeX(1240, 120, 1280, 12, "bottom"), -32);
   } finally {
     fs.rmSync(outDir, { recursive: true, force: true });
   }
+
+  const homeScreen = readRepoFile("src/components/HomeScreen.tsx");
+  const globeIdx = homeScreen.indexOf("<AppGlobeIcon");
+  assert.ok(globeIdx > 0, "Language toggle AppGlobeIcon must exist in HomeScreen.tsx");
+  const tipStart = homeScreen.lastIndexOf("<GlassHoverTip", globeIdx);
+  const tipEnd = homeScreen.indexOf("</GlassHoverTip>", globeIdx);
+  assert.ok(tipStart > 0 && tipEnd > globeIdx, "Language toggle must be wrapped in GlassHoverTip");
+  const globeSlice = homeScreen.slice(tipStart, tipEnd);
+  assert.equal(globeSlice.includes("title={"), false, "Language toggle must not use native title tooltip");
 
   const tipSource = readRepoFile("src/components/ui/GlassHoverTip.tsx");
   assert.equal(tipSource.includes('placement = "top"'), true);
@@ -374,7 +395,7 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
   const friendsDrawer = readRepoFile("src/components/FriendsDrawer.tsx");
   const removeIdx = friendsDrawer.indexOf("Remove friend");
   assert.ok(removeIdx > 0, "Remove friend button must exist in FriendsDrawer.tsx");
-  const peerMenuSlice = friendsDrawer.slice(Math.max(0, removeIdx - 1400), removeIdx + 1200);
+  const peerMenuSlice = friendsDrawer.slice(Math.max(0, removeIdx - 2200), removeIdx + 2200);
   assert.equal(peerMenuSlice.includes("Clear chat"), true);
   assert.equal(peerMenuSlice.includes("<AppTrashIcon"), true);
   assert.equal(peerMenuSlice.includes("<AppUserRemoveIcon"), true);
@@ -388,6 +409,6 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
   const css = readRepoFile("src/styles/globals.css");
   const dayPillMatch = css.match(/\.ep-chat-day-pill[\s\S]*?\}/);
   assert.ok(dayPillMatch, ".ep-chat-day-pill rule must exist in src/styles/globals.css");
-  assert.equal(dayPillMatch[0].includes("rgba(18, 16, 28, 0.72)"), true);
-  assert.equal(dayPillMatch[0].includes("backdrop-filter: blur(14px) saturate(160%)"), true);
+  assert.equal(dayPillMatch[0].includes("rgba(16, 16, 28, 0.56)"), true);
+  assert.equal(dayPillMatch[0].includes("backdrop-filter: blur(18px) saturate(185%)"), true);
 });

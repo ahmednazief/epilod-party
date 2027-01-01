@@ -1,0 +1,10 @@
+{
+  "schema_version": "1.0",
+  "state": "pending",
+  "active_task_id": null,
+  "last_task_id": "task-20261214-011",
+  "last_status": "completed",
+  "started_at": "2026-12-14T14:37:00+02:00",
+  "updated_at": "2026-12-14T14:45:00+02:00",
+  "notes": "Task-011 reviewed with two remaining test assertion gaps. Submitted task-20261214-012 to assert the complete stable voice config DTO and explicitly observe no unhandled rejection; test-only scope."
+}

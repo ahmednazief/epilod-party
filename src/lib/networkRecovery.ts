@@ -289,7 +289,11 @@ export interface TargetSocketSchedulerDeps {
   onMessage: (id: string, data: unknown) => void;
   onOpenCountChange?: (openCount: number) => void;
   retryDelayMs?: number;
+  maxRetryDelayMs?: number;
+  sustainedOpenMs?: number;
   pingIntervalMs?: number;
+  nowFn?: () => number;
+  randomFn?: () => number;
   setTimeoutFn?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void;
   setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
@@ -297,8 +301,12 @@ export interface TargetSocketSchedulerDeps {
 }
 
 export function createTargetSocketManager(deps: TargetSocketSchedulerDeps) {
-  const retryDelayMs = deps.retryDelayMs ?? 2_500;
+  const baseRetryDelayMs = Math.max(250, deps.retryDelayMs ?? 3_000);
+  const maxRetryDelayMs = Math.max(baseRetryDelayMs, deps.maxRetryDelayMs ?? 120_000);
+  const sustainedOpenMs = Math.max(0, deps.sustainedOpenMs ?? 10_000);
   const pingIntervalMs = deps.pingIntervalMs ?? 25_000;
+  const nowFn = deps.nowFn ?? (() => Date.now());
+  const randomFn = deps.randomFn ?? (() => Math.random());
   const setTimeoutFn = deps.setTimeoutFn ?? ((cb, ms) => window.setTimeout(cb, ms));
   const clearTimeoutFn = deps.clearTimeoutFn ?? ((id) => window.clearTimeout(id));
   const setIntervalFn = deps.setIntervalFn ?? ((cb, ms) => window.setInterval(cb, ms));
@@ -308,6 +316,14 @@ export function createTargetSocketManager(deps: TargetSocketSchedulerDeps) {
   const sockets = new Map<string, WatchSocketLike>();
   const pingTimers = new Map<string, ReturnType<typeof setInterval>>();
   const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const retryAttempts = new Map<string, number>();
+  const openedAtMap = new Map<string, number>();
+
+  const computeBackoffDelayMs = (attempt: number) => {
+    const exp = Math.min(maxRetryDelayMs, baseRetryDelayMs * Math.pow(2, Math.max(0, attempt)));
+    const jitterFactor = 0.75 + Math.max(0, Math.min(1, randomFn())) * 0.5;
+    return Math.round(exp * jitterFactor);
+  };
 
   const updateWatchCount = () => {
     let openCount = 0;
@@ -349,6 +365,7 @@ export function createTargetSocketManager(deps: TargetSocketSchedulerDeps) {
   const closeAllSockets = () => {
     for (const id of [...sockets.keys(), ...retryTimers.keys(), ...pingTimers.keys()]) {
       clearSocketResources(id);
+      openedAtMap.delete(id);
     }
     deps.onOpenCountChange?.(0);
   };
@@ -358,13 +375,21 @@ export function createTargetSocketManager(deps: TargetSocketSchedulerDeps) {
     clearSocketResources(id);
 
     const scheduleReconnect = () => {
+      const openedAt = openedAtMap.get(id);
+      openedAtMap.delete(id);
+      if (openedAt !== undefined && nowFn() - openedAt >= sustainedOpenMs) {
+        retryAttempts.set(id, 0);
+      }
       clearSocketResources(id);
       if (disposed || !deps.isVisible()) return;
       if (retryTimers.has(id)) return;
+      const attempt = retryAttempts.get(id) ?? 0;
+      retryAttempts.set(id, Math.min(attempt + 1, 10));
+      const delayMs = computeBackoffDelayMs(attempt);
       const retryId = setTimeoutFn(() => {
         retryTimers.delete(id);
         openTargetSocket(id, wsUrl);
-      }, retryDelayMs);
+      }, delayMs);
       retryTimers.set(id, retryId);
     };
 
@@ -374,6 +399,7 @@ export function createTargetSocketManager(deps: TargetSocketSchedulerDeps) {
 
       ws.onopen = () => {
         if (disposed) return;
+        openedAtMap.set(id, nowFn());
         updateWatchCount();
         const timer = setIntervalFn(() => {
           if (ws.readyState === 1) {

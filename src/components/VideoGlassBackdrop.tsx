@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   getLastCapturedBackdropFrame,
   mpvBackdropFrame,
@@ -323,8 +323,8 @@ void main() {
   vec2 chromaShiftPx = normal * (rimPower * clamp(bezelThickness * 0.22, 1.2, 3.2) * chromaScale);
 
   // Smooth C2 dual-zone blur: menus use a slightly deeper 18px frosted interior (90% glass intensity)
-  float interiorBlur = u_isPlaybar > 0.5 ? 17.5 : (u_isSheet > 0.5 ? 18.0 : 11.0);
-  float rimBlur = u_isPlaybar > 0.5 ? 3.8 : (u_isSheet > 0.5 ? 4.0 : 2.2);
+  float interiorBlur = u_isPlaybar > 0.5 ? 17.5 : (u_isSheet > 0.5 ? 18.0 : 15.5);
+  float rimBlur = u_isPlaybar > 0.5 ? 3.8 : (u_isSheet > 0.5 ? 4.0 : 2.6);
   float blurRadiusPx = mix(interiorBlur, rimBlur, lensCurve);
 
   vec3 glassRgb = sampleBlurredVideo(sampleCenterPx, blurRadiusPx, chromaShiftPx);
@@ -345,7 +345,7 @@ void main() {
     ? playbarScrim
     : (u_isSheet > 0.5
         ? mix(0.60, 0.70, u_sceneLuma)
-        : mix(0.32, 0.44, u_sceneLuma));
+        : mix(0.38, 0.50, u_sceneLuma));
   float rimTranslucency = exp(-distInside * 0.95) * (u_isPlaybar > 0.5 ? (0.85 * (1.0 - solidDampen * 0.6)) : (u_isSheet > 0.5 ? 0.90 : 1.0));
   float effectiveScrim = baseScrim * (1.0 - rimTranslucency * 0.42);
   vec3 bodyColor = mix(toneMapped, obsidianTint, effectiveScrim);
@@ -563,6 +563,53 @@ export function VideoGlassBackdrop({
   const playBarOpacity = useAppStore((s) => s.playBarOpacity);
   const playBarOpacityRef = useRef(playBarOpacity);
   playBarOpacityRef.current = playBarOpacity;
+  const [hasDynamicRegion, setHasDynamicRegion] = useState(false);
+  const effectiveVisible = visible || hasDynamicRegion;
+
+  // Auto-wake WebGL2 glass when any dynamic [data-glass-region] surface (toast, profile card,
+  // tooltip, menu) mounts over video while WatchRoom's static backdropPresence is false.
+  useEffect(() => {
+    if (!active || visible) {
+      setHasDynamicRegion(false);
+      return;
+    }
+    const checkHasStageRegion = () => {
+      const els = document.querySelectorAll<HTMLElement>("[data-glass-region]");
+      for (let i = 0; i < els.length; i += 1) {
+        const el = els[i];
+        if (el.closest(".ep-scrubber") || el.closest('[data-docked-sidebar="true"]')) {
+          continue;
+        }
+        if (computeRegionPlacement(el).alpha > 0.01) {
+          return true;
+        }
+      }
+      return false;
+    };
+    let rafId = 0;
+    const sync = () => {
+      if (rafId) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = 0;
+        const found = checkHasStageRegion();
+        setHasDynamicRegion((prev) => (prev === found ? prev : found));
+      });
+    };
+    setHasDynamicRegion(checkHasStageRegion());
+    const obs = new MutationObserver(sync);
+    obs.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-glass-region"],
+    });
+    window.addEventListener("ep:glass-layout", sync);
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      obs.disconnect();
+      window.removeEventListener("ep:glass-layout", sync);
+    };
+  }, [active, visible]);
 
   const ensureWebGlContext = (canvas: HTMLCanvasElement): WebGlGlassContext | null => {
     const needsReinit =
@@ -655,7 +702,7 @@ export function VideoGlassBackdrop({
     const frameRgba = frame?.rgba;
     const wgl = webglRef.current;
 
-    if (!active || !visible || !frame || !frameRgba) {
+    if (!active || !effectiveVisible || !frame || !frameRgba) {
       if (typeof document !== "undefined") {
         delete document.documentElement.dataset.webglGlass;
       }
@@ -674,7 +721,7 @@ export function VideoGlassBackdrop({
     }
 
     const regions = Array.from(document.querySelectorAll<HTMLElement>("[data-glass-region]")).filter(
-      (el) => !el.closest(".ep-scrubber"),
+      (el) => !el.closest(".ep-scrubber") && !el.closest('[data-docked-sidebar="true"]'),
     );
     if (regions.length === 0) {
       if (typeof document !== "undefined") {
@@ -684,6 +731,12 @@ export function VideoGlassBackdrop({
         wgl.gl.viewport(0, 0, pw, ph);
         wgl.gl.clearColor(0, 0, 0, 0);
         wgl.gl.clear(wgl.gl.COLOR_BUFFER_BIT);
+      } else {
+        const ctx = canvas.getContext("2d");
+        if (ctx) {
+          ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+          ctx.clearRect(0, 0, w, h);
+        }
       }
       return;
     }
@@ -985,7 +1038,7 @@ export function VideoGlassBackdrop({
     };
     const onPointerMove = (e: PointerEvent) => {
       mousePosRef.current = { x: e.clientX, y: e.clientY };
-      if (!active || !visible || !latestFrameRef.current || pointerRaf) return;
+      if (!active || !effectiveVisible || !latestFrameRef.current || pointerRaf) return;
       const nearNow = isNearAnyGlassRegion(e.clientX, e.clientY);
       if (!nearNow && !wasNearGlass) return;
       wasNearGlass = nearNow;
@@ -1002,19 +1055,19 @@ export function VideoGlassBackdrop({
         delete document.documentElement.dataset.webglGlass;
       }
     };
-  }, [active, visible]);
+  }, [active, effectiveVisible]);
 
   useEffect(() => {
-    if (active && visible && latestFrameRef.current) {
+    if (active && effectiveVisible && latestFrameRef.current) {
       paintRegionsRef.current();
     }
-  }, [active, visible, playBarOpacity]);
+  }, [active, effectiveVisible, playBarOpacity]);
 
   useEffect(() => {
-    isPausedCaptureActiveRef.current = active && visible && !playing;
+    isPausedCaptureActiveRef.current = active && effectiveVisible && !playing;
     captureQueuedRef.current = false;
 
-    if (!active || !visible) {
+    if (!active || !effectiveVisible) {
       requestPausedCaptureRef.current = () => undefined;
       if (!active) {
         latestFrameRef.current = null;
@@ -1154,12 +1207,12 @@ export function VideoGlassBackdrop({
       if (settleTimer !== null) window.clearTimeout(settleTimer);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, [active, visible, playing]);
+  }, [active, effectiveVisible, playing]);
 
   useEffect(() => {
     if (lastPausedKeyRef.current === pausedRefreshKey) return;
     lastPausedKeyRef.current = pausedRefreshKey;
-    if (!active || !visible || playing) return;
+    if (!active || !effectiveVisible || playing) return;
     const timerId = window.setTimeout(() => {
       if (!document.hidden) {
         requestPausedCaptureRef.current(false);
@@ -1168,10 +1221,10 @@ export function VideoGlassBackdrop({
     return () => {
       window.clearTimeout(timerId);
     };
-  }, [active, visible, playing, pausedRefreshKey]);
+  }, [active, effectiveVisible, playing, pausedRefreshKey]);
 
   useEffect(() => {
-    if (!active || !visible) {
+    if (!active || !effectiveVisible) {
       paintRegionsRef.current();
       return;
     }
@@ -1297,7 +1350,7 @@ export function VideoGlassBackdrop({
       window.removeEventListener("ep:glass-layout", triggerTrack);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [active, visible, layoutKey]);
+  }, [active, effectiveVisible, layoutKey]);
 
   return (
     <canvas

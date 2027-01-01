@@ -2,9 +2,12 @@ import { memo, useEffect, useMemo } from "react";
 import {
   mpvSetAspectMode,
   mpvSetAudioDelay,
+  mpvSetPause,
   mpvSetSpeed,
+  mpvSetStreamShaders,
   mpvSetVolume,
   safeMpvCall,
+  streamViewerSetAudioOnly,
   type AspectMode,
 } from "../lib/mpv";
 import {
@@ -23,13 +26,25 @@ import {
   toggleMutePlayback,
 } from "../lib/playerActions";
 import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
+import { resolveEffectiveUsername } from "../lib/syncController";
+import { syncSendPartyBrb, syncSetPartySpeed, syncUserPause } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { buildAudioTrackOptions } from "../lib/tracks";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
-import { AppCheckIcon, AppLockIcon, AppRepeatIcon, AppVoiceWaveIcon } from "./ui/AppIcons";
+import { useI18n } from "../i18n";
+import {
+  AppCheckIcon,
+  AppLockIcon,
+  AppRepeatIcon,
+  AppStreamAnimeIcon,
+  AppStreamAudioSubIcon,
+  AppStreamSharpenIcon,
+  AppVoiceWaveIcon,
+} from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { PlayerVolumeIcon } from "./ui/PlayerIcons";
@@ -47,7 +62,16 @@ const FRAME_PILLS: ReadonlyArray<{ value: AspectMode; label: string }> = [
 ];
 
 export const PlaybackPanel = memo(function PlaybackPanel() {
+  const { dir, locale, t } = useI18n();
+  const isAr = locale === "ar";
   const loaded = usePlayerStore((s) => s.loaded);
+  const streamRole = useStreamStore((s) => s.role);
+  const shaderCasFsr = useStreamStore((s) => s.shaderCasFsr);
+  const shaderAnime4k = useStreamStore((s) => s.shaderAnime4k);
+  const audioOnlyEmergency = useStreamStore((s) => s.audioOnlyEmergency);
+  const setShaderCasFsr = useStreamStore((s) => s.setShaderCasFsr);
+  const setShaderAnime4k = useStreamStore((s) => s.setShaderAnime4k);
+  const setAudioOnlyEmergency = useStreamStore((s) => s.setAudioOnlyEmergency);
   const muted = usePlayerStore((s) => s.muted);
   const volume = usePlayerStore((s) => s.volume);
   const dialogueBoost = usePlayerStore((s) => s.dialogueBoost);
@@ -107,10 +131,39 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const currentAudioVal = selectedAudio ? String(selectedAudio.id) : "none";
   const syncedSpeedLabel =
     Math.abs(timelineScale - 1.0) > 0.001 ? `${timelineScale.toFixed(3)}×` : "1.0×";
+  const partySpeed = useSyncStore((s) => s.partySpeed);
+  const partyBrb = useSyncStore((s) => s.partyBrb);
+  const roomControl = useSyncStore((s) => s.roomControl);
+  const canControlPartySpeed =
+    !syncConnected ||
+    !roomControl.hostControlActive ||
+    roomControl.localIsHost ||
+    roomControl.localIsAdmin;
 
   const handleSpeedClick = (nextSpeed: number) => {
+    if (syncConnected) {
+      if (!canControlPartySpeed) {
+        pushNote(
+          "info",
+          isAr
+            ? `المضيف أو المشرف فقط يمكنه تغيير سرعة الغرفة (${partySpeed.toFixed(2)}×).`
+            : `Only the host or an admin can change Party Speed (${partySpeed.toFixed(2)}×).`,
+        );
+        return;
+      }
+      useSyncStore.getState().setPartySpeed(nextSpeed);
+      setSpeed(nextSpeed);
+      safeMpvCall(mpvSetSpeed(nextSpeed * timelineScale), "mpvSetSpeed");
+      void syncSetPartySpeed(nextSpeed).catch(() => {});
+      return;
+    }
     if (!canChangePlaybackSpeed(syncConnected, nextSpeed, timelineScale)) {
-      pushNote("info", `Playback speed stays synced at ${syncedSpeedLabel} while watching with peers.`);
+      pushNote(
+        "info",
+        isAr
+          ? `تبقى سرعة التشغيل متزامنة على ${syncedSpeedLabel} أثناء المشاهدة مع الآخرين.`
+          : `Playback speed stays synced at ${syncedSpeedLabel} while watching with peers.`,
+      );
       return;
     }
     setSpeed(nextSpeed);
@@ -118,28 +171,30 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   };
 
   return (
-    <div role="menu" aria-label="Audio and playback options" className="flex flex-col gap-4">
+    <div dir={dir} role="menu" aria-label={isAr ? "خيارات الصوت والتشغيل" : "Audio and playback options"} className="flex flex-col gap-4">
       <button
         type="button"
         role="menuitemcheckbox"
         aria-checked={muted}
         onClick={() => toggleMutePlayback()}
-        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs text-primary/95 hover:text-white cursor-pointer"
+        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer"
       >
         <span className="flex items-center gap-3 min-w-0">
           <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
             <PlayerVolumeIcon muted={muted} size={14} />
           </span>
-          <span className="truncate">Mute Audio</span>
+          <span className="truncate">{isAr ? "كتم الصوت" : "Mute Audio"}</span>
         </span>
         <GlassSwitchTrack checked={muted} size="sm" />
       </button>
 
       <div className="px-3 flex items-center gap-2.5">
-        <span className="text-[11px] font-medium text-secondary shrink-0">Volume</span>
+        <span className="text-[11px] font-medium text-secondary shrink-0">
+          {isAr ? "الصوت" : "Volume"}
+        </span>
         <Scrubber
           className="flex-1"
-          ariaLabel="Playback volume"
+          ariaLabel={isAr ? "مستوى الصوت" : "Playback volume"}
           value={muted ? 0 : volume}
           min={0}
           max={130}
@@ -162,27 +217,31 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             safeMpvCall(mpvSetVolume(rounded), "mpvSetVolume");
           }}
         />
-        <span className="num text-[11px] font-medium text-white/60 w-9 text-right shrink-0">
+        <span className="num text-[11px] font-medium text-white/60 w-9 text-end shrink-0">
           {muted ? "0%" : `${Math.round(volume)}%`}
         </span>
       </div>
 
       <GlassHoverTip
-        label="Dialogue Boost · Night Mode"
-        detail="Balances quiet speech and loud action (dynaudnorm)"
+        label={isAr ? "تعزيز الحوار · الوضع الليلي" : "Dialogue Boost · Night Mode"}
+        detail={
+          isAr
+            ? "يوازن بين الحوار الهادئ ومشاهد الحركة العالية (dynaudnorm)"
+            : "Balances quiet speech and loud action (dynaudnorm)"
+        }
       >
         <button
           type="button"
           role="menuitemcheckbox"
           aria-checked={dialogueBoost}
           onClick={() => toggleDialogueBoost()}
-          className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs text-primary/95 hover:text-white cursor-pointer"
+          className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer"
         >
           <span className="flex items-center gap-3 min-w-0">
             <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
               <AppVoiceWaveIcon active={dialogueBoost} size={14} />
             </span>
-            <span className="truncate">Dialogue Boost</span>
+            <span className="truncate">{isAr ? "تعزيز الحوار" : "Dialogue Boost"}</span>
           </span>
           <GlassSwitchTrack checked={dialogueBoost} size="sm" />
         </button>
@@ -190,17 +249,17 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Audio Track</span>
+          <span>{isAr ? "مسار الصوت" : "Audio Track"}</span>
           {loaded && (
             <span className="num text-white/40">
-              {muted ? "Muted" : audioCount}
+              {muted ? (isAr ? "مكتوم" : "Muted") : audioCount}
             </span>
           )}
         </div>
 
         {!loaded ? (
           <div className="px-3 py-1.5 text-xs text-muted">
-            Open a video to switch audio tracks
+            {isAr ? "افتح فيديو لتبديل مسار الصوت" : "Open a video to switch audio tracks"}
           </div>
         ) : (
           <div className="ep-menu-scroll max-h-40 overflow-y-auto overflow-x-hidden pr-1 space-y-1.5">
@@ -209,8 +268,14 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               const t = opt.track;
               const primaryLabel = t
                 ? t.title?.trim() ||
-                  (t.lang ? `${t.lang.trim().toUpperCase()} Audio` : `Audio Track ${t.id}`)
-                : "Mute / Off";
+                  (t.lang
+                    ? isAr
+                      ? `صوت ${t.lang.trim().toUpperCase()}`
+                      : `${t.lang.trim().toUpperCase()} Audio`
+                    : isAr
+                      ? `مسار صوت ${t.id}`
+                      : `Audio Track ${t.id}`)
+                : (isAr ? "مكتوم / إيقاف" : "Mute / Off");
               const metaTags: string[] = [];
               if (t?.title?.trim() && t.lang?.trim()) {
                 metaTags.push(t.lang.trim().toUpperCase());
@@ -229,7 +294,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
                     const aid = opt.value === "none" ? null : Number(opt.value);
                     selectAudioTrackOption(aid);
                   }}
-                  className={`ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs cursor-pointer ${
+                  className={`ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs cursor-pointer ${
                     active ? "text-white font-medium" : "text-primary/90 hover:text-white"
                   }`}
                 >
@@ -259,45 +324,114 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Playback Speed</span>
+          <span>
+            {syncConnected
+              ? (isAr ? "سرعة الغرفة" : "Party Speed")
+              : (isAr ? "سرعة التشغيل" : "Playback Speed")}
+          </span>
           {syncConnected && (
             <GlassHoverTip
-              label="Speed locked to room"
-              detail="Watch parties stay synced at 1× (or matched FPS)"
+              label={
+                canControlPartySpeed
+                  ? isAr
+                    ? "سرعة غرفة متزامنة"
+                    : "Synced Party Speed"
+                  : isAr
+                    ? "السرعة مقفلة على المضيف"
+                    : "Speed locked to host"
+              }
+              detail={
+                canControlPartySpeed
+                  ? isAr
+                    ? "يغيّر سرعة التشغيل لجميع أعضاء الغرفة"
+                    : "Changes playback speed for everyone in the room"
+                  : isAr
+                    ? "المضيف أو المشرف فقط يمكنه تغيير سرعة الغرفة"
+                    : "Only the host or an admin can change Party Speed"
+              }
             >
               <span className="inline-flex items-center gap-1 text-accent-soft normal-case tracking-normal font-medium cursor-default">
-                <AppLockIcon size={11} />
-                Synced {Math.abs(timelineScale - 1.0) > 0.001 ? `${timelineScale.toFixed(3)}×` : "1×"}
+                {!canControlPartySpeed && <AppLockIcon size={11} />}
+                {isAr
+                  ? partySpeed === 1
+                    ? "1× متزامنة"
+                    : `${partySpeed}× متزامنة`
+                  : partySpeed === 1
+                    ? "1× Synced"
+                    : `${partySpeed}× Synced`}
               </span>
             </GlassHoverTip>
           )}
         </div>
         <SegmentedTabs
-          ariaLabel="Playback speed"
+          ariaLabel={isAr ? "سرعة التشغيل" : "Playback speed"}
           size="sm"
           fullWidth
-          value={loaded ? String(SPEED_PRESETS.find((p) => Math.abs(speed - p) < 0.01) ?? 1) : null}
+          value={loaded ? String(SPEED_PRESETS.find((p) => Math.abs((syncConnected ? partySpeed : speed) - p) < 0.01) ?? 1) : null}
           items={SPEED_PRESETS.map((preset) => ({
             value: String(preset),
             label: preset === 1 ? "1×" : `${preset}×`,
-            disabled:
-              !loaded || (syncConnected && !canChangePlaybackSpeed(true, preset, timelineScale)),
+            disabled: !loaded || (syncConnected && !canControlPartySpeed),
           }))}
           onChange={(val) => handleSpeedClick(Number(val))}
         />
+        {syncConnected && loaded && (
+          <button
+            type="button"
+            onClick={() => {
+              const cur = useSyncStore.getState().partyBrb;
+              const nextActive = !cur?.active;
+              useSyncStore.getState().setPartyBrb(
+                nextActive
+                  ? {
+                      active: true,
+                      by: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
+                      durationSecs: 300,
+                      countdownSecs: 3,
+                      endsAtMs: Date.now() + 300_000,
+                    }
+                  : null,
+              );
+              if (nextActive) {
+                const p = usePlayerStore.getState();
+                if (p.loaded && !p.paused) {
+                  p.setPaused(true);
+                  safeMpvCall(mpvSetPause(true), "brb:pause");
+                  void syncUserPause(p.positionSecs).catch(() => {});
+                }
+              } else {
+                window.dispatchEvent(new CustomEvent("epilod:brb-resume-self"));
+              }
+              void syncSendPartyBrb({
+                active: nextActive,
+                durationSecs: nextActive ? 300 : 0,
+                countdownSecs: 3,
+              }).catch(() => {});
+            }}
+            className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs text-primary/90 hover:text-white cursor-pointer"
+          >
+            <span>{isAr ? "استراحة الغرفة (5 دقائق)" : "Party Intermission (BRB 5m)"}</span>
+            <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
+          </button>
+        )}
       </div>
 
       <div className="space-y-2 px-3">
         <div className="flex items-center justify-between gap-2">
           <GlassHoverTip
-            label="Local audio offset"
-            detail="Only affects your audio (Ctrl+[ / Ctrl+])"
+            label={isAr ? "إزاحة الصوت المحلية" : "Local audio offset"}
+            detail={
+              isAr
+                ? "يؤثر على صوتك أنت فقط (Ctrl+[ / Ctrl+])"
+                : "Only affects your audio (Ctrl+[ / Ctrl+])"
+            }
           >
             <span className="text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45 cursor-default">
-              Audio Delay
+              {isAr ? "تأخير الصوت" : "Audio Delay"}
             </span>
           </GlassHoverTip>
           <span
+            dir="ltr"
             className={`text-[11px] num ${
               Math.abs(audioDelaySecs) >= 0.001 ? "text-accent-soft font-medium" : "text-muted"
             }`}
@@ -305,19 +439,19 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             {formatAudioDelayMs(audioDelaySecs)}
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div dir="ltr" className="flex items-center gap-2">
           <button
             type="button"
             disabled={!loaded || audioDelaySecs <= AUDIO_DELAY_MIN_SECS}
             onClick={() => applyAudioDelay(audioDelaySecs - AUDIO_DELAY_STEP_SECS)}
-            aria-label="Audio earlier by 50ms"
+            aria-label={isAr ? "تقديم الصوت بمقدار 50 مللي ثانية" : "Audio earlier by 50ms"}
             className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium num text-secondary hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0"
           >
             -50ms
           </button>
           <Scrubber
             className="flex-1"
-            ariaLabel="Audio delay"
+            ariaLabel={isAr ? "تأخير الصوت" : "Audio delay"}
             value={audioDelaySecs}
             min={AUDIO_DELAY_MIN_SECS}
             max={AUDIO_DELAY_MAX_SECS}
@@ -332,7 +466,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             type="button"
             disabled={!loaded || audioDelaySecs >= AUDIO_DELAY_MAX_SECS}
             onClick={() => applyAudioDelay(audioDelaySecs + AUDIO_DELAY_STEP_SECS)}
-            aria-label="Audio later by 50ms"
+            aria-label={isAr ? "تأخير الصوت بمقدار 50 مللي ثانية" : "Audio later by 50ms"}
             className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium num text-secondary hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none shrink-0"
           >
             +50ms
@@ -342,10 +476,10 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               type="button"
               disabled={!loaded}
               onClick={() => applyAudioDelay(0)}
-              aria-label="Reset audio delay"
+              aria-label={isAr ? "تصفير تأخير الصوت" : "Reset audio delay"}
               className="ep-bar-pill ep-press h-6 px-2 rounded-full text-[10px] font-medium text-muted hover:text-white cursor-pointer shrink-0"
             >
-              Reset
+              {isAr ? "تصفير" : "Reset"}
             </button>
           )}
         </div>
@@ -353,16 +487,22 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
 
       <div className="space-y-2">
         <div className="px-3 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
-          <span>Picture Frame</span>
+          <span>{isAr ? "إطار الصورة" : "Picture Frame"}</span>
         </div>
         <SegmentedTabs
-          ariaLabel="Picture frame aspect mode"
+          ariaLabel={isAr ? "نسبة أبعاد الصورة" : "Picture frame aspect mode"}
           size="sm"
           fullWidth
           value={loaded ? aspectMode : null}
           items={FRAME_PILLS.map((item) => ({
             value: item.value,
-            label: item.label,
+            label: isAr
+              ? item.value === "auto"
+                ? "تلقائي"
+                : item.value === "fill"
+                  ? "ملء"
+                  : item.label
+              : item.label,
             disabled: !loaded,
           }))}
           onChange={(val) => {
@@ -372,19 +512,117 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
         />
       </div>
 
+      {streamRole === "viewer" && (
+        <div className="space-y-1.5">
+          <div className="px-3 flex items-center text-[10.5px] font-semibold uppercase tracking-[0.09em] text-white/45">
+            <span>{t("stream.enhancementsTitle")}</span>
+          </div>
+
+          <GlassHoverTip
+            className="block w-full"
+            label={t("stream.shaderCasFsr")}
+            detail={t("stream.shaderCasFsrTip")}
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={shaderCasFsr}
+              disabled={!loaded}
+              onClick={() => {
+                const next = !shaderCasFsr;
+                setShaderCasFsr(next);
+                safeMpvCall(mpvSetStreamShaders(next, shaderAnime4k), "mpvSetStreamShaders");
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <AppStreamSharpenIcon
+                    size={14}
+                    className={shaderCasFsr ? "text-accent-soft" : "text-secondary"}
+                  />
+                </span>
+                <span className="truncate">{t("stream.shaderCasFsr")}</span>
+              </span>
+              <GlassSwitchTrack checked={shaderCasFsr} size="sm" />
+            </button>
+          </GlassHoverTip>
+
+          <GlassHoverTip
+            className="block w-full"
+            label={t("stream.shaderAnime4k")}
+            detail={t("stream.shaderAnime4kTip")}
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={shaderAnime4k}
+              disabled={!loaded}
+              onClick={() => {
+                const next = !shaderAnime4k;
+                setShaderAnime4k(next);
+                safeMpvCall(mpvSetStreamShaders(shaderCasFsr, next), "mpvSetStreamShaders");
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <AppStreamAnimeIcon
+                    size={14}
+                    className={shaderAnime4k ? "text-accent-soft" : "text-secondary"}
+                  />
+                </span>
+                <span className="truncate">{t("stream.shaderAnime4k")}</span>
+              </span>
+              <GlassSwitchTrack checked={shaderAnime4k} size="sm" />
+            </button>
+          </GlassHoverTip>
+
+          <GlassHoverTip
+            className="block w-full"
+            label={t("stream.audioOnlyEmergency")}
+            detail={t("stream.audioOnlyEmergencyTip")}
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={audioOnlyEmergency}
+              disabled={!loaded}
+              onClick={() => {
+                const next = !audioOnlyEmergency;
+                setAudioOnlyEmergency(next);
+                void streamViewerSetAudioOnly(next).catch(() => undefined);
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+            >
+              <span className="flex items-center gap-3 min-w-0">
+                <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                  <AppStreamAudioSubIcon
+                    size={14}
+                    className={audioOnlyEmergency ? "text-ok" : "text-secondary"}
+                  />
+                </span>
+                <span className="truncate">{t("stream.audioOnlyEmergency")}</span>
+              </span>
+              <GlassSwitchTrack checked={audioOnlyEmergency} size="sm" />
+            </button>
+          </GlassHoverTip>
+        </div>
+      )}
+
       <button
         type="button"
         role="menuitemcheckbox"
         aria-checked={looping}
         disabled={!loaded}
         onClick={() => toggleLoopPlayback()}
-        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-left text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
+        className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
       >
         <span className="flex items-center gap-3 min-w-0">
           <span className="w-4 h-4 flex items-center justify-center shrink-0 text-secondary">
             {looping ? <AppCheckIcon size={14} className="text-ok" /> : <AppRepeatIcon size={14} />}
           </span>
-          <span className="truncate">Loop Current Video</span>
+          <span className="truncate">{isAr ? "تكرار الفيديو الحالي" : "Loop Current Video"}</span>
         </span>
         <GlassSwitchTrack checked={looping} size="sm" />
       </button>

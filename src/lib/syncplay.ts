@@ -60,6 +60,7 @@ export interface RoomControlState {
   hostUsername: string | null;
   adminUsernames: string[];
   sessionElapsedMs?: number;
+  locked?: boolean;
 }
 
 export type ControlNoticeKind =
@@ -265,26 +266,73 @@ export async function syncSetRoomAdmin(username: string, grant: boolean): Promis
   await safeInvoke("sync_set_room_admin", { username, grant });
 }
 
-export async function syncDisconnect(): Promise<void> {
-  await safeInvoke("sync_disconnect");
+export async function syncSetRoomLock(locked: boolean): Promise<void> {
+  await safeInvoke("sync_set_room_lock", { locked });
 }
 
-export async function syncSwitchBackup(params: {
-  username: string;
-  roomCode: string;
-  literalRoom?: boolean;
-  password?: string | null;
-  hostOnly?: boolean;
-  targetEndpoint?: string | null;
+export async function syncKickPeer(username: string): Promise<void> {
+  await safeInvoke("sync_kick_peer", { username });
+}
+
+export async function syncHostMutePeer(username: string): Promise<void> {
+  await safeInvoke("sync_host_mute_peer", { username });
+}
+
+export async function syncPushSubDelay(params: {
+  delaySecs: number;
+  fileKey: string;
+  subFileName: string;
+  fromMagicSync?: boolean;
 }): Promise<void> {
-  await safeInvoke("sync_switch_backup", {
-    username: params.username,
-    roomCode: params.roomCode,
-    literalRoom: params.literalRoom ?? false,
-    password: params.password ?? null,
-    hostOnly: params.hostOnly ?? false,
-    targetEndpoint: params.targetEndpoint ?? null,
+  await safeInvoke("sync_push_sub_delay", {
+    delaySecs: params.delaySecs,
+    fileKey: params.fileKey,
+    subFileName: params.subFileName,
+    fromMagicSync: Boolean(params.fromMagicSync),
   });
+}
+
+export interface RoomLockPayload {
+  locked: boolean;
+  by: string;
+}
+
+export interface PeerKickedPayload {
+  username: string;
+  by: string;
+}
+
+export interface HostMutedPayload {
+  by: string;
+}
+
+export interface SubDelaySyncPayload {
+  delaySecs: number;
+  fileKey: string;
+  subFileName: string;
+  fromMagicSync: boolean;
+  by: string;
+  atMs: number;
+}
+
+export function onSyncRoomLock(cb: (payload: RoomLockPayload) => void): Promise<UnlistenFn> {
+  return listen<RoomLockPayload>("sync://room-lock", (e) => cb(e.payload));
+}
+
+export function onSyncPeerKicked(cb: (payload: PeerKickedPayload) => void): Promise<UnlistenFn> {
+  return listen<PeerKickedPayload>("sync://peer-kicked", (e) => cb(e.payload));
+}
+
+export function onSyncHostMuted(cb: (payload: HostMutedPayload) => void): Promise<UnlistenFn> {
+  return listen<HostMutedPayload>("sync://host-muted", (e) => cb(e.payload));
+}
+
+export function onSyncSubDelaySync(cb: (payload: SubDelaySyncPayload) => void): Promise<UnlistenFn> {
+  return listen<SubDelaySyncPayload>("sync://sub-delay-sync", (e) => cb(e.payload));
+}
+
+export async function syncDisconnect(): Promise<void> {
+  await safeInvoke("sync_disconnect");
 }
 
 export async function syncSetFile(params: {
@@ -687,12 +735,19 @@ export interface PollCreateEventPayload {
   question: string;
   options: string[];
   ttlSecs: number;
+  allowAddOptions?: boolean;
   creator: string;
 }
 
 export interface PollVoteEventPayload {
   pollId: string;
   optionIdx: number;
+  username: string;
+}
+
+export interface PollAddOptionEventPayload {
+  pollId: string;
+  text: string;
   username: string;
 }
 
@@ -720,17 +775,23 @@ export async function syncSendPollCreate(params: {
   question: string;
   options: string[];
   ttlSecs?: number;
+  allowAddOptions?: boolean;
 }): Promise<void> {
   await safeInvoke("sync_send_poll_create", {
     id: params.id,
     question: params.question,
     options: params.options,
     ttlSecs: params.ttlSecs ?? 30,
+    allowAddOptions: Boolean(params.allowAddOptions),
   });
 }
 
 export async function syncSendPollVote(pollId: string, optionIdx: number): Promise<void> {
   await safeInvoke("sync_send_poll_vote", { pollId, optionIdx });
+}
+
+export async function syncSendPollAddOption(pollId: string, text: string): Promise<void> {
+  await safeInvoke("sync_send_poll_add_option", { pollId, text });
 }
 
 export async function onSyncPollCreate(
@@ -747,6 +808,136 @@ export async function onSyncPollVote(
 ): Promise<UnlistenFn> {
   if (!isDesktop()) return noopUnlisten();
   return listen<PollVoteEventPayload>("sync://poll-vote", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function onSyncPollAddOption(
+  cb: (payload: PollAddOptionEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PollAddOptionEventPayload>("sync://poll-add-option", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export interface PartySpeedEventPayload {
+  speed: number;
+  username?: string;
+}
+
+export interface SpotPingEventPayload {
+  username: string;
+  x: number;
+  y: number;
+}
+
+export interface PartyBrbEventPayload {
+  username: string;
+  active: boolean;
+  durationSecs: number;
+  countdownSecs: number;
+}
+
+export interface TimelineHighlightEventPayload {
+  username: string;
+  id: string;
+  positionSecs: number;
+  label: string;
+}
+
+export interface RoomVoiceNoteEventPayload {
+  id: string;
+  username: string;
+  avatarId: string;
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}
+
+export async function syncSetPartySpeed(speed: number): Promise<void> {
+  await safeInvoke("sync_set_party_speed", { speed });
+}
+
+export async function onSyncPartySpeed(
+  cb: (payload: PartySpeedEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PartySpeedEventPayload>("sync://party-speed", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendSpotPing(x: number, y: number): Promise<void> {
+  await safeInvoke("sync_send_spot_ping", { x, y });
+}
+
+export async function onSyncSpotPing(
+  cb: (payload: SpotPingEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<SpotPingEventPayload>("sync://spot-ping", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendPartyBrb(params: {
+  active: boolean;
+  durationSecs: number;
+  countdownSecs?: number;
+}): Promise<void> {
+  await safeInvoke("sync_send_party_brb", {
+    active: params.active,
+    durationSecs: params.durationSecs,
+    countdownSecs: params.countdownSecs ?? 3,
+  });
+}
+
+export async function onSyncPartyBrb(
+  cb: (payload: PartyBrbEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<PartyBrbEventPayload>("sync://party-brb", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendTimelineHighlight(params: {
+  positionSecs: number;
+  label: string;
+  id?: string;
+}): Promise<void> {
+  await safeInvoke("sync_send_timeline_highlight", {
+    positionSecs: params.positionSecs,
+    label: params.label,
+    id: params.id,
+  });
+}
+
+export async function onSyncTimelineHighlight(
+  cb: (payload: TimelineHighlightEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<TimelineHighlightEventPayload>("sync://timeline-highlight", (e) => {
+    if (e.payload) cb(e.payload);
+  });
+}
+
+export async function syncSendRoomVoiceNote(params: {
+  id: string;
+  avatarId: string;
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}): Promise<void> {
+  await safeInvoke("sync_send_room_voice_note", params);
+}
+
+export async function onSyncRoomVoiceNote(
+  cb: (payload: RoomVoiceNoteEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<RoomVoiceNoteEventPayload>("sync://room-voice-note", (e) => {
     if (e.payload) cb(e.payload);
   });
 }

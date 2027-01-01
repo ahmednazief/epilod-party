@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState, type CSSProperties } from "react";
+import { useI18n } from "../../i18n";
 import { AppCloseIcon } from "./AppIcons";
 import { LogoMark } from "./LogoMark";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
@@ -16,7 +17,41 @@ interface DesktopToastPayload {
 
 const AUTO_DISMISS_MS = 8500;
 
+const DESKTOP_TOAST_BODY_AR: Record<string, string> = {
+  "New direct message": "رسالة خاصة جديدة",
+  "Encrypted message": "رسالة مشفّرة",
+  "Sent a sticker": "أرسل ملصقاً",
+  "Sent you a message": "أرسل لك رسالة",
+  "Wants to join your Watch Party": "يريد الانضمام إلى جلسة المشاهدة",
+  "Sent you a friend request": "أرسل لك طلب صداقة",
+  "Invited you to Watch Party": "دعاك إلى جلسة مشاهدة",
+  "Shared your watch time together": "شارك وقت مشاهدتكما معاً",
+};
+
+function localizeDesktopToast(
+  title: string,
+  body: string,
+  isAr: boolean,
+): { title: string; body: string } {
+  if (!isAr) return { title, body };
+  let nextTitle = title;
+  if (title === "A friend") nextTitle = "صديق";
+  else if (title === "Someone") nextTitle = "شخص ما";
+  else if (title.endsWith(" invited you")) {
+    const name = title.slice(0, -" invited you".length).trim();
+    nextTitle = `${name} دعاك للمشاهدة`;
+  }
+
+  let nextBody = DESKTOP_TOAST_BODY_AR[body] ?? body;
+  if (nextBody === body && body.startsWith("Room ")) {
+    nextBody = `غرفة ${body.slice(5)}`;
+  }
+  return { title: nextTitle, body: nextBody };
+}
+
 export function DesktopToastWindow() {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [payload, setPayload] = useState<DesktopToastPayload | null>(null);
   const [hovered, setHovered] = useState(false);
 
@@ -90,13 +125,21 @@ export function DesktopToastWindow() {
 
   const actionLabel =
     inferredKind === "invite"
-      ? "Join"
+      ? isAr
+        ? "انضمام"
+        : "Join"
       : inferredKind === "dm"
-        ? "Reply"
-        : "View";
+        ? isAr
+          ? "رد"
+          : "Reply"
+        : isAr
+          ? "عرض"
+          : "View";
+
+  const localized = localizeDesktopToast(payload.title, payload.body, isAr);
 
   return (
-    <div className="w-screen h-screen p-2 flex items-center justify-center select-none bg-transparent">
+    <div dir={dir} className="w-screen h-screen p-2 flex items-center justify-center select-none bg-transparent">
       <div
         role="button"
         tabIndex={0}
@@ -111,6 +154,7 @@ export function DesktopToastWindow() {
             void invoke("win_toast_click", { inviteId: payload.inviteId }).catch(() => undefined);
           }
         }}
+        key={payload.seq}
         style={{ "--peek-accent-rgb": accentRgb } as CSSProperties}
         className="ep-desktop-toast-card w-full h-full rounded-[18px] px-3.5 py-2.5 flex items-center gap-3 cursor-pointer anim-pop-in"
       >
@@ -124,16 +168,16 @@ export function DesktopToastWindow() {
           )}
           <span
             aria-hidden="true"
-            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#10101a] ${statusDotClass}`}
+            className={`absolute -bottom-0.5 -end-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-[#10101a] ${statusDotClass}`}
           />
         </div>
 
         <div className="min-w-0 flex-1">
-          <div className="text-[13px] font-semibold text-white truncate leading-snug">
-            {payload.title}
+          <div dir="auto" className="text-[13px] font-semibold text-white truncate leading-snug rtl:text-right">
+            {localized.title}
           </div>
-          <p dir="auto" className="text-[12px] text-white/68 leading-snug line-clamp-2 mt-0.5">
-            {payload.body}
+          <p dir="auto" className="text-[12px] text-white/68 leading-snug line-clamp-2 mt-0.5 rtl:text-right">
+            {localized.body}
           </p>
         </div>
 
@@ -147,7 +191,7 @@ export function DesktopToastWindow() {
           </span>
           <button
             type="button"
-            aria-label="Dismiss notification"
+            aria-label={isAr ? "إغلاق الإشعار" : "Dismiss notification"}
             onClick={(e) => {
               e.stopPropagation();
               void invoke("win_toast_dismiss").catch(() => undefined);

@@ -21,7 +21,13 @@ import {
   hexToRgbTriplet,
   isChromaticHex,
 } from "./avatarAccent.ts";
-import { isVerifiedUser, isVerifiedWatcherId } from "./verifiedUsers.ts";
+import {
+  getUserVerificationTier,
+  getWatcherVerificationTier,
+  isOgBetaWatcherId,
+  isVerifiedUser,
+  isVerifiedWatcherId,
+} from "./verifiedUsers.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -105,8 +111,8 @@ test("UX-02: cleared empty display name resolves to 'Set name' and does not masq
 
   // Verify HomeScreen & SettingsModal wire draft onChange, commit onBlur, and non-Viewer empty label
   const homeSrc = fs.readFileSync(path.join(REPO_ROOT, "src/components/HomeScreen.tsx"), "utf8");
-  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set name"\)/);
-  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*"Set display name"\)/);
+  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Set name"\)/);
+  assert.match(homeSrc, /resolveDisplayNameLabel\(username,\s*(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Set (?:display )?name"\)/);
   assert.match(homeSrc, /setUsernameDraft\(e\.target\.value\)/);
   assert.match(homeSrc, /onBlur=\{\(\)\s*=>\s*commitUsername\(\)\}/);
 
@@ -168,7 +174,7 @@ test("Visual QA fixes: monospace font token, room-code tooltip detail, and Voice
   );
   assert.match(
     chatSidebarSrc,
-    /<GlassHoverTip\s+placement="top"\s+allowFlip=\{false\}[\s\S]*?detail=\{\s*roomCodeCopied \|\| roomLinkCopied\s*\?\s*undefined\s*:\s*"Right-click: invite link"\s*\}/,
+    /<GlassHoverTip\s+placement="top"\s+allowFlip=\{false\}[\s\S]*?detail=\{\s*roomCodeCopied \|\| roomLinkCopied\s*\?\s*undefined\s*:\s*(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Right-click: invite link"\s*\}/,
   );
 
   const voiceStageSrc = fs.readFileSync(
@@ -177,7 +183,7 @@ test("Visual QA fixes: monospace font token, room-code tooltip detail, and Voice
   );
   assert.match(
     voiceStageSrc,
-    /<GlassHoverTip\s+label="Voice Settings"\s+placement="top"\s+disabled=\{voiceSetupOpen\}\s*>/,
+    /<GlassHoverTip\s+label=\{(?:isAr\s*\?\s*"[^"]+"\s*:\s*)?"Voice Settings"\}\s+placement="top"\s+disabled=\{voiceSetupOpen\}\s*>/,
   );
 });
 
@@ -229,6 +235,44 @@ test("Verified badge identity resolution is bound to watcherId and resists name 
       username: "Engy",
       localUsername: "Engy",
       localWatcherId: "w_111111111111111111111111",
+    }),
+    false,
+  );
+
+  // Official accounts vs OG Beta Testers (Haneen & MAHMOUD)
+  assert.equal(getWatcherVerificationTier("w_8cb3eab1426e98babcc3aaf6"), "official");
+  assert.equal(isOgBetaWatcherId("w_8cb3eab1426e98babcc3aaf6"), false);
+  assert.equal(getWatcherVerificationTier("w_c6a71f08453822e4433e142d"), "official");
+  assert.equal(isOgBetaWatcherId("w_c6a71f08453822e4433e142d"), false);
+
+  assert.equal(isOgBetaWatcherId("w_314b0999751943e317ee1d94"), true);
+  assert.equal(isVerifiedWatcherId("w_314b0999751943e317ee1d94"), true);
+  assert.equal(getWatcherVerificationTier("w_314b0999751943e317ee1d94"), "og_beta");
+
+  assert.equal(isOgBetaWatcherId("W_89479710AB2F6E1A941D90D6"), true);
+  assert.equal(isVerifiedWatcherId("W_89479710AB2F6E1A941D90D6"), true);
+  assert.equal(getWatcherVerificationTier("W_89479710AB2F6E1A941D90D6"), "og_beta");
+
+  // OG Beta badge persists across renames and resists name spoofing
+  assert.equal(
+    getUserVerificationTier({
+      username: "RenamedUser",
+      watcherId: "w_314b0999751943e317ee1d94",
+    }),
+    "og_beta",
+  );
+  assert.equal(
+    getUserVerificationTier({
+      username: "Haneen",
+      peerWatcherIds: { haneen: "w_000000000000000000000000" },
+    }),
+    null,
+  );
+  assert.equal(
+    isVerifiedUser({
+      username: "MAHMOUD",
+      localUsername: "MAHMOUD",
+      localWatcherId: "w_999999999999999999999999",
     }),
     false,
   );

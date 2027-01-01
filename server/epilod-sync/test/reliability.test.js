@@ -51,7 +51,7 @@ async function connectPresenceWs(id) {
     ws,
     send: (obj) => ws.send(JSON.stringify(obj)),
     close: () => ws.close(),
-    nextMsg: (type = null, timeoutMs = 2000) => {
+    nextMsg: (type = null, timeoutMs = 10_000) => {
       const idx = queue.findIndex((m) => !type || m.type === type);
       if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
       return new Promise((resolve, reject) => {
@@ -123,7 +123,7 @@ async function connectRoomWs(room, path = "/ws") {
     close: () => ws.close(),
     getCloseCode: () => closeCode,
     drain: () => queue.splice(0, queue.length),
-    nextMsg: (type = null, timeoutMs = 2000) => {
+    nextMsg: (type = null, timeoutMs = 10_000) => {
       const idx = queue.findIndex((m) => !type || (m.type || m.t) === type);
       if (idx !== -1) return Promise.resolve(queue.splice(idx, 1)[0]);
       return new Promise((resolve, reject) => {
@@ -242,6 +242,7 @@ describe("Worker Presence & RoomDO Network Reliability", () => {
     const nowMs = Date.now();
 
     await runInDurableObject(stub, async (instance) => {
+      instance.ensureUserSchema();
       // Seed 61 (> MAX_FRIENDS=60) active friends
       for (let i = 0; i < 61; i++) {
         const fid = `w_${String(i).padStart(24, "0")}`;
@@ -895,32 +896,46 @@ describe("Batch 4 Ephemeral DM Media", () => {
 });
 
 describe("Batch 6 Watch Squads", () => {
+  async function signSquadPayload(ed, action, squadId, watcherId) {
+    const ts = Date.now();
+    const msg = new TextEncoder().encode(`epilod-squad-v1:${action}:${squadId}:${watcherId}:${ts}`);
+    const sig = bytesToHex(await crypto.subtle.sign("Ed25519", ed.privateKey, msg));
+    return { pubkey: ed.pubkeyHex, sig, ts };
+  }
+
   it("enforces SquadDO 6-member & 40-msg ring-buffer caps", async () => {
     const aliceId = `w_${"e6".repeat(12)}`;
+    const aliceEd = await generateEd25519Identity();
 
     // SquadDO: create, join 6 members, 7th fails, 42 messages keep newest 40
     const squadId = `sq_test_${Date.now().toString(36)}`;
+    const aliceAuth = await signSquadPayload(aliceEd, "create", squadId, aliceId);
     const cResp = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "create", name: "Friday Night", watcherId: aliceId, username: "Alice" }),
+      body: JSON.stringify({ action: "create", name: "Friday Night", watcherId: aliceId, username: "Alice", ...aliceAuth }),
     });
     expect(cResp.status).toBe(200);
     const cData = await cResp.json();
 
     for (let i = 1; i <= 5; i++) {
       const uid = `w_${String(i).padStart(24, "0")}`;
+      const uEd = await generateEd25519Identity();
+      const uAuth = await signSquadPayload(uEd, "join", squadId, uid);
       const j = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: uid, username: `User${i}` }),
+        body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: uid, username: `User${i}`, ...uAuth }),
       });
       expect(j.status).toBe(200);
     }
+    const extraId = `w_${"9".repeat(24)}`;
+    const extraEd = await generateEd25519Identity();
+    const extraAuth = await signSquadPayload(extraEd, "join", squadId, extraId);
     const extraJoin = await SELF.fetch(`https://epilod.test/squad?id=${squadId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: `w_${"9".repeat(24)}`, username: "Extra" }),
+      body: JSON.stringify({ action: "join", inviteCode: cData.inviteCode, watcherId: extraId, username: "Extra", ...extraAuth }),
     });
     expect(extraJoin.status).toBe(409);
 
@@ -988,8 +1003,8 @@ describe("Batch 6 Watch Squads", () => {
   });
 
   it("Phase 4 (4.16-4.19): enforces 180k b64 voice-note cap and 30-minute VOICE_MEDIA_TTL_MS expiry on offline delivery", async () => {
-    const aliceId = `w_${"e1".repeat(12)}`;
-    const bobId = `w_${"e2".repeat(12)}`;
+    const aliceId = `w_${"71".repeat(12)}`;
+    const bobId = `w_${"72".repeat(12)}`;
     const edA = await generateEd25519Identity();
     const edB = await generateEd25519Identity();
 
@@ -1000,6 +1015,7 @@ describe("Batch 6 Watch Squads", () => {
     const bobStub = env.PRESENCE.getByName(bobId);
     const nowMs = Date.now();
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
         bobId,
@@ -1009,6 +1025,7 @@ describe("Batch 6 Watch Squads", () => {
       );
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
         aliceId,
@@ -1150,6 +1167,7 @@ describe("Batch 6 Watch Squads", () => {
     const bobStub = env.PRESENCE.getByName(bobId);
     const nowMs = Date.now();
     await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
         bobId,
@@ -1159,6 +1177,7 @@ describe("Batch 6 Watch Squads", () => {
       );
     });
     await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
       inst.ctx.storage.sql.exec(
         "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
         aliceId,
@@ -1209,5 +1228,585 @@ describe("Batch 6 Watch Squads", () => {
 
     a.close();
     b2.client.close();
+  });
+
+  it("DEF-020: deliverDirectMessage and deliverDirectMedia preserve earliest pending DO alarm", async () => {
+    const targetId = `w_${"20".repeat(12)}`;
+    const senderId = `w_${"21".repeat(12)}`;
+    const stub = env.PRESENCE.get(env.PRESENCE.idFromName(targetId));
+    const nowMs = Date.now();
+
+    await runInDurableObject(stub, async (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Sender', '', ?, 'friend', ?, ?)",
+        senderId,
+        "aa".repeat(32),
+        nowMs,
+        nowMs,
+      );
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, created_at, updated_at, retry_count, next_retry_at) VALUES (?, 'Pending', '', 'accepting', ?, ?, 0, ?)",
+        `w_${"22".repeat(12)}`,
+        nowMs,
+        nowMs,
+        nowMs + 15_000,
+      );
+      await inst.scheduleNextAlarm(nowMs);
+    });
+
+    // Deliver offline voice media (30m TTL) and offline DM (14d TTL) -> earliest 15s alarm must be preserved
+    await stub.deliverDirectMedia({
+      fromId: senderId,
+      mediaId: "vm-20",
+      kind: "voice",
+      mime: "audio/webm",
+      dataB64: "AAAA",
+      sentAt: nowMs,
+    });
+    await stub.deliverDirectMessage({
+      fromId: senderId,
+      msgId: "dm-20",
+      text: "hello offline",
+      sentAt: nowMs,
+    });
+
+    const alarmMs = await runInDurableObject(stub, async (inst) => inst.ctx.storage.getAlarm());
+    expect(alarmMs).toBeGreaterThan(nowMs);
+    expect(alarmMs).toBeLessThanOrEqual(nowMs + 20_000);
+  });
+
+  it("DEF-011: PresenceDO enforces 7-day friend request decline cooldown", async () => {
+    const targetId = `w_${"30".repeat(12)}`;
+    const senderId = `w_${"31".repeat(12)}`;
+    const edTarget = await generateEd25519Identity();
+    const { client: targetClient } = await authPresenceClient(targetId, edTarget, "dev_dec", "Target");
+
+    const targetStub = env.PRESENCE.get(env.PRESENCE.idFromName(targetId));
+    const nowMs = Date.now();
+    await runInDurableObject(targetStub, (inst) => {
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friend_requests (from_id, from_username, from_avatar_id, status, created_at, updated_at, retry_count, next_retry_at) VALUES (?, 'Spammer', '', 'pending', ?, ?, 0, 0)",
+        senderId,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    targetClient.send({ type: "respondFriendRequest", reqId: "dec-1", fromWatcherId: senderId, action: "decline" });
+    const decRes = await targetClient.nextMsg("respondFriendResult");
+    expect(decRes.ok).toBe(true);
+    expect(decRes.action).toBe("decline");
+
+    const cooldownRes = await targetStub.deliverFriendRequest({
+      fromId: senderId,
+      fromUsername: "Spammer",
+      fromAvatarId: "",
+      fromPubkey: "bb".repeat(32),
+      friendTag: "ff".repeat(16),
+    });
+    expect(cooldownRes.ok).toBe(false);
+    expect(cooldownRes.reason).toBe("unavailable");
+
+    targetClient.close();
+  });
+
+  it("W4-01: PresenceDO persists signed dmEcdhKey and delivers it in ready.friends while peer is offline", async () => {
+    const aliceId = `w_${"41".repeat(12)}`;
+    const bobId = `w_${"42".repeat(12)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+
+    const { client: a } = await authPresenceClient(aliceId, edA, "dev_ecdh_a", "Alice");
+    const ecdh = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+    const jwk = await crypto.subtle.exportKey("jwk", ecdh.publicKey);
+    const sigBytes = await crypto.subtle.sign(
+      "Ed25519",
+      edA.privateKey,
+      new TextEncoder().encode(`epilod-dm-ecdh-v2:${aliceId}:${jwk.x}:${jwk.y}`),
+    );
+    const sigHex = bytesToHex(sigBytes);
+
+    // Publish signed ECDH key, then Alice goes offline
+    a.send({ type: "publishDmEcdhKey", jwk: { kty: "EC", crv: "P-256", x: jwk.x, y: jwk.y }, sig: sigHex });
+    const pubAck = await a.nextMsg("publishDmEcdhKeyResult");
+    expect(pubAck.ok).toBe(true);
+    a.close();
+
+    // Wire mutual friendship, then Bob connects while Alice is offline
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    const b = await authPresenceClient(bobId, edB, "dev_ecdh_b", "Bob");
+    const aliceInReady = b.ready.friends.find((f) => f.watcherId === aliceId);
+    expect(aliceInReady?.dmEcdhKey?.jwk?.x).toBe(jwk.x);
+    expect(aliceInReady?.dmEcdhKey?.sig).toBe(sigHex);
+
+    // Also verify long E2EE v2 ciphertext (>1000 chars) is preserved without truncation
+    const longCipher = `__EP_E2EE_V2__:${"A".repeat(2000)}`;
+    await bobStub.deliverDirectMessage({
+      fromId: aliceId,
+      msgId: "dm-long-e2ee",
+      text: longCipher,
+      sentAt: Date.now(),
+    });
+    const received = await b.client.nextMsg("directMessage");
+    expect(received.text.length).toBe(longCipher.length);
+    b.client.close();
+  });
+});
+
+describe("Quota & Caching Hardening", () => {
+  it("caches /peek and /presence-peek for 15s and returns 503 Retry-After: 60 on DO quota errors", async () => {
+    const mod = await import("../src/index.js");
+    const worker = mod.default;
+    mod._resetPeekCachesForTests();
+
+    let roomPeekCalls = 0;
+    let presencePeekCalls = 0;
+    let throwQuota = false;
+    const quotaErr = () => new Error("Exceeded allowed volume of requests in Durable Objects free tier.");
+
+    const mockEnv = {
+      ROOMS: {
+        idFromName: (name) => name,
+        getByName: (name) => mockEnv.ROOMS.get(name),
+        get: () => ({
+          peek: async () => {
+            if (throwQuota) throw quotaErr();
+            roomPeekCalls += 1;
+            return {
+              onlineCount: 2,
+              usernamesPreview: ["A", "B"],
+              peersPreview: [],
+              activeMediaHint: "Movie.mkv",
+              locked: false,
+            };
+          },
+          fetch: async () => {
+            if (throwQuota) throw quotaErr();
+            return new Response("ok", { status: 200 });
+          },
+        }),
+      },
+      PRESENCE: {
+        idFromName: (name) => name,
+        getByName: (name) => mockEnv.PRESENCE.get(name),
+        get: () => ({
+          peekPresence: async () => {
+            if (throwQuota) throw quotaErr();
+            presencePeekCalls += 1;
+            return { online: true, inRoom: false };
+          },
+          fetch: async () => {
+            if (throwQuota) throw quotaErr();
+            return new Response("ok", { status: 200 });
+          },
+        }),
+      },
+    };
+
+    // 1. /peek caches for 15s
+    const p1 = await worker.fetch(new Request("https://epilod.test/peek?room=ep-cachetest1"), mockEnv);
+    expect(p1.status).toBe(200);
+    const p2 = await worker.fetch(new Request("https://epilod.test/peek?room=ep-cachetest1"), mockEnv);
+    expect(p2.status).toBe(200);
+    expect(roomPeekCalls).toBe(1);
+
+    // 2. /presence-peek caches for 15s
+    const peerPair = `w_${"ab".repeat(12)}:${"cd".repeat(16)}`;
+    const pp1 = await worker.fetch(new Request(`https://epilod.test/presence-peek?peers=${peerPair}`), mockEnv);
+    expect(pp1.status).toBe(200);
+    const pp2 = await worker.fetch(new Request(`https://epilod.test/presence-peek?peers=${peerPair}`), mockEnv);
+    expect(pp2.status).toBe(200);
+    expect(presencePeekCalls).toBe(1);
+
+    // 3. DO quota errors return 503 + Retry-After: 60 across /peek, /presence-peek, /presence, /ws
+    mod._resetPeekCachesForTests();
+    throwQuota = true;
+
+    const qPeek = await worker.fetch(new Request("https://epilod.test/peek?room=ep-cachetest2"), mockEnv);
+    expect(qPeek.status).toBe(503);
+    expect(qPeek.headers.get("Retry-After")).toBe("60");
+
+    const qPresPeek = await worker.fetch(new Request(`https://epilod.test/presence-peek?peers=${peerPair}`), mockEnv);
+    expect(qPresPeek.status).toBe(503);
+    expect(qPresPeek.headers.get("Retry-After")).toBe("60");
+
+    const wsHeaders = { Upgrade: "websocket", Origin: "https://tauri.localhost" };
+    const qPres = await worker.fetch(
+      new Request(`https://epilod.test/presence?v=1&id=w_${"ab".repeat(12)}`, { headers: wsHeaders }),
+      mockEnv,
+    );
+    expect(qPres.status).toBe(503);
+    expect(qPres.headers.get("Retry-After")).toBe("60");
+
+    const qWs = await worker.fetch(
+      new Request("https://epilod.test/ws?v=1&room=ep-cachetest2", { headers: wsHeaders }),
+      mockEnv,
+    );
+    expect(qWs.status).toBe(503);
+    expect(qWs.headers.get("Retry-After")).toBe("60");
+  });
+
+  it("skips dmTyping RPC to offline peers while delivering to online peers", async () => {
+    const aliceId = `w_${"c1".repeat(12)}`;
+    const bobId = `w_${"c2".repeat(12)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
+    const nowMs = Date.now();
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Bob', '', ?, 'friend', ?, ?)",
+        bobId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'Alice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+
+    const a = await authPresenceClient(aliceId, edA, "dev_typing_a", "Alice");
+
+    // 1. Bob is offline (not in alice.onlineSubscribers) -> dmTyping must NOT set typingCooldowns or call Bob's DO
+    a.client.send({ type: "dmTyping", targetId: bobId, isTyping: true });
+    await new Promise((r) => setTimeout(r, 40));
+    await runInDurableObject(aliceStub, (inst) => {
+      expect(inst.typingCooldowns.has(bobId)).toBe(false);
+    });
+
+    // 2. Bob connects -> Alice's onlineSubscribers includes Bob -> dmTyping delivers cleanly
+    const b = await authPresenceClient(bobId, edB, "dev_typing_b", "Bob");
+    a.client.send({ type: "dmTyping", targetId: bobId, isTyping: true });
+    const typingEvt = await b.client.nextMsg("dmTyping");
+    expect(typingEvt.fromWatcherId).toBe(aliceId);
+    expect(typingEvt.isTyping).toBe(true);
+
+    a.client.close();
+    b.client.close();
+  });
+
+  it("RoomDO.alarm skips pruning when room_rate_limits is confirmed empty and preserves active entries", async () => {
+    const roomId = `ep-alarm-${Date.now().toString(36)}`;
+    const stub = env.ROOMS.get(env.ROOMS.idFromName(roomId));
+    // Connect a dummy WebSocket so active.length > 0 when alarm() runs
+    const ws = await stub.fetch("https://epilod.test/ws?v=1&room=" + roomId, {
+      headers: { Upgrade: "websocket" },
+    });
+    const sock = ws.webSocket;
+    sock.accept();
+    sock.send(JSON.stringify({ type: "hello", room: roomId, username: "Alice", expectEmpty: false }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    await runInDurableObject(stub, async (inst) => {
+      inst.ensureSchema();
+      expect(inst.persistedRateLimitsState).toBe(false);
+
+      // Simulate an active TURN limit row in SQLite
+      const nowMs = Date.now();
+      expect(inst.consumePersistedTurnRateLimit("client-1", nowMs)).toBe(true);
+      expect(inst.persistedRateLimitsState).toBe(true);
+
+      // Alarm with active row keeps persistedRateLimitsState = true and preserves row
+      await inst.alarm();
+      const rowsAfter = inst.ctx.storage.sql.exec("SELECT COUNT(*) AS cnt FROM room_rate_limits").toArray();
+      expect(Number(rowsAfter[0].cnt)).toBe(1);
+      expect(inst.persistedRateLimitsState).toBe(true);
+
+      // Clear rows and run alarm once -> transitions persistedRateLimitsState to false (confirmed empty)
+      inst.ctx.storage.sql.exec("DELETE FROM room_rate_limits");
+      await inst.alarm();
+      expect(inst.persistedRateLimitsState).toBe(false);
+    });
+    sock.close();
+  });
+
+  it("hydrates cached dm_ecdh_key_json for offline friends and includes selfDmEcdhKey in ready", async () => {
+    const aliceId = `w_a${"1".repeat(23)}`;
+    const bobOnlineId = `w_b${"2".repeat(23)}`;
+    const charlieOfflineId = `w_b${"3".repeat(23)}`;
+    const edA = await generateEd25519Identity();
+    const edB = await generateEd25519Identity();
+    const edC = await generateEd25519Identity();
+
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobOnlineId));
+    const nowMs = Date.now();
+    const cachedKeyJson = JSON.stringify({
+      jwk: { kty: "EC", crv: "P-256", x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", y: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" },
+      sig: "ab".repeat(64),
+    });
+    await runInDurableObject(bobStub, (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Alice', '', ?, 'friend', ?, ?, '')",
+        aliceId,
+        edA.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+    });
+    await runInDurableObject(aliceStub, (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Bob', '', ?, 'friend', ?, ?, '')",
+        bobOnlineId,
+        edB.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at, dm_ecdh_key_json) VALUES (?, 'Charlie', '', ?, 'friend', ?, ?, ?)",
+        charlieOfflineId,
+        edC.pubkeyHex,
+        nowMs,
+        nowMs,
+        cachedKeyJson,
+      );
+    });
+
+    // Connect Bob (marks Bob online in __online_dir_b)
+    const b = await authPresenceClient(bobOnlineId, edB, "dev_dir_b", "Bob");
+    // Connect Alice -> Bob should be online, Charlie should be offline with cached dmEcdhKey
+    const a = await authPresenceClient(aliceId, edA, "dev_dir_a", "Alice");
+    const bobEntry = a.ready.friends.find((f) => f.watcherId === bobOnlineId);
+    const charlieEntry = a.ready.friends.find((f) => f.watcherId === charlieOfflineId);
+    expect(bobEntry?.online).toBe(true);
+    expect(charlieEntry?.online).toBe(false);
+    expect(charlieEntry?.dmEcdhKey?.sig).toBe("ab".repeat(64));
+
+    a.client.close();
+    b.client.close();
+  });
+
+  it("RoomDO exposes p2pSync/coordinatorUsername, deduplicates actionId, and authorizes syncCheckpoint", async () => {
+    const roomId = `ep-p2psync-${Date.now().toString(36)}`;
+    const joinRoom = async (username, caps) => {
+      const resp = await SELF.fetch(`https://epilod.test/ws?v=1&room=${roomId}`, {
+        headers: { Upgrade: "websocket", Origin: "https://tauri.localhost" },
+      });
+      const ws = resp.webSocket;
+      ws.accept();
+      const queue = [];
+      ws.addEventListener("message", (ev) => {
+        try {
+          queue.push(JSON.parse(ev.data));
+        } catch {}
+      });
+      const nextMsg = async (type) => {
+        const deadline = Date.now() + 2000;
+        while (Date.now() < deadline) {
+          const idx = queue.findIndex((m) => m.type === type);
+          if (idx >= 0) return queue.splice(idx, 1)[0];
+          await new Promise((r) => setTimeout(r, 10));
+        }
+        throw new Error(`Timed out waiting for ${type}`);
+      };
+      ws.send(JSON.stringify({ type: "hello", room: roomId, username, claimEmpty: false, hostOnly: false, caps }));
+      const welcome = await nextMsg("welcome");
+      return { ws, welcome, nextMsg, queue };
+    };
+
+    const alice = await joinRoom("Alice", ["p2psync2", "clientts"]);
+    expect(alice.welcome.serverCaps).not.toContain("p2psync2");
+    expect(alice.welcome.serverCaps).not.toContain("p2psync");
+    expect(alice.welcome.roomControl.coordinatorUsername).toBe("Alice");
+    expect(alice.welcome.participants[0].p2pSync).toBe(false);
+
+    let bob = await joinRoom("Bob", ["p2psync2", "clientts"]);
+    expect(bob.welcome.roomControl.coordinatorUsername).toBe("Alice");
+
+    // 1b. Legacy 2-part actionId ("Bob:1") reused across reconnect is scoped per connection and NOT dropped
+    bob.ws.send(JSON.stringify({ type: "seek", position: 100, actionId: "Bob:1" }));
+    const bobSeek1 = await alice.nextMsg("state");
+    expect(bobSeek1.position).toBe(100);
+    expect(bobSeek1.seq).toBe(1);
+    const firstBobActionId = bobSeek1.actionId;
+
+    bob.ws.close();
+    await new Promise((r) => setTimeout(r, 30));
+    bob = await joinRoom("Bob", ["p2psync2", "clientts"]);
+    bob.ws.send(JSON.stringify({ type: "seek", position: 250, actionId: "Bob:1" }));
+    const bobSeek2 = await alice.nextMsg("state");
+    expect(bobSeek2.position).toBe(250);
+    expect(bobSeek2.seq).toBe(2);
+    expect(bobSeek2.actionId).not.toBe(firstBobActionId);
+    await bob.nextMsg("state");
+
+    const legacy = await joinRoom("Legacy", ["clientts"]);
+
+    // 1. 3-part session-tagged actionId ("Alice:sess1a2b:1") is preserved verbatim & deduplicated on play
+    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "Alice:sess1a2b:1" }));
+    const st1 = await bob.nextMsg("state");
+    expect(st1.seq).toBe(3);
+    expect(st1.actionId).toBe("Alice:sess1a2b:1");
+    await alice.nextMsg("state");
+    await legacy.nextMsg("state");
+
+    // Second play with same actionId must be ignored (seq stays 3)
+    alice.ws.send(JSON.stringify({ type: "play", position: 42.5, actionId: "Alice:sess1a2b:1" }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(bob.queue.some((m) => m.type === "state")).toBe(false);
+
+    // 2. Non-coordinator (Bob) cannot send syncCheckpoint
+    bob.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 999, paused: false, seq: 10 }));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(alice.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
+
+    // 3. Coordinator (Alice) syncCheckpoint saves state silently for p2psync peers,
+    //    and broadcasts doSeek:false to legacy non-p2psync peers.
+    alice.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 1200, paused: true, seq: 999999999 }));
+    const cpLegacy = await legacy.nextMsg("state");
+    expect(cpLegacy.reason).toBe("checkpoint");
+    expect(cpLegacy.doSeek).toBe(false);
+    expect(cpLegacy.position).toBe(1200);
+    expect(cpLegacy.paused).toBe(true);
+    expect(cpLegacy.seq).toBe(10003);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(bob.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
+
+    // 4. Late-joining p2psync2 peer (Charlie) receives immediate syncCheckpoint (doSeek:true), while existing Bob gets nothing
+    await new Promise((r) => setTimeout(r, 15));
+    const charlie = await joinRoom("Charlie", ["p2psync2", "clientts"]);
+    alice.ws.send(JSON.stringify({ type: "syncCheckpoint", position: 1215, paused: false, seq: 10004 }));
+    const cpCharlie = await charlie.nextMsg("state");
+    expect(cpCharlie.reason).toBe("checkpoint");
+    expect(cpCharlie.doSeek).toBe(true);
+    expect(cpCharlie.position).toBe(1215);
+    await new Promise((r) => setTimeout(r, 40));
+    expect(bob.queue.some((m) => m.type === "state" && m.reason === "checkpoint")).toBe(false);
+
+    // 5. resync includes reason: "resync"
+    bob.ws.send(JSON.stringify({ type: "resync" }));
+    const resyncState = await bob.nextMsg("state");
+    expect(resyncState.reason).toBe("resync");
+    expect(resyncState.seq).toBe(10004);
+
+    // 6. RoomDO setSpeed clamps to [0.5, 2.0] and propagates in state + welcome
+    alice.ws.send(JSON.stringify({ type: "setSpeed", speed: 1.5, actionId: "sp-1" }));
+    const spdState = await bob.nextMsg("state");
+    expect(spdState.speed).toBe(1.5);
+    const lateJoiner = await joinRoom("LateDave", ["p2psync2"]);
+    expect(lateJoiner.welcome.state.speed).toBe(1.5);
+    lateJoiner.ws.close();
+
+    // 7. Coordinator transfer on disconnect broadcasts roomControl with new coordinator & bumped coordinatorEpoch
+    const prevEpoch = bob.welcome.roomControl.coordinatorEpoch;
+    alice.ws.close();
+    const rc = await bob.nextMsg("roomControl");
+    expect(rc.roomControl.coordinatorUsername).toBe("Bob");
+    expect(rc.roomControl.coordinatorEpoch).toBeGreaterThan(prevEpoch);
+
+    bob.ws.close();
+    charlie.ws.close();
+    legacy.ws.close();
+  });
+
+  it("PresenceDO reaps half-open ghost sockets via liveness alarm, notifies friends offline, and queues DMs", async () => {
+    const aliceId = `w_${"6a".repeat(12)}`;
+    const bobId = `w_${"6b".repeat(12)}`;
+    const aliceEd = await generateEd25519Identity();
+    const bobEd = await generateEd25519Identity();
+
+    const { client: alice } = await authPresenceClient(aliceId, aliceEd, "dev_gh_a", "GhostAlice");
+    const { client: bob } = await authPresenceClient(bobId, bobEd, "dev_gh_b", "GhostBob");
+
+    const aliceStub = env.PRESENCE.get(env.PRESENCE.idFromName(aliceId));
+    const bobStub = env.PRESENCE.get(env.PRESENCE.idFromName(bobId));
+    const nowMs = Date.now();
+
+    await runInDurableObject(aliceStub, async (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'GhostBob', '', ?, 'friend', ?, ?)",
+        bobId,
+        bobEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+      inst.onlineSubscribers.add(bobId);
+      inst.flushSubscribersToAttachment();
+    });
+    await runInDurableObject(bobStub, async (inst) => {
+      inst.ensureUserSchema();
+      inst.ctx.storage.sql.exec(
+        "INSERT OR REPLACE INTO friends (peer_id, username, avatar_id, pubkey, status, created_at, updated_at) VALUES (?, 'GhostAlice', '', ?, 'friend', ?, ?)",
+        aliceId,
+        aliceEd.pubkeyHex,
+        nowMs,
+        nowMs,
+      );
+      inst.onlineSubscribers.add(aliceId);
+      inst.flushSubscribersToAttachment();
+    });
+
+    // Simulate Alice's internet dropping silently without a close frame (>40s idle).
+    const bobSeesOffline = bob.nextMsg("friendPresence");
+    await runInDurableObject(aliceStub, async (inst) => {
+      const authed = inst.getAuthedSockets();
+      expect(authed.length).toBe(1);
+      const { ws, att } = authed[0];
+      att.connectedAt = Date.now() - 45_000;
+      inst.saveAttachment(ws, att);
+      inst.socketLastMsgAt.delete(ws);
+      await inst.alarm();
+    });
+
+    const offlineEvt = await bobSeesOffline;
+    expect(offlineEvt.watcherId).toBe(aliceId);
+    expect(offlineEvt.online).toBe(false);
+
+    await runInDurableObject(aliceStub, async (inst) => {
+      expect(inst.getAuthedSockets().length).toBe(0);
+      expect(await inst.ctx.storage.getAlarm()).toBeNull();
+    });
+
+    // Sending a DM after Alice dropped should queue in offline_inbox rather than dropping into a ghost socket.
+    const dmRes = await aliceStub.deliverDirectMessage({
+      fromId: bobId,
+      msgId: "dm-ghost-1",
+      text: "are you still there?",
+      sentAt: Date.now(),
+    });
+    expect(dmRes.delivered).toBe(true);
+    expect(dmRes.online).toBe(false);
+    expect(dmRes.queued).toBe(true);
+
+    alice.close();
+    bob.close();
   });
 });

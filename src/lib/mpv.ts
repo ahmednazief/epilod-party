@@ -7,6 +7,9 @@ import {
   getCachedCleanFreezeFrame,
   setCachedCleanFreezeFrame,
 } from "./freezeFrameLifecycle";
+import { parseMpvPausedForCachePayload } from "./mpvPayload";
+
+export { parseMpvPausedForCachePayload, type MpvPausedForCachePayload } from "./mpvPayload";
 
 export const enqueueMpvLifecycle = createSerialQueue();
 
@@ -66,6 +69,8 @@ export interface MpvTrack {
   forced?: boolean;
   "ff-index"?: number;
   "demux-index"?: number;
+  "demux-w"?: number;
+  "demux-h"?: number;
   selected?: boolean;
 }
 
@@ -95,6 +100,8 @@ export function normalizeMpvTrack(raw: RawMpvTrack): MpvTrack {
     forced: Boolean(raw.forced),
     ...(raw["ff-index"] !== undefined ? { "ff-index": raw["ff-index"] } : {}),
     ...(raw["demux-index"] !== undefined ? { "demux-index": raw["demux-index"] } : {}),
+    ...(raw["demux-w"] !== undefined ? { "demux-w": raw["demux-w"] } : {}),
+    ...(raw["demux-h"] !== undefined ? { "demux-h": raw["demux-h"] } : {}),
     selected: Boolean(raw.selected),
   };
 }
@@ -886,4 +893,400 @@ export async function onMpvChapters(
       );
     },
   );
+}
+
+export interface StreamHostStartResult {
+  sessionId: string;
+  mode: "remux" | "transcode" | "audio_only";
+  durationSecs: number | null;
+  segDurationMs: number;
+  hasHdr: boolean;
+  epoch: number;
+  port: number;
+  url: string;
+}
+
+export interface StreamViewerJoinResult {
+  sessionId: string;
+  port: number;
+  url: string;
+  epoch?: number;
+  startSecs?: number;
+}
+
+export interface StreamEventPayload {
+  sessionId: string;
+  hostUsername: string;
+  mode: "remux" | "transcode" | "audio_only";
+  mediaName: string;
+  durationSecs?: number | null;
+  segDurationMs?: number | null;
+  sizeHash?: string | null;
+  bitrateKbps?: number | null;
+  hasHdr?: boolean;
+  startSegIdx?: number | null;
+  alignedStartSecs?: number | null;
+}
+
+export async function mpvLoadP2pStream(params: {
+  sessionId: string;
+  epoch: number;
+  startSecs: number;
+  isEpochReload: boolean;
+  frontendGen: number;
+}): Promise<number> {
+  if (!isDesktop()) return 0;
+  return safeInvoke<number>("mpv_load_p2p_stream", params);
+}
+
+export async function streamHostStart(params: {
+  filePath: string;
+  targetKbps?: number;
+  maxHeight?: number;
+  audioFfIndex?: number | null;
+  replace?: boolean;
+  startSecs?: number | null;
+}): Promise<StreamHostStartResult> {
+  return safeInvoke<StreamHostStartResult>("stream_host_start", {
+    filePath: params.filePath,
+    targetKbps: params.targetKbps ?? null,
+    maxHeight: params.maxHeight ?? null,
+    audioFfIndex: params.audioFfIndex ?? null,
+    replace: params.replace ?? false,
+    startSecs: params.startSecs ?? null,
+  });
+}
+
+export async function streamHostStop(): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_host_stop");
+}
+
+export async function streamViewerJoin(params: {
+  sessionId: string;
+  hostUsername: string;
+  mediaName: string;
+  durationSecs?: number | null;
+  segDurationMs?: number | null;
+  startSecs?: number | null;
+  startSegIdx?: number | null;
+  alignedStartSecs?: number | null;
+}): Promise<StreamViewerJoinResult> {
+  return safeInvoke<StreamViewerJoinResult>("stream_viewer_join", {
+    sessionId: params.sessionId,
+    hostUsername: params.hostUsername,
+    mediaName: params.mediaName,
+    durationSecs: params.durationSecs ?? null,
+    segDurationMs: params.segDurationMs ?? null,
+    startSecs: params.startSecs ?? null,
+    startSegIdx: params.startSegIdx ?? null,
+    alignedStartSecs: params.alignedStartSecs ?? null,
+  });
+}
+
+export async function streamViewerLeave(): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_viewer_leave");
+}
+
+export async function streamRequestFromHost(): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_request_from_host");
+}
+
+export async function onStreamStarted(cb: (info: StreamEventPayload) => void): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<StreamEventPayload>("stream://started", (e) => {
+    if (e.payload && typeof e.payload.sessionId === "string") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onStreamStopped(
+  cb: (payload: { sessionId: string; by: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ sessionId: string; by: string }>("stream://stopped", (e) => {
+    if (e.payload && typeof e.payload.sessionId === "string") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onStreamRequested(
+  cb: (payload: { username: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ username: string }>("stream://requested", (e) => {
+    if (e.payload && typeof e.payload.username === "string") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onStreamBigSeekStart(
+  cb: (payload: { targetSecs: number }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ targetSecs: number }>("stream://big-seek-start", (e) => {
+    if (e.payload && typeof e.payload.targetSecs === "number") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onStreamBigSeekReady(
+  cb: (payload: {
+    targetSecs: number;
+    sessionId?: string;
+    epoch?: number;
+    gapSkipped?: boolean;
+  }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{
+    targetSecs: number;
+    sessionId?: string;
+    epoch?: number;
+    gapSkipped?: boolean;
+  }>("stream://big-seek-ready", (e) => {
+    if (e.payload && typeof e.payload.targetSecs === "number") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onMpvPausedForCache(
+  cb: (paused: boolean, loadGen?: number, frontendGen?: number) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<unknown>("mpv://paused-for-cache", (e) => {
+    const parsed = parseMpvPausedForCachePayload(e.payload);
+    cb(parsed.buffering, parsed.loadGen, parsed.frontendGen);
+  });
+}
+
+export async function captureStreamSeekFrame() {
+  const snap = await captureFrozenBackdropFrame();
+  if (snap) {
+    setCachedCleanFreezeFrame(snap);
+  }
+  return snap;
+}
+
+export interface StreamSwarmStatsDto {
+  role: string;
+  activeMirrors: number;
+  relayedPeers: number;
+  directPeers: number;
+  uploadMultiplier: number;
+  estUploadKbps: number;
+  dataMode: string;
+  bufferedAheadMs: number;
+  epoch: number;
+  epochStartSecs: number;
+  dualTierActive?: boolean;
+  qualityPriority?: boolean;
+}
+
+export interface StreamUploadProbeDto {
+  measuredKbps: number;
+  recommendedKbps: number;
+  recommendedHeight: number;
+  directPeerUsed: boolean;
+}
+
+export async function streamSetDataMode(mode: "balanced" | "saver" | "full"): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_set_data_mode", { mode });
+}
+
+export async function streamSetQualityPriority(enabled: boolean): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_set_quality_priority", { enabled });
+}
+
+export async function streamGetSwarmStats(): Promise<StreamSwarmStatsDto | null> {
+  if (!isDesktop()) return null;
+  return safeInvoke<StreamSwarmStatsDto>("stream_get_swarm_stats");
+}
+
+export async function streamProbeEncoders(): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_probe_encoders");
+}
+
+export async function streamProbeUpload(dataSaver = false): Promise<StreamUploadProbeDto> {
+  if (!isDesktop()) {
+    return {
+      measuredKbps: 1000,
+      recommendedKbps: dataSaver ? 380 : 750,
+      recommendedHeight: dataSaver ? 480 : 720,
+      directPeerUsed: false,
+    };
+  }
+  return safeInvoke<StreamUploadProbeDto>("stream_probe_upload", { dataSaver });
+}
+
+export async function onStreamFailoverPromote(
+  cb: (payload: { sessionId: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ sessionId: string }>("stream://failover-promote", (e) => {
+    if (e.payload && typeof e.payload.sessionId === "string") {
+      cb(e.payload);
+    }
+  });
+}
+
+export async function onStreamNatBlocked(
+  cb: (payload: { sessionId: string }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ sessionId: string }>("stream://nat-blocked", (e) => {
+    if (e.payload && typeof e.payload.sessionId === "string") {
+      cb(e.payload);
+    }
+  });
+}
+
+export interface ExtractedSubtitleDto {
+  path: string;
+  fileName: string;
+  ext: string;
+  lang?: string | null;
+  title?: string | null;
+  sizeBytes: number;
+}
+
+export interface StreamPrewarmDto {
+  filePath: string;
+  mode: string;
+  durationSecs?: number | null;
+  hasHdr: boolean;
+}
+
+export async function mpvSetStreamShaders(
+  casFsr: boolean,
+  anime4k: boolean,
+): Promise<string[]> {
+  if (!isDesktop()) return [];
+  return safeInvoke<string[]>("mpv_set_stream_shaders", { casFsr, anime4k });
+}
+
+export async function mpvSetHwdec(
+  mode: "auto" | "auto-safe" | "d3d11va" | "no",
+): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("mpv_set_hwdec", { mode });
+}
+
+export async function streamViewerSetAudioOnly(enabled: boolean): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_viewer_set_audio_only", { enabled });
+}
+
+export async function streamViewerRequestQuality(
+  targetKbps: number,
+  maxHeight: number,
+): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_viewer_request_quality", { targetKbps, maxHeight });
+}
+
+export async function streamHostSetQuality(
+  targetKbps: number,
+  maxHeight: number,
+): Promise<boolean> {
+  if (!isDesktop()) return false;
+  return safeInvoke<boolean>("stream_host_set_quality", { targetKbps, maxHeight });
+}
+
+export async function streamHostSetAudioOnlyBranch(enabled: boolean): Promise<boolean> {
+  if (!isDesktop()) return false;
+  return safeInvoke<boolean>("stream_host_set_audio_only_branch", { enabled });
+}
+
+export async function streamExtractEmbeddedSubtitles(
+  filePath: string,
+): Promise<ExtractedSubtitleDto[]> {
+  if (!isDesktop()) return [];
+  return safeInvoke<ExtractedSubtitleDto[]>("stream_extract_embedded_subtitles", {
+    filePath,
+  });
+}
+
+export async function streamPrewarmNext(
+  filePath: string,
+  targetKbps?: number,
+): Promise<StreamPrewarmDto | null> {
+  if (!isDesktop()) return null;
+  return safeInvoke<StreamPrewarmDto>("stream_prewarm_next", {
+    filePath,
+    targetKbps: targetKbps ?? null,
+  });
+}
+
+export async function onMpvDecoderFrameDrops(
+  cb: (count: number) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ count: number }>("mpv://decoder-frame-drops", (e) => {
+    if (e.payload && typeof e.payload.count === "number" && Number.isFinite(e.payload.count)) {
+      cb(e.payload.count);
+    }
+  });
+}
+
+export async function onStreamEpochReload(
+  cb: (payload: { sessionId: string; epoch: number; startSecs: number }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ sessionId: string; epoch: number; startSecs: number }>(
+    "stream://epoch-reload",
+    (e) => {
+      if (
+        e.payload &&
+        typeof e.payload.sessionId === "string" &&
+        typeof e.payload.epoch === "number"
+      ) {
+        cb(e.payload);
+      }
+    },
+  );
+}
+
+export async function mpvSetStreamCinemaRestore(enabled: boolean): Promise<void> {
+  if (!isDesktop()) return;
+  return safeInvoke<void>("mpv_set_stream_cinema_restore", { enabled });
+}
+
+export async function onStreamBitrateAdapted(
+  cb: (payload: { bitrateKbps: number; maxHeight: number; requestedBy?: string | null }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ bitrateKbps: number; maxHeight: number; requestedBy?: string | null }>(
+    "stream://bitrate-adapted",
+    (e) => {
+      if (
+        e.payload &&
+        typeof e.payload.bitrateKbps === "number" &&
+        typeof e.payload.maxHeight === "number"
+      ) {
+        cb(e.payload);
+      }
+    },
+  );
+}
+
+export async function onStreamViewerBufferingHold(
+  cb: (payload: { holding: boolean }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ holding: boolean }>("stream://viewer-buffering-hold", (e) => {
+    if (e.payload && typeof e.payload.holding === "boolean") {
+      cb(e.payload);
+    }
+  });
 }

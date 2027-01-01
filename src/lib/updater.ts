@@ -1,4 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 
 export type UpdateAvailability =
@@ -27,6 +28,9 @@ export interface ReleaseManifest {
   fileName?: string | null;
   signature?: string | null;
   patch?: PatchPackageManifest | null;
+  mandatory?: boolean;
+  minRequiredVersion?: string | null;
+  mandatoryReason?: string | null;
 }
 
 export interface AppUpdateStatus {
@@ -192,7 +196,10 @@ export function getPreviewDownloadingProgress(): UpdateProgressEvent {
     totalBytes: 96_400_000,
     percent: 64,
     speedBps: 5_872_025,
-    message: "Downloading update (58.8 / 91.9 MB)",
+    message:
+      getLocale() === "ar"
+        ? "جارٍ تحميل التحديث (58.8 / 91.9 MB)"
+        : "Downloading update (58.8 / 91.9 MB)",
   };
 }
 
@@ -235,9 +242,14 @@ function getPreviewFallbackStatus(
       signatureVerified: false,
       effectiveSizeBytes: release.sizeBytes,
       isPatchUpdate: false,
-      message: isReady
-        ? `Epilod Party v${release.version} downloaded and verified — ready to install`
-        : `Update available: Epilod Party v${release.version}`,
+      message:
+        getLocale() === "ar"
+          ? isReady
+            ? `تم تحميل الإصدار v${release.version} والتحقق منه — جاهز للتثبيت`
+            : `يتوفر تحديث: Epilod Party v${release.version}`
+          : isReady
+            ? `Epilod Party v${release.version} downloaded and verified — ready to install`
+            : `Update available: Epilod Party v${release.version}`,
     };
   }
 
@@ -251,8 +263,43 @@ function getPreviewFallbackStatus(
     signatureVerified: false,
     effectiveSizeBytes: 0,
     isPatchUpdate: false,
-    message: "Epilod Party v0.1.0 is up to date",
+    message:
+      getLocale() === "ar"
+        ? "Epilod Party v0.1.0 على أحدث إصدار"
+        : "Epilod Party v0.1.0 is up to date",
   };
+}
+
+export function compareSemver(a: string, b: string): number {
+  const parse = (raw: string): [number, number, number] => {
+    const clean = raw.trim().replace(/^[vV]/, "").split("-")[0] ?? "";
+    const parts = clean.split(".").map((n) => {
+      const parsed = Number.parseInt(n, 10);
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    });
+    return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
+  };
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] < pb[i]) return -1;
+    if (pa[i] > pb[i]) return 1;
+  }
+  return 0;
+}
+
+export function isUpdateMandatory(status: AppUpdateStatus | null | undefined): boolean {
+  if (!status || !status.availableRelease || status.availability === "upToDate") {
+    return false;
+  }
+  if (status.availableRelease.mandatory === true) {
+    return true;
+  }
+  const minReq = status.availableRelease.minRequiredVersion?.trim();
+  if (minReq) {
+    return compareSemver(status.currentVersion, minReq) < 0;
+  }
+  return false;
 }
 
 export async function getUpdateStatus(): Promise<AppUpdateStatus> {
@@ -288,6 +335,11 @@ export async function cancelUpdateDownload(): Promise<void> {
 export async function applyAndRestartUpdate(): Promise<void> {
   if (!isDesktop()) return;
   await safeInvoke<void>("update_apply_and_restart");
+}
+
+export async function isNetworkMetered(): Promise<boolean> {
+  if (!isDesktop()) return false;
+  return safeInvoke<boolean>("network_is_metered").catch(() => false);
 }
 
 export async function onUpdateProgress(

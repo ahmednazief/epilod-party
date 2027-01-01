@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import {
   consumePendingDeepLink,
   onDeepLinkInvite,
@@ -9,6 +10,7 @@ import { mpvStop } from "./mpv";
 import { scanMediaPaths } from "./playlist";
 import { roomTransitionGuard } from "./roomSessionLogic";
 import {
+  extractParentFolderPath,
   isValidSeriesProgressEntry,
   pickInitialSeriesIndex,
   type SeriesProgressEntry,
@@ -29,6 +31,24 @@ import {
   type RecentRoomEntry,
 } from "../store/useRecentRoomsStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
+import { useStreamStore } from "../store/useStreamStore";
+import { resolveBackdropPrewarmTarget, resolveFolderSeriesTitle } from "./roomBackdrop";
+import { fetchStreamBackdrop, preloadStreamBackdropImage } from "./streamBackdrop";
+
+function prewarmRoomBackdrop(fileName: string): void {
+  try {
+    if (!fileName || useStreamStore.getState().dataMode === "saver") return;
+    void fetchStreamBackdrop(fileName)
+      .then((art) => {
+        if (art?.url) {
+          preloadStreamBackdropImage(art.url);
+        }
+      })
+      .catch(() => undefined);
+  } catch {
+    // Best-effort backdrop pre-warm must never interrupt room entry
+  }
+}
 
 export async function loadMediaForRecentRoom(
   room: RecentRoomEntry,
@@ -46,6 +66,15 @@ export async function loadMediaForRecentRoom(
           .setPlaylist(scan.items, idx, scan.folderName || linkedSeries.folderName);
         const target = scan.items[idx];
         setSelectedFile(target.path, target.fileName);
+        useAppStore.getState().setRoomEntryPrePlayEligible?.(true);
+        prewarmRoomBackdrop(
+          resolveBackdropPrewarmTarget(
+            target.fileName,
+            target.episodeBadge,
+            scan.folderName || linkedSeries.folderName,
+            target.path,
+          ),
+        );
         return true;
       }
     } catch {
@@ -53,19 +82,62 @@ export async function loadMediaForRecentRoom(
     }
   }
   if (room.lastFilePath) {
+    let fileScanFound = false;
     try {
       const scan = await scanMediaPaths([room.lastFilePath]);
       if (scan.items.length > 0) {
+        fileScanFound = true;
         const idx = Math.max(0, Math.min(scan.items.length - 1, scan.activeIndex));
         usePlaylistStore.getState().setPlaylist(scan.items, idx, scan.folderName);
         const target = scan.items[idx];
         setSelectedFile(target.path, target.fileName);
+        useAppStore.getState().setRoomEntryPrePlayEligible?.(true);
+        prewarmRoomBackdrop(
+          resolveBackdropPrewarmTarget(
+            target.fileName,
+            target.episodeBadge,
+            scan.folderName,
+            target.path,
+          ),
+        );
         return true;
       }
     } catch {
-      // File may have been moved or removed; still enter the room cleanly
+      // File may have been moved or deleted after watching; try its series folder below
+    }
+    if (!fileScanFound) {
+      const parentDir = extractParentFolderPath(room.lastFilePath);
+      const safeSeriesFolder = resolveFolderSeriesTitle(null, room.lastFilePath);
+      if (parentDir && safeSeriesFolder) {
+        try {
+          const folderScan = await scanMediaPaths([parentDir]);
+          if (folderScan.items.length > 0) {
+            const idx = linkedSeries
+              ? pickInitialSeriesIndex(folderScan.items, linkedSeries)
+              : folderScan.items.length - 1;
+            usePlaylistStore
+              .getState()
+              .setPlaylist(folderScan.items, idx, folderScan.folderName || safeSeriesFolder);
+            const target = folderScan.items[idx];
+            setSelectedFile(target.path, target.fileName);
+            useAppStore.getState().setRoomEntryPrePlayEligible?.(true);
+            prewarmRoomBackdrop(
+              resolveBackdropPrewarmTarget(
+                target.fileName,
+                target.episodeBadge,
+                folderScan.folderName || safeSeriesFolder,
+                target.path,
+              ),
+            );
+            return true;
+          }
+        } catch {
+          // Folder may have been moved or removed; still enter the room cleanly
+        }
+      }
     }
   }
+  useAppStore.getState().setRoomEntryPrePlayEligible?.(false);
   return false;
 }
 
@@ -104,7 +176,10 @@ export async function verifyRoomExistsBeforeJoin(
       const formatted = `${cleanRoom.slice(0, 3)} ${cleanRoom.slice(3, 6)}`;
       return {
         exists: false,
-        errorMessage: `No active room found for ${formatted}. Ask your friend to create it first, or create a new room.`,
+        errorMessage:
+          getLocale() === "ar"
+            ? `لا توجد غرفة نشطة بالرمز ${formatted}. اطلب من صديقك إنشاءها أولاً، أو أنشئ غرفة جديدة.`
+            : `No active room found for ${formatted}. Ask your friend to create it first, or create a new room.`,
       };
     }
   } catch {
@@ -119,13 +194,34 @@ async function applyDeepLinkInviteInternal(
 ): Promise<void> {
   const friendCode = parseFriendDeepLink(invite.uri || "");
   if (friendCode) {
+    // External links (browser / OS) must never silently send a friend request on the user's behalf.
+    if (
+      options?.requireConfirm &&
+      typeof window !== "undefined" &&
+      typeof window.confirm === "function"
+    ) {
+      const isAr = getLocale() === "ar";
+      const ok = window.confirm(
+        isAr
+          ? `إرسال طلب صداقة إلى «${friendCode}»؟`
+          : `Send a friend request to "${friendCode}"?`,
+      );
+      if (!ok) {
+        return;
+      }
+    }
     const friendsStore = useFriendsStore.getState();
     friendsStore.openDrawer(null);
     const res = await friendsStore.sendFriendRequest({ code: friendCode });
     if (res.ok) {
       useNotificationStore
         .getState()
-        .push("info", `Friend request sent to ${friendCode}.`);
+        .push(
+          "info",
+          getLocale() === "ar"
+            ? `تم إرسال طلب صداقة إلى ${friendCode}.`
+            : `Friend request sent to ${friendCode}.`,
+        );
     }
     return;
   }
@@ -139,16 +235,26 @@ async function applyDeepLinkInviteInternal(
       : null;
 
   if (currentId && currentId === targetId) {
-    useNotificationStore.getState().push("info", "Already in this Watch Party room.");
+    useNotificationStore
+      .getState()
+      .push(
+        "info",
+        getLocale() === "ar" ? "أنت موجود في هذه الغرفة بالفعل." : "Already in this Watch Party room.",
+      );
     return;
   }
 
   if (options?.requireConfirm && typeof window !== "undefined" && typeof window.confirm === "function") {
+    const isAr = getLocale() === "ar";
     const serverLabel = formatServerDisplayName(targetEndpoint);
     const leaveNotice =
-      app.screen === "room" ? "\nYou will leave your current Watch Party room." : "";
+      app.screen === "room"
+        ? (isAr ? "\nستغادر غرفتك الحالية." : "\nYou will leave your current Watch Party room.")
+        : "";
     const ok = window.confirm(
-      `Join Watch Party room "${invite.roomName}"?\nServer: ${serverLabel}${leaveNotice}`,
+      isAr
+        ? `الانضمام إلى غرفة «${invite.roomName}»؟\nالخادم: ${serverLabel}${leaveNotice}`
+        : `Join Watch Party room "${invite.roomName}"?\nServer: ${serverLabel}${leaveNotice}`,
     );
     if (!ok) {
       return;
@@ -176,7 +282,12 @@ async function applyDeepLinkInviteInternal(
       useAppStore.getState().setPendingDeepLinkPasswordRoomId(recent.id);
       useNotificationStore
         .getState()
-        .push("info", "Enter the room password to join this Watch Party.");
+        .push(
+          "info",
+          getLocale() === "ar"
+            ? "أدخل كلمة سر الغرفة للانضمام."
+            : "Enter the room password to join this Watch Party.",
+        );
       return;
     }
   } else {

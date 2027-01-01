@@ -22,7 +22,11 @@ param(
     [string]$NotesFile,
     [string]$SigningKey,
     [string]$PatchMinVersion,
+    [string]$CorePatchComponents,
     [switch]$ForceFullUpgradeOnly,
+    [switch]$Mandatory,
+    [string]$MinRequiredVersion = "",
+    [string]$MandatoryReason = "",
 
     [switch]$PreflightOnly,
     [switch]$SkipTests,
@@ -185,6 +189,17 @@ function Resolve-UploadTransport {
                 GhPath = $ghPath
                 Token  = $null
                 Detail = "GitHub CLI ($ghPath) authenticated"
+            }
+        }
+        $tokenRes = Invoke-NativeCapture -FilePath $ghPath -Arguments @("auth", "token")
+        $keyringToken = if ($tokenRes.ExitCode -eq 0) { $tokenRes.Output.Trim() } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($keyringToken)) {
+            $env:GH_TOKEN = $keyringToken
+            return [pscustomobject]@{
+                Mode   = "gh"
+                GhPath = $ghPath
+                Token  = $null
+                Detail = "GitHub CLI ($ghPath) authenticated via keyring token"
             }
         }
     }
@@ -447,6 +462,7 @@ try {
                     $normF -eq "scripts/fetch-mpv.ps1" -or
                     $normF -eq "scripts/pack_onnx_weights.py" -or
                     $normF -eq "third_party_notices.md" -or
+                    $normF.StartsWith("crates/epilod-core/weights/") -or
                     $normF.StartsWith("scripts/syncplay/") -or
                     $normF.StartsWith("src-tauri/resources/")
                 ) {
@@ -455,7 +471,7 @@ try {
                 }
             }
             if ($nonCoreChanged) {
-                Write-Host "==> Non-Core resources (mpv/fonts/syncplay/onnx) changed since $lastTag; requiring full Setup for older versions (patchMinVersion=$targetVersion)."
+                Write-Host "==> Non-Core resources (mpv/fonts/syncplay/weights) changed since $lastTag; requiring full Setup for older versions (patchMinVersion=$targetVersion)."
                 $targetVersion
             } else {
                 $inherited = $null
@@ -483,11 +499,35 @@ try {
         }
     }
 
+    $resolvedCorePatchComponents = if (-not [string]::IsNullOrWhiteSpace($CorePatchComponents)) {
+        $CorePatchComponents.Trim()
+    } else {
+        $minVerObj = $null
+        $needsWeightsForCompat = [Version]::TryParse(($resolvedPatchMinVersion -replace '-.*$', ''), [ref]$minVerObj) -and ($minVerObj -lt [Version]"0.4.4")
+        if ($needsWeightsForCompat) {
+            "core,fonts"
+        } else {
+            "core"
+        }
+    }
+
+    # Guard: ensure CorePatchComponents only uses legacy-compatible wire component IDs
+    $allowedWireComponents = @("core", "mpv", "fonts", "syncplay")
+    foreach ($tok in ($resolvedCorePatchComponents.Split(',') | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ })) {
+        if ($allowedWireComponents -notcontains $tok) {
+            throw "Invalid -CorePatchComponents token '$tok'. Allowed legacy-compatible components are: $($allowedWireComponents -join ', '). Never emit new ComponentId variants (e.g. 'weights') that break older installed updaters."
+        }
+    }
+
     if (-not $SkipBuild) {
         $buildArgs = @{
             PatchMinVersion = $resolvedPatchMinVersion
+            CorePatchComponents = $resolvedCorePatchComponents
         }
         if ($SkipFrontendBuild) { $buildArgs["SkipFrontendBuild"] = $true }
+        if ($Mandatory) { $buildArgs["Mandatory"] = $true }
+        if (-not [string]::IsNullOrWhiteSpace($MinRequiredVersion)) { $buildArgs["MinRequiredVersion"] = $MinRequiredVersion.Trim().TrimStart('v', 'V') }
+        if (-not [string]::IsNullOrWhiteSpace($MandatoryReason)) { $buildArgs["MandatoryReason"] = $MandatoryReason.Trim() }
         & $buildScript @buildArgs
 
         $defaultNotes = "Epilod Party v$targetVersion Windows release"
@@ -497,14 +537,22 @@ try {
             $manifestNotesFile = Join-Path ([System.IO.Path]::GetTempPath()) ("epilod-manifest-notes-" + [System.Guid]::NewGuid().ToString("N") + ".md")
             Write-Utf8NoBomFile -Path $manifestNotesFile -Content $manifestNotes
             try {
-                Invoke-NativeChecked -FilePath "cargo" -Arguments @(
+                $packArgs = @(
                     "run", "--release", "-p", "epilod-installer-core", "--bin", "epilod-pack", "--",
                     "--write-update-manifest", $setupExe, $targetVersion, $expectedDownloadUrl, $manifestJson,
                     "--notes-file", $manifestNotesFile,
                     "--patch-exe", $coreExe,
                     "--patch-url", $expectedPatchDownloadUrl,
                     "--patch-min-version", $resolvedPatchMinVersion
-                ) -FailureMessage "epilod-pack --write-update-manifest failed"
+                )
+                if ($Mandatory) { $packArgs += "--mandatory" }
+                if (-not [string]::IsNullOrWhiteSpace($MinRequiredVersion)) {
+                    $packArgs += @("--min-required-version", $MinRequiredVersion.Trim().TrimStart('v', 'V'))
+                }
+                if (-not [string]::IsNullOrWhiteSpace($MandatoryReason)) {
+                    $packArgs += @("--mandatory-reason", $MandatoryReason.Trim())
+                }
+                Invoke-NativeChecked -FilePath "cargo" -Arguments $packArgs -FailureMessage "epilod-pack --write-update-manifest failed"
             } finally {
                 Remove-Item -Path $manifestNotesFile -Force -ErrorAction SilentlyContinue
             }
@@ -648,11 +696,16 @@ Pass -CommitAndTag (after reviewing/committing WIP changes) or commit/push first
                     throw "GitHub Release '$releaseTag' already exists on $Repo. Re-run with -OverwriteRelease to replace assets."
                 }
                 Write-Host "==> Updating existing GitHub Release $releaseTag via gh..."
-                Invoke-NativeChecked -FilePath $gh -Arguments @(
+                $editArgs = @(
                     "release", "edit", $releaseTag, "--repo", $Repo,
                     "--title", "Epilod Party $releaseTag",
                     "--notes-file", $notesTempFile
-                ) -FailureMessage "gh release edit failed"
+                )
+                if (-not $Draft) {
+                    $editArgs += "--draft=false"
+                    if (-not $Prerelease) { $editArgs += "--latest" }
+                }
+                Invoke-NativeChecked -FilePath $gh -Arguments $editArgs -FailureMessage "gh release edit failed"
                 Invoke-NativeChecked -FilePath $gh -Arguments @(
                     "release", "upload", $releaseTag, $stagedExe, $stagedPatchExe,
                     "--repo", $Repo, "--clobber"

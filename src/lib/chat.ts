@@ -1,4 +1,5 @@
 import { playSoundCue } from "./soundEffects";
+import { getLocale } from "../i18n";
 import {
   persistChatDelete,
   persistChatEdit,
@@ -100,7 +101,13 @@ function scheduleDeliveryTimeout(id: string): void {
     if (msg && msg.deliveryStatus === "sending") {
       useChatStore
         .getState()
-        .setMessageDeliveryStatus(id, "failed", "Delivery timed out — click to retry.");
+        .setMessageDeliveryStatus(
+          id,
+          "failed",
+          getLocale() === "ar"
+            ? "انتهت مهلة التسليم — اضغط لإعادة المحاولة."
+            : "Delivery timed out — click to retry.",
+        );
     }
   }, DELIVERY_TIMEOUT_MS);
   pendingDeliveryTimers.set(id, timer);
@@ -145,13 +152,25 @@ export function sendPartyChatMessage(rawText: string, replyToId?: string | null)
       clearChatDeliveryTimer(id);
       useChatStore
         .getState()
-        .setMessageDeliveryStatus(id, "failed", "Failed to send message — click to retry.");
+        .setMessageDeliveryStatus(
+          id,
+          "failed",
+          getLocale() === "ar"
+            ? "تعذّر إرسال الرسالة — اضغط لإعادة المحاولة."
+            : "Failed to send message — click to retry.",
+        );
     });
     void syncSendChatTyping(false);
   } else {
     useChatStore
       .getState()
-      .setMessageDeliveryStatus(id, "failed", "Not connected to room — click to retry.");
+      .setMessageDeliveryStatus(
+        id,
+        "failed",
+        getLocale() === "ar"
+          ? "غير متصل بالغرفة — اضغط لإعادة المحاولة."
+          : "Not connected to room — click to retry.",
+      );
   }
   return true;
 }
@@ -166,7 +185,13 @@ export function retryPartyChatMessage(id: string): boolean {
   if (sync.status.state !== "connected") {
     useChatStore
       .getState()
-      .setMessageDeliveryStatus(id, "failed", "Not connected to room — click to retry.");
+      .setMessageDeliveryStatus(
+        id,
+        "failed",
+        getLocale() === "ar"
+          ? "غير متصل بالغرفة — اضغط لإعادة المحاولة."
+          : "Not connected to room — click to retry.",
+      );
     return false;
   }
 
@@ -190,7 +215,13 @@ export function retryPartyChatMessage(id: string): boolean {
       .catch(() => {
         useChatStore
           .getState()
-          .setMessageDeliveryStatus(id, "failed", "Failed to send photo — click to retry.");
+          .setMessageDeliveryStatus(
+            id,
+            "failed",
+            getLocale() === "ar"
+              ? "تعذّر إرسال الصورة — اضغط لإعادة المحاولة."
+              : "Failed to send photo — click to retry.",
+          );
       });
     return true;
   }
@@ -203,7 +234,13 @@ export function retryPartyChatMessage(id: string): boolean {
     clearChatDeliveryTimer(msg.id);
     useChatStore
       .getState()
-      .setMessageDeliveryStatus(msg.id, "failed", "Failed to send message — click to retry.");
+      .setMessageDeliveryStatus(
+        msg.id,
+        "failed",
+        getLocale() === "ar"
+          ? "تعذّر إرسال الرسالة — اضغط لإعادة المحاولة."
+          : "Failed to send message — click to retry.",
+      );
   });
   return true;
 }
@@ -436,7 +473,13 @@ export async function sendPartyChatImage(params: {
       });
       useChatStore
         .getState()
-        .setMessageDeliveryStatus(id, "failed", "Failed to send photo — click to retry.");
+        .setMessageDeliveryStatus(
+          id,
+          "failed",
+          getLocale() === "ar"
+            ? "تعذّر إرسال الصورة — اضغط لإعادة المحاولة."
+            : "Failed to send photo — click to retry.",
+        );
       return false;
     }
   } else {
@@ -450,7 +493,13 @@ export async function sendPartyChatImage(params: {
     });
     useChatStore
       .getState()
-      .setMessageDeliveryStatus(id, "failed", "Not connected to room — click to retry.");
+      .setMessageDeliveryStatus(
+        id,
+        "failed",
+        getLocale() === "ar"
+          ? "غير متصل بالغرفة — اضغط لإعادة المحاولة."
+          : "Not connected to room — click to retry.",
+      );
     return false;
   }
   return true;
@@ -492,13 +541,14 @@ export function computeMessageGroupPosition(
   index: number,
 ): ChatBubblePosition {
   const cur = messages[index];
-  if (!cur || cur.kind === "system") return "solo";
+  if (!cur || cur.kind === "system" || cur.pollResult) return "solo";
   const prev = index > 0 ? messages[index - 1] : null;
   const next = index + 1 < messages.length ? messages[index + 1] : null;
 
   const sameAsPrev =
     prev !== null &&
     prev.kind === "message" &&
+    !prev.pollResult &&
     prev.isSelf === cur.isSelf &&
     prev.sender.trim().toLowerCase() === cur.sender.trim().toLowerCase() &&
     isSameCalendarDay(prev.timestampMs, cur.timestampMs) &&
@@ -507,6 +557,7 @@ export function computeMessageGroupPosition(
   const sameAsNext =
     next !== null &&
     next.kind === "message" &&
+    !next.pollResult &&
     next.isSelf === cur.isSelf &&
     next.sender.trim().toLowerCase() === cur.sender.trim().toLowerCase() &&
     isSameCalendarDay(cur.timestampMs, next.timestampMs) &&
@@ -521,7 +572,8 @@ export function computeMessageGroupPosition(
 export function formatChatClock(timestampMs: number): string {
   const d = new Date(timestampMs);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const isAr = getLocale() === "ar";
+  return d.toLocaleTimeString(isAr ? "ar-EG-u-nu-latn" : [], { hour: "2-digit", minute: "2-digit" });
 }
 
 export function isSameCalendarDay(aMs: number, bMs: number): boolean {
@@ -538,13 +590,14 @@ export function isSameCalendarDay(aMs: number, bMs: number): boolean {
 export function formatChatDayLabel(timestampMs: number, nowMs = Date.now()): string {
   const d = new Date(timestampMs);
   if (Number.isNaN(d.getTime())) return "";
-  if (isSameCalendarDay(timestampMs, nowMs)) return "Today";
+  const isAr = getLocale() === "ar";
+  if (isSameCalendarDay(timestampMs, nowMs)) return isAr ? "اليوم" : "Today";
   const yesterday = new Date(nowMs);
   yesterday.setDate(yesterday.getDate() - 1);
-  if (isSameCalendarDay(timestampMs, yesterday.getTime())) return "Yesterday";
+  if (isSameCalendarDay(timestampMs, yesterday.getTime())) return isAr ? "أمس" : "Yesterday";
   const now = new Date(nowMs);
   const sameYear = d.getFullYear() === now.getFullYear();
-  return d.toLocaleDateString([], {
+  return d.toLocaleDateString(isAr ? "ar" : [], {
     weekday: "short",
     month: "short",
     day: "numeric",
@@ -555,7 +608,8 @@ export function formatChatDayLabel(timestampMs: number, nowMs = Date.now()): str
 export function formatChatFullDate(timestampMs: number): string {
   const d = new Date(timestampMs);
   if (Number.isNaN(d.getTime())) return "";
-  return d.toLocaleDateString([], {
+  const isAr = getLocale() === "ar";
+  return d.toLocaleDateString(isAr ? "ar-EG-u-nu-latn" : [], {
     weekday: "short",
     month: "short",
     day: "numeric",

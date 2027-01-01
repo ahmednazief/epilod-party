@@ -1,4 +1,5 @@
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getLocale } from "../i18n";
 import { isDesktop, safeInvoke } from "./bridge";
 import { dpapiProtectSecret, dpapiUnprotectSecret } from "./localLibrary";
 import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
@@ -58,18 +59,31 @@ export interface PeerWatcherCardEvent {
   watcherId: string;
   inviteCap: string;
   avatarId: string;
+  pubkey?: string;
+  pubkeyVerified?: boolean;
 }
+
+export type WatcherBadgeTier =
+  | "none"
+  | "verified"
+  | "founder"
+  | "vip"
+  | "early_supporter"
+  | "staff";
 
 export interface FriendPresenceRecord {
   watcherId: string;
   username: string;
   avatarId: string;
   pubkey?: string;
+  dmEcdhKey?: { jwk: JsonWebKey; sig: string } | null;
   online: boolean;
   inRoom: boolean;
   mediaLabel: string;
   availability?: "online" | "dnd" | "idle" | "offline";
   customStatus?: string;
+  badgeTier?: WatcherBadgeTier;
+  badgeLabel?: string;
   lastSeenAt: number;
   isCloseFriend?: boolean;
   peerMarkedCloseFriend?: boolean;
@@ -153,6 +167,9 @@ export interface OfflineMediaPayload {
 export interface PresenceReadyPayload {
   serverTimeMs: number;
   myHandle?: string;
+  selfDmEcdhKey?: { jwk: JsonWebKey; sig: string } | null;
+  selfBadge?: { tier: WatcherBadgeTier; label?: string } | null;
+  selfModeration?: { voiceMuted: boolean; chatMuted: boolean };
   friends: FriendPresenceRecord[];
   requests: FriendRequestRecord[];
   outboundRequests?: OutboundFriendRequestRecord[];
@@ -230,6 +247,7 @@ export type PresenceEventPayload =
       type: "dmEcdhKey";
       fromWatcherId: string;
       jwk: JsonWebKey;
+      sig?: string;
       sentAt: number;
     }
   | ({ type: "directMedia" } & OfflineMediaPayload)
@@ -243,6 +261,37 @@ export type PresenceEventPayload =
       meta?: DirectMediaMeta;
       delivery?: "delivered" | "queued";
       sentAt: number;
+    }
+  | {
+      type: "adminNotice";
+      title?: string;
+      message: string;
+      severity?: "info" | "warning";
+      sentAt?: number;
+    }
+  | {
+      type: "adminStatus";
+      badgeTier: WatcherBadgeTier;
+      badgeLabel?: string;
+      voiceMuted: boolean;
+      chatMuted: boolean;
+    }
+  | {
+      type: "adminRestriction";
+      status: "banned" | "suspended";
+      reason?: string;
+      expiresAtMs?: number | null;
+    }
+  | {
+      type: "adminKick";
+      reason?: string;
+    }
+  | {
+      type: "adminProfileReset";
+      resetName?: boolean;
+      resetAvatar?: boolean;
+      username?: string;
+      avatarId?: string;
     };
 
 const IDENTITY_STORAGE_KEY = "ep.watcherIdentity.v1";
@@ -571,7 +620,11 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
             persistPublicIdentityToStorage(vaultBacked);
             return vaultBacked;
           }
-          throw new Error("Desktop identity vault returned an invalid identity payload.");
+          throw new Error(
+            getLocale() === "ar"
+              ? "أعادت خزنة الهوية بيانات غير صالحة."
+              : "Desktop identity vault returned an invalid identity payload.",
+          );
         } catch (err) {
           // Never wipe localStorage or silently generate a replacement identity on desktop vault failure.
           if (legId && WATCHER_ID_RE.test(legId) && legSecret && HEX64_RE.test(legSecret)) {
@@ -586,7 +639,11 @@ export async function initWatcherIdentity(): Promise<WatcherIdentity> {
           }
           throw err instanceof Error
             ? err
-            : new Error("Failed to load Epilod identity vault.");
+            : new Error(
+                getLocale() === "ar"
+                  ? "تعذّر تحميل خزنة هوية Epilod."
+                  : "Failed to load Epilod identity vault.",
+              );
         }
       }
 
@@ -697,6 +754,8 @@ export async function presenceConfigure(params: {
   inRoom: boolean;
   invisible?: boolean;
   mediaLabel?: string;
+  availability?: "online" | "dnd" | "idle";
+  customStatus?: string;
   muted: boolean;
   dmMuted?: boolean;
 }): Promise<void> {
@@ -733,6 +792,8 @@ export async function presenceSetState(
   opts?: {
     invisible?: boolean;
     mediaLabel?: string;
+    availability?: "online" | "dnd" | "idle";
+    customStatus?: string;
     username?: string;
     avatarId?: string;
     dmMuted?: boolean;
@@ -744,6 +805,8 @@ export async function presenceSetState(
     invisible: opts?.invisible,
     muted,
     mediaLabel: opts?.mediaLabel,
+    availability: opts?.availability,
+    customStatus: opts?.customStatus,
     username: opts?.username,
     avatarId: opts?.avatarId,
     dmMuted: opts?.dmMuted,
@@ -784,7 +847,11 @@ export async function presenceRpc<T = Record<string, unknown>>(
   payload: Record<string, unknown>,
 ): Promise<T> {
   if (!isDesktop()) {
-    throw new Error("Presence channel is only available on the desktop app.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "قناة التواجد متاحة فقط في تطبيق سطح المكتب."
+        : "Presence channel is only available on the desktop app.",
+    );
   }
   return safeInvoke<T>("presence_rpc", { payload });
 }

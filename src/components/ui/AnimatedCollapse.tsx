@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode, type TransitionEvent } from "react";
 import {
   prefersReducedMotion,
   useAnimatedPresence,
@@ -25,16 +25,20 @@ export function AnimatedCollapse({
   durationMs = 250,
   variant = "default",
 }: AnimatedCollapseProps) {
-  const { mounted } = useAnimatedPresence(open, durationMs);
+  const effectiveDurationMs = variant === "liquid" ? Math.max(durationMs, 240) : durationMs;
+  const { mounted } = useAnimatedPresence(open, effectiveDurationMs);
   const [revealed, setRevealed] = useState(open);
+  const [settled, setSettled] = useState(open);
 
   useEffect(() => {
     if (!open) {
       setRevealed(false);
+      setSettled(false);
       return;
     }
     if (prefersReducedMotion()) {
       setRevealed(true);
+      setSettled(true);
       return;
     }
     let frame1 = 0;
@@ -48,15 +52,38 @@ export function AnimatedCollapse({
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open || !revealed || settled || prefersReducedMotion()) {
+      if (!open) setSettled(false);
+      return;
+    }
+    // Fallback in case transitionend doesn't fire (e.g., hidden tab or identical layout)
+    const id = window.setTimeout(() => setSettled(true), effectiveDurationMs + 80);
+    return () => window.clearTimeout(id);
+  }, [open, revealed, settled, effectiveDurationMs]);
+
+  const handleTransitionEnd = (e: TransitionEvent<HTMLDivElement>) => {
+    if (
+      e.target === e.currentTarget &&
+      e.propertyName === "grid-template-rows" &&
+      open &&
+      revealed
+    ) {
+      setSettled(true);
+    }
+  };
+
   if (!mounted) return null;
 
   return (
     <div
       className={`ep-collapse ${variant === "liquid" ? "ep-collapse-liquid" : ""} ${className}`}
       data-open={revealed ? "true" : "false"}
+      data-settled={settled ? "true" : "false"}
       aria-hidden={!open}
       inert={!open}
-      style={variant === "default" ? { transitionDuration: `${durationMs}ms` } : undefined}
+      onTransitionEnd={handleTransitionEnd}
+      style={variant === "default" ? { transitionDuration: `${effectiveDurationMs}ms` } : undefined}
     >
       <div className="ep-collapse-inner">
         {innerClassName ? <div className={innerClassName}>{children}</div> : children}

@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import { formatUserError } from "./errors";
 import { mpvSetSpeed, safeMpvCall } from "./mpv";
 import {
@@ -82,7 +83,13 @@ export async function applyTimelineTransform(
   } catch (err) {
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not update source timing."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar" ? "تعذّر تحديث توقيت النسخة." : "Could not update source timing.",
+        ),
+      );
   }
 }
 
@@ -94,13 +101,23 @@ export async function nudgeTimelineOffset(deltaSecs: number): Promise<void> {
   };
   sync.setTimelineTransform(nextTx);
   persistCurrentAlignment(nextTx);
-  usePlayerStore.getState().flashFeedback(`Offset ${formatSignedOffset(nextTx.offsetSecs)}`);
+  usePlayerStore.getState().flashFeedback(
+    getLocale() === "ar"
+      ? `فرق التوقيت ${formatSignedOffset(nextTx.offsetSecs)}`
+      : `Offset ${formatSignedOffset(nextTx.offsetSecs)}`,
+  );
   try {
     await syncNudgeTimelineOffset(deltaSecs);
   } catch (err) {
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not adjust timing offset."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar" ? "تعذّر تعديل فرق التوقيت." : "Could not adjust timing offset.",
+        ),
+      );
   }
 }
 
@@ -110,13 +127,21 @@ export async function setSceneAlignMode(enabled: boolean): Promise<void> {
   try {
     await syncSetAlignMode(enabled);
     if (enabled) {
-      usePlayerStore.getState().flashFeedback("Aligning locally");
+      usePlayerStore.getState().flashFeedback(getLocale() === "ar" ? "جارٍ الضبط محلياً" : "Aligning locally");
     }
   } catch (err) {
     sync.setAlignMode(false);
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not toggle scene alignment mode."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar"
+            ? "تعذّر تفعيل وضع ضبط المشهد."
+            : "Could not toggle scene alignment mode.",
+        ),
+      );
   }
 }
 
@@ -136,16 +161,30 @@ export async function captureSceneAnchor(): Promise<void> {
       player.setSpeed(tx.scale);
     }
     persistCurrentAlignment(tx);
+    const isAr = getLocale() === "ar";
     const label = isIdentityTransform(tx)
-      ? "Synced at 0.0s"
-      : `Aligned (${formatSignedOffset(tx.offsetSecs)})`;
+      ? (isAr ? "متزامن عند 0.0 ث" : "Synced at 0.0s")
+      : (isAr
+        ? `تم الضبط (${formatSignedOffset(tx.offsetSecs)})`
+        : `Aligned (${formatSignedOffset(tx.offsetSecs)})`);
     useNotificationStore
       .getState()
-      .push("success", `${label} — playback matched to party.`, 3200, "timeline-align");
+      .push(
+        "success",
+        isAr ? `${label} — تمت مطابقة التشغيل مع الغرفة.` : `${label} — playback matched to party.`,
+        3200,
+        "timeline-align",
+      );
   } catch (err) {
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not align to party scene."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar" ? "تعذّرت مطابقة المشهد مع الغرفة." : "Could not align to party scene.",
+        ),
+      );
   }
 }
 
@@ -170,7 +209,9 @@ export async function captureSecondDriftAnchor(): Promise<void> {
       .getState()
       .push(
         "info",
-        "Move at least 30 seconds away from your first point before calibrating drift.",
+        getLocale() === "ar"
+          ? "تحرّك 30 ثانية على الأقل عن النقطة الأولى قبل ضبط فرق التوقيت."
+          : "Move at least 30 seconds away from your first point before calibrating drift.",
       );
     return;
   }
@@ -180,9 +221,10 @@ export async function captureSecondDriftAnchor(): Promise<void> {
   } catch {
     // ignore if already off
   }
+  const isAr = getLocale() === "ar";
   await applyTimelineTransform(
     { offsetSecs: fitted.offsetSecs, scale: fitted.scale },
-    `Calibrated · ${fitted.snappedLabel}`,
+    isAr ? `تم الضبط · ${fitted.snappedLabel}` : `Calibrated · ${fitted.snappedLabel}`,
   );
   sync.setAlignAnchor1(null);
 }
@@ -190,16 +232,29 @@ export async function captureSecondDriftAnchor(): Promise<void> {
 export async function resetTimelineAlignment(): Promise<void> {
   const sync = useSyncStore.getState();
   sync.resetTimelineAlignment();
-  await applyTimelineTransform({ offsetSecs: 0, scale: 1.0 }, "Source timing reset");
+  await applyTimelineTransform(
+    { offsetSecs: 0, scale: 1.0 },
+    getLocale() === "ar" ? "تمت إعادة ضبط التوقيت" : "Source timing reset",
+  );
 }
 
 export async function runP2pAutoAlign(force = true): Promise<void> {
-  usePlayerStore.getState().flashFeedback("Matching audio via P2P…");
+  usePlayerStore.getState().flashFeedback(
+    getLocale() === "ar" ? "جارٍ مطابقة الصوت عبر P2P…" : "Matching audio via P2P…",
+  );
   try {
     await syncRunP2pAutoAlign(force);
   } catch (err) {
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not start direct P2P audio alignment."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar"
+            ? "تعذّر بدء المطابقة المباشرة للصوت عبر P2P."
+            : "Could not start direct P2P audio alignment.",
+        ),
+      );
   }
 }

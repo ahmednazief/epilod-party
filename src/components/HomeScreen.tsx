@@ -1,8 +1,11 @@
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { open } from "@tauri-apps/plugin-dialog";
 import { readClipboardText } from "../lib/bridge";
+import { LocalLibraryShelf } from "./ui/LocalLibraryShelf";
 import {
+  AppAlertIcon,
   AppArrowIcon,
+  AppRatingsStarIcon,
   AppChevronIcon,
   AppCloseIcon,
   AppCopiedBadgeIcon,
@@ -14,6 +17,7 @@ import {
   AppMagicWandIcon,
   AppMoreHorizontalIcon,
   AppSparkleIcon,
+  AppGlobeIcon,
   ContinuePosterPlaceholderIcon,
   ContinueSoloBadgeIcon,
   RoomCodeCopyIcon,
@@ -44,7 +48,6 @@ import {
   resolveJoinPasswordForHomeJoin,
   roomTransitionGuard,
 } from "../lib/roomSessionLogic";
-import { createTargetSocketManager } from "../lib/networkRecovery";
 import {
   formatInviteClipboardText,
   parseInviteLink,
@@ -52,7 +55,6 @@ import {
 import {
   checkLocalFilesExist,
   dpapiProtectSecret,
-  getRoomWatchTargets,
   probePinnedRooms,
   type RoomOccupancyDto,
 } from "../lib/localLibrary";
@@ -75,7 +77,6 @@ import {
   DEFAULT_ENDPOINT,
   formatServerDisplayName,
 } from "../lib/syncStatusDisplay";
-import { syncPrewarm } from "../lib/syncplay";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import {
   resolveDisplayNameLabel,
@@ -83,6 +84,7 @@ import {
   sanitizeUsername,
 } from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
+import { getLocale, useI18n, switchLocaleWithTransition } from "../i18n";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { TopFriendsPill } from "./ui/TopFriendsPill";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -94,6 +96,7 @@ import {
   useRecentRoomsStore,
   type RecentRoomEntry,
 } from "../store/useRecentRoomsStore";
+import { useRatingStore } from "../store/useRatingStore";
 import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { useUpdaterStore } from "../store/useUpdaterStore";
@@ -102,6 +105,7 @@ import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
 import { OpenMediaIcon, WatchPartyIcon } from "./ui/LobbyIcons";
+import { hasRoomNameEmoji, RoomNameEmoji } from "./ui/RoomNameEmoji";
 import { LogoMark } from "./ui/LogoMark";
 import { OtpCodeInput } from "./ui/OtpCodeInput";
 import {
@@ -265,14 +269,21 @@ function getRoomSeriesProgress(
     }
   }
 
-  const seasonPrefix = season !== null ? `S${season} · ` : "";
+  const isAr = getLocale() === "ar";
+  const seasonPrefix = season !== null ? (isAr ? `م${season} · ` : `S${season} · `) : "";
   const counterText =
     currentEp !== null
       ? totalEpisodes !== null
-        ? `${seasonPrefix}Ep ${currentEp} / ${totalEpisodes}`
-        : `${seasonPrefix}Ep ${currentEp}`
+        ? isAr
+          ? `${seasonPrefix}ح ${currentEp} / ${totalEpisodes}`
+          : `${seasonPrefix}Ep ${currentEp} / ${totalEpisodes}`
+        : isAr
+          ? `${seasonPrefix}ح ${currentEp}`
+          : `${seasonPrefix}Ep ${currentEp}`
       : totalEpisodes !== null
-        ? `${totalEpisodes} eps`
+        ? isAr
+          ? `${totalEpisodes} حلقة`
+          : `${totalEpisodes} eps`
         : "";
 
   const compactCounterText =
@@ -281,9 +292,13 @@ function getRoomSeriesProgress(
         ? `${seasonPrefix}${currentEp}/${totalEpisodes}`
         : season !== null
           ? `S${String(season).padStart(2, "0")}E${String(currentEp).padStart(2, "0")}`
-          : `Ep ${currentEp}`
+          : isAr
+            ? `ح ${currentEp}`
+            : `Ep ${currentEp}`
       : totalEpisodes !== null
-        ? `${totalEpisodes} eps`
+        ? isAr
+          ? `${totalEpisodes} حلقة`
+          : `${totalEpisodes} eps`
         : "";
 
   if (!showTitle && !counterText) return null;
@@ -321,6 +336,8 @@ function LivePresencePill({
   showHoverRoster?: boolean;
   hideLiveDot?: boolean;
 }) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const peers = resolveOccupancyPeers(occupancy);
   const totalCount = occupancy?.onlineCount ?? 0;
   const pillRef = useRef<HTMLSpanElement | null>(null);
@@ -376,7 +393,9 @@ function LivePresencePill({
           .join(", ")}${totalCount > 6 ? ` +${totalCount - 6}` : ""}${
           occupancy.activeMediaHint ? ` · ${occupancy.activeMediaHint}` : ""
         }`
-      : `${totalCount} ${totalCount === 1 ? "person" : "people"} live`;
+      : isAr
+        ? `${totalCount} متصل الآن`
+        : `${totalCount} ${totalCount === 1 ? "person" : "people"} live`;
 
   const canHoverRoster = showHoverRoster && peers.length > 0;
 
@@ -472,8 +491,9 @@ function LivePresencePill({
     ? createPortal(
         <div
           ref={rosterPopoverRef}
+          dir={dir}
           role={variant === "strip" ? "dialog" : "tooltip"}
-          aria-label="People in room"
+          aria-label={isAr ? "المتواجدون في الغرفة" : "People in room"}
           style={popoverStyle}
           onClick={(e) => e.stopPropagation()}
           className={`ep-live-roster-popover ${
@@ -482,7 +502,7 @@ function LivePresencePill({
         >
           <div className="flex items-center justify-between gap-2 px-1">
             <span className="text-[10px] font-semibold uppercase tracking-wider text-white/48 shrink-0">
-              In room · {totalCount}
+              {isAr ? `في الغرفة · ${totalCount}` : `In room · ${totalCount}`}
             </span>
             {occupancy.activeMediaHint && (
               <span className="text-[10px] text-accent-soft/85 truncate">
@@ -523,7 +543,7 @@ function LivePresencePill({
                   </div>
                   {isFriend && (
                     <span className="px-1.5 py-[1px] rounded-full bg-accent/18 border border-accent-soft/25 text-[9.5px] font-medium text-accent-soft shrink-0">
-                      Friend
+                      {isAr ? "صديق" : "Friend"}
                     </span>
                   )}
                 </div>
@@ -532,7 +552,9 @@ function LivePresencePill({
           </div>
           {totalCount > peers.length && (
             <div className="px-1 pt-0.5 text-[10.5px] text-white/46">
-              +{totalCount - peers.length} more watching
+              {isAr
+                ? `+${totalCount - peers.length} آخرين يشاهدون`
+                : `+${totalCount - peers.length} more watching`}
             </div>
           )}
         </div>,
@@ -543,15 +565,18 @@ function LivePresencePill({
   const waveTipPortal = waveHover && waveTipStyle && typeof document !== "undefined"
     ? createPortal(
         <div
+          dir={dir}
           role="tooltip"
           style={waveTipStyle}
           className="ep-live-roster-popover rounded-full px-2.5 py-1 inline-flex items-center gap-1.5 whitespace-nowrap"
         >
           <RoomLiveWaveIcon size={12} />
           <span className="text-[11px] font-semibold text-emerald-300 num">
-            {totalCount} live
+            {isAr ? `${totalCount} مباشر` : `${totalCount} live`}
           </span>
-          <span className="text-[11px] text-white/80">in room</span>
+          <span className="text-[11px] text-white/80">
+            {isAr ? "في الغرفة" : "in room"}
+          </span>
         </div>,
         document.body,
       )
@@ -591,7 +616,7 @@ function LivePresencePill({
                       badge={
                         isFriend ? (
                           <span className="px-1.5 py-[0.5px] rounded-full bg-white/[0.14] text-[9.5px] font-medium text-white/90">
-                            Friend
+                            {isAr ? "صديق" : "Friend"}
                           </span>
                         ) : undefined
                       }
@@ -609,7 +634,11 @@ function LivePresencePill({
               {stripOverflow > 0 && (
                 <button
                   type="button"
-                  aria-label={`Show all ${totalCount} people in room`}
+                  aria-label={
+                    isAr
+                      ? `عرض كل الـ ${totalCount} في الغرفة`
+                      : `Show all ${totalCount} people in room`
+                  }
                   aria-expanded={rosterOpen}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -628,16 +657,16 @@ function LivePresencePill({
               )}
             </>
           ) : (
-            <span className="ep-presence-chip ep-presence-chip-in h-[22px] px-2.5 rounded-full inline-flex items-center text-[11px] font-medium text-white/85 num">
+            <span className="ep-presence-chip ep-presence-chip-in h-[22px] px-2.5 rounded-full inline-flex items-center text-[11px] font-medium text-white/85 num whitespace-nowrap">
               <span key={totalCount} className="ep-presence-count-pop">
-                {totalCount} watching
+                {isAr ? `${totalCount} يشاهدون` : `${totalCount} watching`}
               </span>
             </span>
           )}
         </span>
         <span
           ref={waveRef}
-          aria-label={`${totalCount} live in room`}
+          aria-label={isAr ? `${totalCount} مباشر في الغرفة` : `${totalCount} live in room`}
           onMouseEnter={openWaveTip}
           onMouseLeave={closeWaveTip}
           onClick={(e) => e.stopPropagation()}
@@ -727,6 +756,8 @@ function HomeCardNav({
   homeKind: "pinned" | "continue";
   roomsLiveDot?: boolean;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const trackRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Partial<Record<"home" | "rooms", HTMLButtonElement | null>>>({});
   const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
@@ -753,19 +784,26 @@ function HomeCardNav({
     if (btnRefs.current.home) ro.observe(btnRefs.current.home);
     if (btnRefs.current.rooms) ro.observe(btnRefs.current.rooms);
     return () => ro.disconnect();
-  }, [value, homeKind, roomsLiveDot]);
+  }, [value, homeKind, roomsLiveDot, isAr]);
 
-  const homeLabel = homeKind === "pinned" ? "Pinned" : "Continue";
+  const homeLabel =
+    homeKind === "pinned"
+      ? isAr
+        ? "المثبّتة"
+        : "Pinned"
+      : isAr
+        ? "متابعة"
+        : "Continue";
   const tabs: Array<{ key: "home" | "rooms"; label: string }> = [
     { key: "home", label: homeLabel },
-    { key: "rooms", label: "Rooms" },
+    { key: "rooms", label: isAr ? "الغرف" : "Rooms" },
   ];
 
   return (
     <div
       ref={trackRef}
       role="tablist"
-      aria-label="Home card view"
+      aria-label={isAr ? "عرض بطاقة الرئيسية" : "Home card view"}
       onKeyDown={(e) => {
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
@@ -805,7 +843,7 @@ function HomeCardNav({
             <span>{tab.label}</span>
             {showLiveDot && (
               <span
-                aria-label="Live activity in rooms"
+                aria-label={isAr ? "نشاط مباشر في الغرف" : "Live activity in rooms"}
                 className="w-[5px] h-[5px] rounded-full bg-emerald-400/90 shrink-0"
               />
             )}
@@ -841,6 +879,11 @@ export function HomeScreen() {
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
 
   const friendsDrawerOpen = useFriendsStore((s) => s.drawerOpen);
+  const ratedCount = useRatingStore((s) => Object.keys(s.personalByMediaId).length);
+  const { locale, dir, t } = useI18n();
+  const isAr = locale === "ar";
+  const arabicHintSeen = useAppStore((s) => s.arabicHintSeen);
+  const markArabicHintSeen = useAppStore((s) => s.markArabicHintSeen);
   const friendsList = useFriendsStore((s) => s.friends);
   const friendNameSet = useMemo(() => {
     const set = new Set<string>();
@@ -1130,10 +1173,10 @@ export function HomeScreen() {
   }, []);
   const [missingFilePaths, setMissingFilePaths] = useState<Record<string, boolean>>({});
   const lastProbeAtRef = useRef(0);
-  const liveWatchCountRef = useRef(0);
+  const probeBackoffMsRef = useRef(60_000);
+  const nextAllowedProbeAtRef = useRef(0);
   const probingPinnedRef = useRef(false);
   const probeTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
-  const watchTargetRoomsRef = useRef<RecentRoomEntry[]>([]);
   const verifyTimerRef = useRef<number | null>(null);
   const verifyCancelRef = useRef<(() => void) | null>(null);
   const focusTimerRef = useRef<number | null>(null);
@@ -1149,8 +1192,6 @@ export function HomeScreen() {
     bottom: false,
   });
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
-  const prewarmedEndpointRef = useRef<string | null>(null);
-  const prewarmedJoinRef = useRef<string | null>(null);
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
   const recentRoomsStorageError = useRecentRoomsStore((s) => s.storageError);
   const togglePinRecentRoom = useRecentRoomsStore((s) => s.togglePin);
@@ -1233,42 +1274,8 @@ export function HomeScreen() {
   }, [pinnedRooms, quickRecentRooms]);
   probeTargetRoomsRef.current = probeTargetRooms;
   const probeTargetKey = probeTargetRooms.map((r) => r.id).join("|");
-  const watchTargetRooms = useMemo(
-    () =>
-      effectiveCardView === "rooms"
-        ? quickRecentRooms
-        : featuredPinnedRoom
-          ? [featuredPinnedRoom]
-          : [],
-    [effectiveCardView, quickRecentRooms, featuredPinnedRoom],
-  );
-  watchTargetRoomsRef.current = watchTargetRooms;
-  const watchTargetsKey = watchTargetRooms.map((r) => r.id).join("|");
   const profilePopover = useAnimatedPresence(editingName, 170);
   const dragBanner = useAnimatedPresence(isDragActive, 170);
-
-  useEffect(() => {
-    if (lobbyView !== "party" || !isDesktop()) return;
-    const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
-    const key = `${ep}|${draftRoomCode}`;
-    if (!ep || prewarmedEndpointRef.current === key) return;
-    prewarmedEndpointRef.current = key;
-    void syncPrewarm(ep, draftRoomCode);
-  }, [lobbyView, serverEndpoint, draftRoomCode]);
-
-  useEffect(() => {
-    if (lobbyView !== "party" || !isDesktop() || standardRoomName) return;
-    const code = joinInput.trim();
-    if (!/^\d{6}$/.test(code)) return;
-    const ep = (serverEndpoint || DEFAULT_ENDPOINT).trim();
-    const key = `${ep}|${code}`;
-    if (!ep || prewarmedJoinRef.current === key) return;
-    const timer = window.setTimeout(() => {
-      prewarmedJoinRef.current = key;
-      void syncPrewarm(ep, code);
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [lobbyView, standardRoomName, joinInput, serverEndpoint]);
 
   const probeRoomListOccupancy = async (
     targetRooms: readonly RecentRoomEntry[],
@@ -1276,7 +1283,9 @@ export function HomeScreen() {
   ) => {
     if (!isDesktop() || targetRooms.length === 0 || probingPinnedRef.current) return;
     const now = Date.now();
-    if (!force && now - lastProbeAtRef.current < 2_500) return;
+    if (!force && (now < nextAllowedProbeAtRef.current || now - lastProbeAtRef.current < 30_000)) {
+      return;
+    }
     lastProbeAtRef.current = now;
     probingPinnedRef.current = true;
     try {
@@ -1288,6 +1297,14 @@ export function HomeScreen() {
           literalRoom: r.literalRoom,
         })),
       );
+      const anyOk = results.some((item) => item.ok);
+      if (anyOk) {
+        probeBackoffMsRef.current = 120_000;
+        nextAllowedProbeAtRef.current = now + 120_000;
+      } else {
+        probeBackoffMsRef.current = Math.min(300_000, probeBackoffMsRef.current * 2);
+        nextAllowedProbeAtRef.current = now + probeBackoffMsRef.current;
+      }
       setOccupancyById((prev) => {
         const next = { ...prev };
         for (const item of results) {
@@ -1296,7 +1313,9 @@ export function HomeScreen() {
         return next;
       });
     } catch {
-      // Probe failures are non-fatal (rate limit or offline)
+      // Exponential backoff on probe failures (rate limit, quota, or offline)
+      probeBackoffMsRef.current = Math.min(300_000, probeBackoffMsRef.current * 2);
+      nextAllowedProbeAtRef.current = now + probeBackoffMsRef.current;
     } finally {
       probingPinnedRef.current = false;
     }
@@ -1315,16 +1334,19 @@ export function HomeScreen() {
   useEffect(() => {
     if (!isDesktop() || !probeTargetKey) return;
     const pollId = window.setInterval(() => {
-      if (document.visibilityState !== "visible") return;
+      if (document.hidden || document.visibilityState !== "visible" || !document.hasFocus()) return;
       if (probeTargetRoomsRef.current.length === 0) return;
-      if (liveWatchCountRef.current > 0 && Date.now() - lastProbeAtRef.current < 25_000) {
-        return;
-      }
+      if (Date.now() < nextAllowedProbeAtRef.current) return;
       void refreshAllOccupancy(false);
-    }, 4_000);
+    }, 30_000);
     const onWake = () => {
-      if (document.visibilityState === "visible" && probeTargetRoomsRef.current.length > 0) {
-        void refreshAllOccupancy(true);
+      if (
+        document.visibilityState === "visible" &&
+        document.hasFocus() &&
+        probeTargetRoomsRef.current.length > 0 &&
+        Date.now() - lastProbeAtRef.current >= 30_000
+      ) {
+        void refreshAllOccupancy(false);
       }
     };
     window.addEventListener("focus", onWake);
@@ -1336,108 +1358,6 @@ export function HomeScreen() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [probeTargetKey]);
-
-  useEffect(() => {
-    if (!isDesktop() || lobbyView !== "entry" || !watchTargetsKey) {
-      liveWatchCountRef.current = 0;
-      return;
-    }
-
-    let disposed = false;
-    const socketManager = createTargetSocketManager({
-      createSocket: (wsUrl) => new WebSocket(wsUrl),
-      isVisible: () => !disposed && document.visibilityState === "visible",
-      onOpenCountChange: (openCount) => {
-        liveWatchCountRef.current = openCount;
-      },
-      onMessage: (id, data) => {
-        if (disposed || typeof data !== "string" || data === "pong") return;
-        try {
-          const msg = JSON.parse(data) as {
-            t?: string;
-            onlineCount?: number;
-            usernamesPreview?: unknown;
-            peersPreview?: unknown;
-            activeMediaHint?: unknown;
-          };
-          if (msg?.t !== "occupancy" || typeof msg.onlineCount !== "number") return;
-          const usernamesPreview = Array.isArray(msg.usernamesPreview)
-            ? msg.usernamesPreview.filter((u): u is string => typeof u === "string")
-            : [];
-          const peersPreview = Array.isArray(msg.peersPreview)
-            ? msg.peersPreview
-                .filter(
-                  (p): p is { username: string; avatarId?: string | null } =>
-                    Boolean(p && typeof p === "object" && typeof (p as { username?: unknown }).username === "string"),
-                )
-                .map((p) => ({
-                  username: p.username,
-                  avatarId: typeof p.avatarId === "string" ? p.avatarId : null,
-                }))
-            : [];
-          const nextOcc: RoomOccupancyDto = {
-            id,
-            ok: true,
-            onlineCount: msg.onlineCount,
-            usernamesPreview,
-            peersPreview,
-            activeMediaHint: typeof msg.activeMediaHint === "string" ? msg.activeMediaHint : null,
-            checkedAt: Date.now(),
-          };
-          setOccupancyById((prev) => ({ ...prev, [id]: nextOcc }));
-        } catch {
-          // Ignore malformed watcher payload
-        }
-      },
-    });
-
-    const connectAll = async () => {
-      if (disposed || document.visibilityState !== "visible") return;
-      try {
-        const targets = await getRoomWatchTargets(
-          watchTargetRoomsRef.current.map((r) => ({
-            id: r.id,
-            serverHost: r.serverHost,
-            roomName: r.roomName,
-            literalRoom: r.literalRoom,
-          })),
-        );
-        if (disposed || document.visibilityState !== "visible") return;
-        for (const t of targets) {
-          socketManager.openTargetSocket(t.id, t.wsUrl);
-        }
-      } catch {
-        // Non-fatal fallback: 4s HTTP /peek interval keeps polling
-      }
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        void connectAll();
-      } else {
-        socketManager.closeAllSockets();
-      }
-    };
-
-    const onOnline = () => {
-      if (document.visibilityState === "visible") {
-        void connectAll();
-      }
-    };
-
-    if (document.visibilityState === "visible") {
-      void connectAll();
-    }
-    document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("online", onOnline);
-
-    return () => {
-      disposed = true;
-      document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("online", onOnline);
-      socketManager.dispose();
-    };
-  }, [lobbyView, effectiveCardView, watchTargetsKey]);
 
   useEffect(() => {
     if (!isDesktop() || homeCardView !== "rooms" || quickRecentRooms.length === 0) return;
@@ -1524,12 +1444,12 @@ export function HomeScreen() {
     setPendingRecentHostOnly(Boolean(targetRoom.hostOnly));
     setLobbyView("party");
     setShowOptions(true);
-    setError("Enter the room password to join.");
+    setError(isAr ? "أدخل كلمة مرور الغرفة للانضمام." : "Enter the room password to join.");
     const timer = window.setTimeout(() => {
       passwordInputRef.current?.focus();
     }, 80);
     return () => window.clearTimeout(timer);
-  }, [pendingDeepLinkPasswordRoomId, recentRooms, setPendingDeepLinkPasswordRoomId, setServerEndpoint]);
+  }, [pendingDeepLinkPasswordRoomId, recentRooms, setPendingDeepLinkPasswordRoomId, setServerEndpoint, isAr]);
 
   useEffect(() => {
     if (settingsOpen || shortcutsOpen) {
@@ -1641,7 +1561,11 @@ export function HomeScreen() {
               setSelectedFile(target.path, target.fileName);
               enterRoom("", false);
             } else {
-              setError("No playable video or season folder found in dropped items.");
+              setError(
+                getLocale() === "ar"
+                  ? "لم يُعثر على فيديو أو مجلد موسم قابل للتشغيل في العناصر المُفلتة."
+                  : "No playable video or season folder found in dropped items.",
+              );
             }
           }
         });
@@ -1663,7 +1587,11 @@ export function HomeScreen() {
     const clean = sanitizeUsername(username);
     if (!clean) {
       setEditingName(true);
-      setError("Enter a display name first so friends recognize you.");
+      setError(
+        isAr
+          ? "أدخل اسم العرض أولاً ليتعرّف عليك أصدقاؤك."
+          : "Enter a display name first so friends recognize you.",
+      );
       return false;
     }
     setError(null);
@@ -1868,7 +1796,7 @@ export function HomeScreen() {
       setPendingRecentHostOnly(hostOnly);
       setLobbyView("party");
       setShowOptions(true);
-      setError("Enter the room password to join.");
+      setError(isAr ? "أدخل كلمة مرور الغرفة للانضمام." : "Enter the room password to join.");
       if (focusTimerRef.current !== null) {
         window.clearTimeout(focusTimerRef.current);
       }
@@ -1902,7 +1830,9 @@ export function HomeScreen() {
         if (item.resumeKey) {
           removeResumePosition(item.resumeKey);
         }
-        setError("That movie file was moved or deleted.");
+        setError(
+          isAr ? "تم نقل ملف الفيلم أو حذفه." : "That movie file was moved or deleted.",
+        );
         return;
       }
       const scan = await scanMediaPaths([resumeEntry.filePath]);
@@ -1929,7 +1859,7 @@ export function HomeScreen() {
       }
       await enterSeriesOrLinkedParty(item.linkedRoom, Boolean(options?.solo));
     } catch {
-      setError("Could not open movie file.");
+      setError(isAr ? "تعذّر فتح ملف الفيلم." : "Could not open movie file.");
     } finally {
       joiningMediaRef.current = false;
       releaseRoomGuard?.();
@@ -1986,13 +1916,15 @@ export function HomeScreen() {
       const picked = await open({
         directory: true,
         multiple: false,
-        title: `Locate "${entry.folderName}"`,
+        title: isAr ? `تحديد موقع "${entry.folderName}"` : `Locate "${entry.folderName}"`,
       });
       const dir = typeof picked === "string" ? picked : null;
       if (!dir) return;
       const scan = await scanMediaPaths([dir]);
       if (scan.items.length === 0) {
-        setError("No video files found in that folder.");
+        setError(
+          isAr ? "لم يُعثر على ملفات فيديو في هذا المجلد." : "No video files found in that folder.",
+        );
         return;
       }
       const prevLinkedRoom = recentRooms.find((r) => r.seriesKey === entry.seriesKey);
@@ -2045,10 +1977,10 @@ export function HomeScreen() {
     try {
       const chosen = await open({
         multiple: true,
-        title: "Open Media File(s)",
+        title: isAr ? "فتح ملفات وسائط" : "Open Media File(s)",
         filters: [
           {
-            name: "Video Files",
+            name: isAr ? "ملفات فيديو" : "Video Files",
             extensions: [
               "mkv",
               "mp4",
@@ -2095,7 +2027,7 @@ export function HomeScreen() {
       }
       enterRoom("", false, false);
     } catch (err) {
-      setError(formatUserError(err, "Could not open media file."));
+      setError(formatUserError(err, isAr ? "تعذّر فتح ملف الوسائط." : "Could not open media file."));
     } finally {
       setOpeningMedia(false);
     }
@@ -2173,14 +2105,16 @@ export function HomeScreen() {
           );
           if (cancelled) return;
           if (!check.exists) {
-            setError(check.errorMessage ?? "Room not found.");
+            setError(check.errorMessage ?? (isAr ? "الغرفة غير موجودة." : "Room not found."));
             return;
           }
           setServerPassword("");
           enterRoom(cleaned, false, false);
         } catch (err) {
           if (!cancelled) {
-            setError(formatUserError(err, "Could not verify room."));
+            setError(
+              formatUserError(err, isAr ? "تعذّر التحقق من الغرفة." : "Could not verify room."),
+            );
           }
         } finally {
           verifyCancelRef.current = null;
@@ -2222,7 +2156,11 @@ export function HomeScreen() {
       }
       const digits = clip.replace(/\D/g, "").slice(0, 6);
       if (!digits) {
-        setError("Clipboard does not contain a 6-digit room code or invite link.");
+        setError(
+          isAr
+            ? "النص المنسوخ لا يحتوي على كود غرفة من 6 أرقام أو رابط دعوة."
+            : "Clipboard does not contain a 6-digit room code or invite link.",
+        );
         return;
       }
       setJoinInput(digits);
@@ -2264,8 +2202,12 @@ export function HomeScreen() {
     if (cleaned.length < (standardRoomName ? 1 : 6)) {
       setError(
         standardRoomName
-          ? "Enter the exact Syncplay room name to join."
-          : "Enter all 6 digits of your friend's room code.",
+          ? isAr
+            ? "أدخل اسم غرفة Syncplay بالضبط للانضمام."
+            : "Enter the exact Syncplay room name to join."
+          : isAr
+            ? "أدخل جميع الأرقام الستة لرمز غرفة صديقك."
+            : "Enter all 6 digits of your friend's room code.",
       );
       return;
     }
@@ -2307,7 +2249,7 @@ export function HomeScreen() {
             false,
           );
           if (!check.exists) {
-            setError(check.errorMessage ?? "Room not found.");
+            setError(check.errorMessage ?? (isAr ? "الغرفة غير موجودة." : "Room not found."));
             return;
           }
         } finally {
@@ -2335,11 +2277,19 @@ export function HomeScreen() {
       setJoinInput(room.roomName);
       const hostOnly = Boolean(room.hostOnly);
 
+      const safeLoadMedia = async (): Promise<boolean> => {
+        try {
+          return await loadMediaForRecentRoom(room);
+        } catch {
+          return false;
+        }
+      };
+
       if (!room.hasPassword) {
         setServerPassword("");
         setPasswordRoomId(null);
         setPendingRecentHostOnly(false);
-        const loaded = await loadMediaForRecentRoom(room);
+        const loaded = await safeLoadMedia();
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
@@ -2353,7 +2303,7 @@ export function HomeScreen() {
         setServerPassword(savedPass);
         setPasswordRoomId(null);
         setPendingRecentHostOnly(false);
-        const loaded = await loadMediaForRecentRoom(room);
+        const loaded = await safeLoadMedia();
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
@@ -2371,7 +2321,7 @@ export function HomeScreen() {
         setPendingRecentHostOnly(hostOnly);
         setLobbyView("party");
         setShowOptions(true);
-        setError("Enter the room password to join.");
+        setError(isAr ? "أدخل كلمة مرور الغرفة للانضمام." : "Enter the room password to join.");
         if (focusTimerRef.current !== null) {
           window.clearTimeout(focusTimerRef.current);
         }
@@ -2397,7 +2347,7 @@ export function HomeScreen() {
         setRecentRoomEncryptedPassword(room.id, undefined);
       }
       if (!useAppStore.getState().selectedFilePath) {
-        const loaded = await loadMediaForRecentRoom(room);
+        const loaded = await safeLoadMedia();
         if (!loaded) {
           usePlaylistStore.getState().clearPlaylist();
           setSelectedFile(null, null);
@@ -2419,7 +2369,7 @@ export function HomeScreen() {
       const chosen = await open({
         directory: true,
         multiple: false,
-        title: "Choose Season Folder",
+        title: isAr ? "اختر مجلد الموسم" : "Choose Season Folder",
       });
       if (typeof chosen !== "string" || !chosen) return;
       const scan = await scanMediaPaths([chosen]);
@@ -2439,10 +2389,16 @@ export function HomeScreen() {
         setSelectedFile(target.path, target.fileName);
         enterRoom("", false, false);
       } else {
-        setError("No playable video files found inside the selected folder.");
+        setError(
+          isAr
+            ? "لم يُعثر على ملفات فيديو قابلة للتشغيل داخل المجلد المحدد."
+            : "No playable video files found inside the selected folder.",
+        );
       }
     } catch (err) {
-      setError(formatUserError(err, "Could not open season folder."));
+      setError(
+        formatUserError(err, isAr ? "تعذّر فتح مجلد الموسم." : "Could not open season folder."),
+      );
     } finally {
       setOpeningMedia(false);
     }
@@ -2454,24 +2410,31 @@ export function HomeScreen() {
     {
       type: "label",
       id: "lobby-lbl-watch",
-      text: "Quick Start",
+      text: isAr ? "بدء سريع" : "Quick Start",
     },
     {
       id: "open-media",
-      label: "Open Media File(s)…",
+      label: isAr ? "فتح ملفات وسائط…" : "Open Media File(s)…",
       icon: <MenuMediaDiscIcon size={14} className="text-accent-soft" />,
       accent: true,
       onSelect: () => void handleOpenMediaSolo(),
     },
     {
       id: "open-folder",
-      label: "Choose Season Folder…",
+      label: isAr ? "اختر مجلد الموسم…" : "Choose Season Folder…",
       icon: <PlayerEpisodesIcon size={14} />,
       onSelect: () => void handleOpenFolderSolo(),
     },
     {
       id: "party-view",
-      label: lobbyView === "party" ? "Back to Main Lobby" : "Start or Join Watch Party",
+      label:
+        lobbyView === "party"
+          ? isAr
+            ? "العودة إلى الرئيسية"
+            : "Back to Main Lobby"
+          : isAr
+            ? "بدء أو انضمام لجلسة"
+            : "Start or Join Watch Party",
       icon: <WatchPartyIcon bare size={14} />,
       onSelect: () => setLobbyView(lobbyView === "party" ? "entry" : "party"),
     },
@@ -2479,35 +2442,35 @@ export function HomeScreen() {
     {
       type: "label",
       id: "lobby-lbl-app",
-      text: "System",
+      text: isAr ? "النظام" : "System",
     },
     {
       id: "edit-profile",
-      label: "Edit Profile & Avatar",
+      label: isAr ? "تعديل الملف الشخصي" : "Edit Profile & Avatar",
       icon: <AppEditIcon size={14} />,
       onSelect: () => setEditingName(true),
     },
     {
       type: "submenu",
       id: "lobby-sub-prefs",
-      label: "Settings & Help",
+      label: isAr ? "الإعدادات والمساعدة" : "Settings & Help",
       icon: <PlayerSettingsIcon size={14} />,
       children: [
         {
           id: "preferences",
-          label: "Preferences…",
+          label: isAr ? "التفضيلات…" : "Preferences…",
           icon: <AppSparkleIcon size={14} className="text-accent-soft" />,
           onSelect: () => openSettings("prefs"),
         },
         {
           id: "check-updates",
-          label: "Check for Updates…",
+          label: isAr ? "التحقق من التحديثات…" : "Check for Updates…",
           icon: <AppDownloadIcon size={14} />,
           onSelect: () => openSettings("updates"),
         },
         {
           id: "shortcuts",
-          label: "Keyboard Shortcuts…",
+          label: isAr ? "اختصارات لوحة المفاتيح…" : "Keyboard Shortcuts…",
           shortcut: "?",
           icon: <AppKeyboardIcon size={14} />,
           onSelect: openShortcuts,
@@ -2532,26 +2495,32 @@ export function HomeScreen() {
           },
           {
             id: "room-join",
-            label: "Join Room",
+            label: isAr ? "انضمام للغرفة" : "Join Room",
             accent: true,
             icon: <WatchPartyIcon bare size={14} />,
             onSelect: () => void handleJoinRecentRoom(targetRoom),
           },
           {
             id: "room-copy",
-            label: "Copy Room Code",
+            label: isAr ? "نسخ رمز الغرفة" : "Copy Room Code",
             icon: <RoomCodeCopyIcon size={14} />,
             onSelect: () => void handleCopyRoomInvite(targetRoom),
           },
           {
             id: "room-pin",
-            label: targetRoom.pinned ? "Unpin Room" : "Pin Room",
+            label: targetRoom.pinned
+              ? isAr
+                ? "إلغاء تثبيت الغرفة"
+                : "Unpin Room"
+              : isAr
+                ? "تثبيت الغرفة"
+                : "Pin Room",
             icon: <RoomPinIcon size={14} pinned={Boolean(targetRoom.pinned)} />,
             onSelect: () => togglePinRecentRoom(targetRoom.id),
           },
           {
             id: "room-rename",
-            label: "Rename Room…",
+            label: isAr ? "إعادة تسمية الغرفة…" : "Rename Room…",
             icon: <AppEditIcon size={14} />,
             onSelect: () => {
               setEditingRoomId(targetRoom.id);
@@ -2564,7 +2533,7 @@ export function HomeScreen() {
           { type: "divider", id: "room-ctx-div" },
           {
             id: "room-remove",
-            label: "Remove from Home",
+            label: isAr ? "إزالة من الرئيسية" : "Remove from Home",
             danger: true,
             icon: <RoomDeleteIcon size={14} />,
             onSelect: () => removeRecentRoom(targetRoom.id),
@@ -2573,7 +2542,7 @@ export function HomeScreen() {
         if (recentRooms.length > 1) {
           entries.push({
             id: "room-clear-all",
-            label: "Clear All Rooms",
+            label: isAr ? "مسح جميع الغرف" : "Clear All Rooms",
             danger: true,
             icon: <RoomDeleteIcon size={14} />,
             onSelect: () => clearAllRecentRooms(),
@@ -2611,8 +2580,12 @@ export function HomeScreen() {
     const clickTitle =
       occTooltip ??
       (room.lastFilePath
-        ? `Open ${getFileDisplayName(room.lastFilePath)}`
-        : `Join ${roomLabel}`);
+        ? isAr
+          ? `فتح ${getFileDisplayName(room.lastFilePath)}`
+          : `Open ${getFileDisplayName(room.lastFilePath)}`
+        : isAr
+          ? `انضمام إلى ${roomLabel}`
+          : `Join ${roomLabel}`);
     return {
       occ,
       hasPeople,
@@ -2635,7 +2608,6 @@ export function HomeScreen() {
       seriesProgress,
       subLabel,
       seriesHostLabel,
-      clickTitle,
     } = getRoomDisplayFields(room);
 
     const isCopied = copiedRoomId === room.id;
@@ -2649,8 +2621,12 @@ export function HomeScreen() {
     const episodeInline = seriesProgress
       ? seriesProgress.currentEp !== null
         ? seriesProgress.season !== null
-          ? `S${seriesProgress.season} E${seriesProgress.currentEp}`
-          : `Ep ${seriesProgress.currentEp}`
+          ? isAr
+            ? `م${seriesProgress.season} ح${seriesProgress.currentEp}`
+            : `S${seriesProgress.season} E${seriesProgress.currentEp}`
+          : isAr
+            ? `ح ${seriesProgress.currentEp}`
+            : `Ep ${seriesProgress.currentEp}`
         : seriesProgress.compactCounterText || null
       : null;
 
@@ -2664,14 +2640,15 @@ export function HomeScreen() {
         ? `${hiddenPeers.slice(0, 4).map((p) => p.username).join(", ")}${
             overflowPeers > 4 ? ` +${overflowPeers - 4}` : ""
           }`
-        : `${overflowPeers} more watching`;
+        : isAr
+          ? `${overflowPeers} آخرين يشاهدون`
+          : `${overflowPeers} more watching`;
 
     return (
       <div key={room.id} className="p-3 pt-2.5">
         <div
           role="button"
           tabIndex={0}
-          title={clickTitle}
           onClick={() => void handleJoinRecentRoom(room)}
           onKeyDown={(e) => {
             if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -2685,7 +2662,7 @@ export function HomeScreen() {
             setContextMenu(null);
             setRoomContextMenu({ x: e.clientX, y: e.clientY, room });
           }}
-          className="ep-pinned-spotlight group relative overflow-hidden rounded-[12px] p-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
+          className="ep-pinned-spotlight group relative overflow-hidden rounded-[12px] p-3 text-start cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30"
         >
           {activePosterUrl && (
             <div
@@ -2713,7 +2690,11 @@ export function HomeScreen() {
               />
             ) : (
               <div className="ep-room-poster-fallback w-[54px] h-[76px] rounded-[8px] flex items-center justify-center shrink-0">
-                <WatchPartyIcon bare size={20} className="text-white/40" />
+                {hasRoomNameEmoji(room.nickname) ? (
+                  <RoomNameEmoji name={room.nickname} size={28} />
+                ) : (
+                  <WatchPartyIcon bare size={20} className="text-white/40" />
+                )}
               </div>
             )}
 
@@ -2735,8 +2716,12 @@ export function HomeScreen() {
                       className="text-white/40 shrink-0"
                       aria-label={
                         room.encryptedPassword
-                          ? "Password saved on this PC"
-                          : "Password protected"
+                          ? isAr
+                            ? "كلمة المرور محفوظة على هذا الجهاز"
+                            : "Password saved on this PC"
+                          : isAr
+                            ? "محمية بكلمة مرور"
+                            : "Password protected"
                       }
                     />
                   )}
@@ -2748,10 +2733,26 @@ export function HomeScreen() {
                 >
                   <button
                     type="button"
-                    aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
-                    title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
+                    aria-label={
+                      isCopied
+                        ? isAr
+                          ? "تم نسخ رمز الغرفة"
+                          : "Room code copied"
+                        : isAr
+                          ? `نسخ رمز الغرفة (${codeLabel})`
+                          : `Copy room code (${codeLabel})`
+                    }
+                    title={
+                      isCopied
+                        ? isAr
+                          ? "تم نسخ رمز الغرفة"
+                          : "Room code copied"
+                        : isAr
+                          ? `نسخ الرمز · ${codeLabel}`
+                          : `Copy code · ${codeLabel}`
+                    }
                     onClick={() => void handleCopyRoomInvite(room)}
-                    className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 transition-colors duration-150 ${
+                    className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
                       isCopied
                         ? "text-emerald-300 bg-emerald-400/12"
                         : "text-white/48 hover:text-white hover:bg-white/[0.08]"
@@ -2761,8 +2762,8 @@ export function HomeScreen() {
                   </button>
                   <button
                     type="button"
-                    aria-label="Unpin room"
-                    title="Unpin room"
+                    aria-label={isAr ? "إلغاء تثبيت الغرفة" : "Unpin room"}
+                    title={isAr ? "إلغاء تثبيت الغرفة" : "Unpin room"}
                     onClick={() => togglePinRecentRoom(room.id)}
                     className="ep-press ep-pinned-pill h-6 w-6 rounded-[7px] inline-flex items-center justify-center text-amber-300/90 hover:text-amber-200 cursor-pointer shrink-0"
                   >
@@ -2799,6 +2800,8 @@ export function HomeScreen() {
                   <div className="text-[12px] text-white/44 truncate">
                     {room.nickname ? (
                       <span className="font-mono num tracking-[0.04em]">{codeLabel}</span>
+                    ) : isAr ? (
+                      "غرفة مثبّتة"
                     ) : (
                       "Pinned room"
                     )}
@@ -2838,7 +2841,7 @@ export function HomeScreen() {
                                 badge={
                                   isFriend ? (
                                     <span className="px-1.5 py-[0.5px] rounded-full bg-white/[0.14] text-[9.5px] font-medium text-white/90">
-                                      Friend
+                                      {isAr ? "صديق" : "Friend"}
                                     </span>
                                   ) : undefined
                                 }
@@ -2880,7 +2883,7 @@ export function HomeScreen() {
                     )
                   ) : (
                     <span className="text-[11.5px] text-white/38 truncate">
-                      Ready to join
+                      {isAr ? "جاهز للانضمام" : "Ready to join"}
                     </span>
                   )}
                 </div>
@@ -2889,7 +2892,7 @@ export function HomeScreen() {
                   <AppArrowIcon
                     direction="right"
                     size={13.5}
-                    className="text-white/28 group-hover:text-white/75 group-hover:translate-x-0.5 transition-all duration-150 shrink-0"
+                    className="text-white/28 group-hover:text-white/75 group-hover:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover:-translate-x-0.5 transition-all duration-150 shrink-0"
                   />
                 </span>
               </div>
@@ -2919,7 +2922,6 @@ export function HomeScreen() {
       seriesProgress,
       subLabel,
       seriesHostLabel,
-      clickTitle,
     } = getRoomDisplayFields(room);
 
     const isCopied = copiedRoomId === room.id;
@@ -2935,8 +2937,12 @@ export function HomeScreen() {
     const epTag = seriesProgress
       ? seriesProgress.currentEp !== null
         ? seriesProgress.season !== null
-          ? `S${seriesProgress.season} E${seriesProgress.currentEp}`
-          : `Ep ${seriesProgress.currentEp}`
+          ? isAr
+            ? `م${seriesProgress.season} ح${seriesProgress.currentEp}`
+            : `S${seriesProgress.season} E${seriesProgress.currentEp}`
+          : isAr
+            ? `ح ${seriesProgress.currentEp}`
+            : `Ep ${seriesProgress.currentEp}`
         : seriesProgress.compactCounterText || null
       : null;
 
@@ -2951,7 +2957,6 @@ export function HomeScreen() {
         key={room.id}
         role={isEditing ? undefined : "button"}
         tabIndex={isEditing ? undefined : 0}
-        title={isEditing ? undefined : clickTitle}
         data-menu-open={isMenuOpen ? "true" : undefined}
         onClick={() => {
           if (!isEditing) void handleJoinRecentRoom(room);
@@ -2981,22 +2986,10 @@ export function HomeScreen() {
           isCard
             ? "ep-recent-room-card ep-recent-card-in rounded-[18px] p-3 min-h-[72px] gap-3.5"
             : "ep-room-row rounded-[12px] px-3 py-2 min-h-[61px] gap-3"
-        } group relative overflow-hidden flex items-center text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
+        } group relative overflow-hidden flex items-center text-start focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-white/30 ${
           isEditing ? "cursor-default" : "cursor-pointer"
         }`}
       >
-        {posterUrl && (
-          <div
-            className="ep-row-poster-ambient pointer-events-none absolute inset-0 overflow-hidden"
-            aria-hidden="true"
-          >
-            <img
-              src={posterUrl}
-              alt=""
-              className="w-full h-full object-cover scale-150 blur-2xl saturate-150"
-            />
-          </div>
-        )}
         {posterUrl ? (
           <img
             src={posterUrl}
@@ -3018,7 +3011,11 @@ export function HomeScreen() {
               isCard ? "w-[34px] h-[48px]" : "w-[32px] h-[45px]"
             } rounded-[6px] flex items-center justify-center shrink-0`}
           >
-            <WatchPartyIcon bare size={isCard ? 15 : 14} className="text-white/35" />
+            {hasRoomNameEmoji(room.nickname) ? (
+              <RoomNameEmoji name={room.nickname} size={isCard ? 22 : 20} />
+            ) : (
+              <WatchPartyIcon bare size={isCard ? 15 : 14} className="text-white/35" />
+            )}
           </div>
         )}
 
@@ -3040,7 +3037,7 @@ export function HomeScreen() {
               autoFocus
               spellCheck={false}
               value={editingRoomNickname}
-              placeholder="Room nickname…"
+              placeholder={isAr ? "اسم الغرفة…" : "Room nickname…"}
               maxLength={40}
               onChange={(e) => setEditingRoomNickname(e.target.value)}
               onKeyDown={(e) => {
@@ -3053,13 +3050,13 @@ export function HomeScreen() {
             />
             <button
               type="submit"
-              className="ep-press ep-glass-pill-active px-2.5 h-8 rounded-lg text-[11px] font-semibold text-white cursor-pointer shrink-0"
+              className="ep-press ep-glass-pill-active px-2.5 h-8 rounded-lg text-[11px] font-semibold text-white cursor-pointer shrink-0 whitespace-nowrap"
             >
-              Save
+              {isAr ? "حفظ" : "Save"}
             </button>
             <button
               type="button"
-              aria-label="Cancel rename"
+              aria-label={isAr ? "إلغاء إعادة التسمية" : "Cancel rename"}
               onClick={() => setEditingRoomId(null)}
               className="ep-press h-8 w-8 rounded-lg inline-flex items-center justify-center text-white/50 hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
             >
@@ -3091,8 +3088,12 @@ export function HomeScreen() {
                     className="text-white/36 shrink-0"
                     aria-label={
                       room.encryptedPassword
-                        ? "Password saved on this PC"
-                        : "Password protected"
+                        ? isAr
+                          ? "كلمة المرور محفوظة على هذا الجهاز"
+                          : "Password saved on this PC"
+                        : isAr
+                          ? "محمية بكلمة مرور"
+                          : "Password protected"
                     }
                   />
                 )}
@@ -3109,7 +3110,7 @@ export function HomeScreen() {
                   </span>
                 ) : (
                   <span className="text-[12px] text-white/42 truncate">
-                    Ready to join
+                    {isAr ? "جاهز للانضمام" : "Ready to join"}
                   </span>
                 )}
                 {epTag && (
@@ -3121,8 +3122,8 @@ export function HomeScreen() {
                   </>
                 )}
                 {fileMissing && (
-                  <span className="text-[10px] font-medium text-warn shrink-0">
-                    Moved
+                  <span className="text-[10px] font-medium text-warn shrink-0 whitespace-nowrap">
+                    {isAr ? "نُقل" : "Moved"}
                   </span>
                 )}
               </div>
@@ -3135,8 +3136,24 @@ export function HomeScreen() {
               <div className="ep-row-actions-pill flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
-                  aria-label={isCopied ? "Room code copied" : `Copy room code (${codeLabel})`}
-                  title={isCopied ? "Room code copied" : `Copy code · ${codeLabel}`}
+                  aria-label={
+                    isCopied
+                      ? isAr
+                        ? "تم نسخ رمز الغرفة"
+                        : "Room code copied"
+                      : isAr
+                        ? `نسخ رمز الغرفة (${codeLabel})`
+                        : `Copy room code (${codeLabel})`
+                  }
+                  title={
+                    isCopied
+                      ? isAr
+                        ? "تم نسخ رمز الغرفة"
+                        : "Room code copied"
+                      : isAr
+                        ? `نسخ الرمز · ${codeLabel}`
+                        : `Copy code · ${codeLabel}`
+                  }
                   onClick={() => void handleCopyRoomInvite(room)}
                   className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
                     isCopied
@@ -3148,8 +3165,8 @@ export function HomeScreen() {
                 </button>
                 <button
                   type="button"
-                  aria-label="More room actions"
-                  title="More actions"
+                  aria-label={isAr ? "المزيد من إجراءات الغرفة" : "More room actions"}
+                  title={isAr ? "المزيد من الإجراءات" : "More actions"}
                   aria-haspopup="menu"
                   aria-expanded={isMenuOpen}
                   onClick={(e) => {
@@ -3206,33 +3223,37 @@ export function HomeScreen() {
         <TitleBar
           onOpenUpdates={() => openSettings("updates")}
           leftSlot={
-            <button
-              type="button"
-              onClick={() => {
-                if (editingName) {
-                  commitUsername();
-                }
-                setEditingName((v) => !v);
-              }}
-              title="Edit your display name and profile avatar"
-              aria-expanded={editingName}
-              className={`ep-glass-pill ep-press h-8 inline-flex items-center gap-2.5 pl-1 pr-3 rounded-full cursor-pointer ${
-                editingName ? "ring-1 ring-accent/65" : ""
-              }`}
+            <GlassHoverTip
+              disabled={editingName}
+              label={isAr ? "تعديل الملف الشخصي" : "Edit Profile"}
+              detail={isAr ? "الاسم والصورة" : "Name & avatar"}
+              className="inline-flex items-center min-w-0 max-w-full"
             >
-              <ProfileAvatar avatarId={avatarId} size={24} />
-              <span className="inline-flex items-center gap-[3px] min-w-0">
-                <span
-                  className={`text-xs font-medium max-w-[140px] truncate ${
-                    sanitizeUsername(username) ? "text-primary" : "text-warn"
-                  }`}
-                >
-                  {resolveDisplayNameLabel(username, "Set name")}
+              <button
+                type="button"
+                onClick={() => {
+                  if (editingName) {
+                    commitUsername();
+                  }
+                  setEditingName((v) => !v);
+                }}
+                aria-expanded={editingName}
+                className="ep-vt-topbar-profile ep-glass-pill ep-press h-7 min-w-0 max-w-full overflow-hidden inline-flex items-center gap-2 ps-1 pe-3 rounded-full cursor-pointer"
+              >
+                <ProfileAvatar avatarId={avatarId} size={22} />
+                <span className="inline-flex items-center gap-[3px] min-w-0">
+                  <span
+                    className={`text-xs font-medium max-w-[96px] sm:max-w-[140px] truncate ${
+                      sanitizeUsername(username) ? "text-primary" : "text-warn"
+                    }`}
+                  >
+                    {resolveDisplayNameLabel(username, isAr ? "اكتب اسمك" : "Set name")}
+                  </span>
+                  {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
                 </span>
-                {sanitizeUsername(username) && <VerifiedBadge username={username} size="xs" />}
-              </span>
-              <AppEditIcon size={12} className="text-accent-soft opacity-85" />
-            </button>
+                <AppEditIcon size={12} className="text-accent-soft opacity-85 shrink-0" />
+              </button>
+            </GlassHoverTip>
           }
           rightActions={
             <>
@@ -3244,18 +3265,54 @@ export function HomeScreen() {
                   setAvatarStudioOpen(false);
                 }}
               />
+              <GlassHoverTip
+                label={isAr ? "تبديل اللغة" : "Switch Language"}
+                detail={isAr ? "English" : "العربية"}
+              >
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    if (!arabicHintSeen) markArabicHintSeen();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const next = locale === "ar" ? "en" : "ar";
+                    switchLocaleWithTransition(next, {
+                      x: rect.left + rect.width / 2,
+                      y: rect.top + rect.height / 2,
+                    });
+                    playSoundCue("tabSlide");
+                  }}
+                  aria-label={locale === "ar" ? "Switch to English" : "التبديل إلى العربية"}
+                  className="ep-vt-topbar-globe ep-glass-pill ep-press relative w-7 h-7 inline-flex items-center justify-center rounded-full text-secondary hover:text-white cursor-pointer"
+                >
+                  <AppGlobeIcon size={14} className="shrink-0" />
+                  {locale === "en" && !arabicHintSeen && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-1 end-1 w-1.5 h-1.5 rounded-full bg-accent-bright pointer-events-none"
+                    />
+                  )}
+                </button>
+              </GlassHoverTip>
               <button
                 type="button"
+                dir={dir}
+                onPointerEnter={() => {
+                  void import("./SettingsModal").catch(() => undefined);
+                }}
+                onFocus={() => {
+                  void import("./SettingsModal").catch(() => undefined);
+                }}
                 onClick={() => {
                   setEditingName(false);
                   setAvatarStudioOpen(false);
+                  markArabicHintSeen();
                   openSettings("prefs");
                 }}
-                aria-label="Preferences"
-                className="ep-glass-pill ep-press h-[26px] inline-flex items-center gap-2 px-3 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
+                aria-label={t("home.preferences")}
+                className="ep-vt-topbar-prefs ep-glass-pill ep-press h-7 inline-flex items-center gap-2 px-3 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
                 <PlayerSettingsIcon size={14} />
-                <span>Preferences</span>
+                <span className="hidden min-[900px]:inline">{t("home.preferences")}</span>
               </button>
             </>
           }
@@ -3264,7 +3321,8 @@ export function HomeScreen() {
         {profilePopover.mounted && (
           <div
             role="dialog"
-            aria-label="Edit profile and avatar"
+            dir={dir}
+            aria-label={t("home.editProfileTip")}
             className={`ep-glass-sheet ${
               profilePopover.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
             } absolute left-4 top-12 z-50 ${
@@ -3293,10 +3351,10 @@ export function HomeScreen() {
                     />
                     <div className="min-w-0">
                       <div className="text-xs font-semibold text-white truncate">
-                        {resolveDisplayNameLabel(username, "Set display name")}
+                        {t("profile.editTitle")}
                       </div>
                       <div className="text-[11px] text-secondary truncate">
-                        Customize how friends see you
+                        {t("profile.editSubtitle")}
                       </div>
                     </div>
                   </div>
@@ -3309,13 +3367,13 @@ export function HomeScreen() {
                     }}
                     className="ep-glass-pill-active ep-press shrink-0 h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
                   >
-                    Done
+                    {t("common.done")}
                   </button>
                 </div>
 
                 <label className="block space-y-1.5">
                   <span className="text-[11px] font-medium text-secondary">
-                    Display Name
+                    {t("home.displayName")}
                   </span>
                   <input
                     id="profile-display-name"
@@ -3324,9 +3382,10 @@ export function HomeScreen() {
                     autoFocus
                     value={username}
                     spellCheck={false}
-                    maxLength={48}
-                    placeholder="Enter your name..."
-                    aria-label="Your display name"
+                    maxLength={24}
+                    dir="auto"
+                    placeholder={t("profile.placeholder")}
+                    aria-label={t("home.displayName")}
                     onChange={(e) => {
                       setUsernameDraft(e.target.value);
                       if (error) setError(null);
@@ -3340,10 +3399,10 @@ export function HomeScreen() {
                         setEditingName(false);
                       }
                     }}
-                    className="ep-glass-input w-full h-9 px-3 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
+                    className="bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] transition-[background-color,box-shadow] duration-150 w-full h-9 px-3 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
                   />
                   <span className="block text-[10.5px] text-muted px-0.5 leading-snug">
-                    Friends stay connected; changing your name updates your shareable Name#1234 tag.
+                    {t("profile.tagHelper")}
                   </span>
                 </label>
               </AnimatedCollapse>
@@ -3354,13 +3413,48 @@ export function HomeScreen() {
                 compact
                 onStudioModeChange={setAvatarStudioOpen}
               />
+
+              {!avatarStudioOpen && (
+                <div className="mt-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingName(false);
+                      setAvatarStudioOpen(false);
+                      window.dispatchEvent(new CustomEvent("epilod:open-ratings"));
+                    }}
+                    className="ep-press w-full h-9 px-3 rounded-xl bg-white/[0.055] hover:bg-white/[0.1] flex items-center justify-between gap-2 text-xs font-medium text-white/90 hover:text-white cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <AppRatingsStarIcon size={14} className="text-amber-300 shrink-0" />
+                      <span>{t("home.myRatings")}</span>
+                    </span>
+                    <span className="text-[11px] text-white/50 tabular-nums">
+                      {ratedCount > 0
+                        ? isAr
+                          ? ratedCount === 1
+                            ? "تقييم واحد"
+                            : ratedCount === 2
+                              ? "تقييمان"
+                              : ratedCount >= 3 && ratedCount <= 10
+                                ? `${ratedCount} تقييمات`
+                                : `${ratedCount} تقييم`
+                          : `${ratedCount} ${t("ratings.rated")}`
+                        : t("home.noRatingsYet")}
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
       </div>
 
       {/* Main Centered Lobby */}
-      <main className="ep-menu-scroll ep-lobby-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-4">
+      <main
+        dir={dir}
+        className="ep-menu-scroll ep-lobby-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col items-center px-5 py-4"
+      >
         {lobbyView === "entry" ? (
           <div key="entry" className="my-auto py-3 w-full max-w-[392px] anim-fade-slide-up flex flex-col items-center gap-5">
             <div className="flex flex-col items-center text-center gap-2.5">
@@ -3370,7 +3464,7 @@ export function HomeScreen() {
                   Epilod Party
                 </h1>
                 <p className="text-xs text-secondary">
-                  Watch a movie solo or in sync with friends
+                  {t("home.subtitle")}
                 </p>
               </div>
             </div>
@@ -3390,7 +3484,7 @@ export function HomeScreen() {
                   className="ep-glass-btn-party ep-press h-11 px-4 rounded-full inline-flex items-center justify-center gap-2.5 text-[13px] font-medium text-white cursor-pointer"
                 >
                   <WatchPartyIcon size={24} className="shrink-0" />
-                  <span>Watch Party</span>
+                  <span>{t("home.watchParty")}</span>
                 </button>
 
                 <button
@@ -3400,7 +3494,7 @@ export function HomeScreen() {
                   className="ep-glass-btn-media ep-press h-11 px-4 rounded-full inline-flex items-center justify-center gap-2.5 text-[13px] font-medium text-primary hover:text-white cursor-pointer disabled:opacity-60"
                 >
                   <OpenMediaIcon size={24} className="shrink-0" />
-                  <span>{openingMedia ? "Opening..." : "Open Media"}</span>
+                  <span>{openingMedia ? t("home.opening") : t("home.openMedia")}</span>
                 </button>
               </div>
 
@@ -3438,7 +3532,7 @@ export function HomeScreen() {
                               key="rooms-only"
                               className="anim-inline-label-in inline-flex items-center gap-1.5 text-[12px] font-medium text-white/58"
                             >
-                              <span>Recent rooms</span>
+                              <span>{isAr ? "الغرف الأخيرة" : "Recent rooms"}</span>
                             </span>
                           ) : featuredPinnedRoom ? (
                             <span
@@ -3446,7 +3540,7 @@ export function HomeScreen() {
                               className="anim-inline-label-in inline-flex items-center gap-1.5 text-[12px] font-medium text-white/58"
                             >
                               <RoomPinIcon size={11} pinned className="text-amber-300/85 shrink-0" />
-                              <span>Pinned room</span>
+                              <span>{isAr ? "غرفة مثبّتة" : "Pinned room"}</span>
                             </span>
                           ) : (
                             <span
@@ -3454,7 +3548,7 @@ export function HomeScreen() {
                               className="anim-inline-label-in inline-flex items-center gap-1.5 text-[12px] font-medium text-white/58"
                             >
                               <ContinueSoloBadgeIcon size={11} className="text-accent-soft/80 shrink-0" />
-                              <span>Continue watching</span>
+                              <span>{isAr ? "متابعة المشاهدة" : "Continue watching"}</span>
                             </span>
                           )}
                           {effectiveCardView === "home" && !featuredPinnedRoom && (
@@ -3462,7 +3556,7 @@ export function HomeScreen() {
                               key="offline-cap"
                               className="anim-inline-label-in text-[11px] font-medium text-white/38"
                             >
-                              Offline
+                              {isAr ? "محلي" : "Offline"}
                             </span>
                           )}
                         </div>
@@ -3502,7 +3596,9 @@ export function HomeScreen() {
                               : item.seasonLabel
                             : episodeOrKindLabel
                           : !item.timeLeftLabel
-                            ? "Movie"
+                            ? isAr
+                              ? "فيلم"
+                              : "Movie"
                             : null;
                       const posterUrl = !failedPosters[item.id] ? posterByItemId[item.id] : null;
                       return (
@@ -3513,7 +3609,7 @@ export function HomeScreen() {
                           <div className="flex items-center justify-between gap-2.5">
                             <button
                               type="button"
-                              title="Resume offline"
+                              title={isAr ? "متابعة بدون إنترنت" : "Resume offline"}
                               onClick={() => {
                                 if (item.kind === "series" && item.seriesEntry) {
                                   void handleContinueSeries(item.seriesEntry, { solo: true });
@@ -3521,7 +3617,7 @@ export function HomeScreen() {
                                   void handleContinueMovie(item, { solo: true });
                                 }
                               }}
-                              className="flex-1 flex items-center gap-3 min-w-0 overflow-hidden text-left cursor-pointer"
+                              className="flex-1 flex items-center gap-3 min-w-0 p-0.5 text-start cursor-pointer"
                             >
                               {posterUrl ? (
                                 <img
@@ -3551,9 +3647,9 @@ export function HomeScreen() {
                                   >
                                     {item.title}
                                   </span>
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/[0.07] text-secondary ring-1 ring-white/[0.1] text-[10px] font-medium shrink-0">
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/[0.07] text-secondary ring-1 ring-white/[0.1] text-[10px] font-medium shrink-0 whitespace-nowrap">
                                     <ContinueSoloBadgeIcon size={10} />
-                                    <span>Offline</span>
+                                    <span>{isAr ? "محلي" : "Offline"}</span>
                                   </span>
                                 </div>
                                 <div className="flex items-center gap-1.5 text-[11px] leading-tight text-muted min-w-0 overflow-hidden">
@@ -3572,23 +3668,15 @@ export function HomeScreen() {
                               </div>
                             </button>
                             <div className="flex items-center gap-1 shrink-0">
-                              {isMissing && item.seriesEntry && (
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  <span className="text-[11px] text-warn">Folder not found</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
-                                    className="ep-press px-2 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer"
-                                  >
-                                    Locate folder
-                                  </button>
-                                </div>
-                              )}
                               {!isMissing && (
                                 <button
                                   type="button"
-                                  aria-label={`Remove ${item.title} from continue watching`}
-                                  title="Remove"
+                                  aria-label={
+                                    isAr
+                                      ? `إزالة ${item.title} من متابعة المشاهدة`
+                                      : `Remove ${item.title} from continue watching`
+                                  }
+                                  title={isAr ? "إزالة" : "Remove"}
                                   onClick={() => {
                                     if (item.kind === "series" && item.seriesEntry) {
                                       const keys =
@@ -3612,6 +3700,20 @@ export function HomeScreen() {
                               )}
                             </div>
                           </div>
+                          {isMissing && item.seriesEntry && (
+                            <div className="flex items-center justify-between gap-2 ps-[52px]">
+                              <span className="text-[11px] text-warn">
+                                {isAr ? "المجلد غير موجود" : "Folder not found"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
+                                className="ep-press px-2.5 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer shrink-0 whitespace-nowrap"
+                              >
+                                {isAr ? "تحديد المجلد" : "Locate folder"}
+                              </button>
+                            </div>
+                          )}
                           {item.progressRatio !== null && (
                             <div
                               aria-hidden="true"
@@ -3648,6 +3750,11 @@ export function HomeScreen() {
                   </div>
                 );
               })()}
+              <LocalLibraryShelf
+                excludeItemId={!featuredPinnedRoom && continueItems[0] ? continueItems[0].id : null}
+                onOpenSeries={(entry) => void handleContinueSeries(entry, { solo: true })}
+                onOpenMovie={(item) => void handleContinueMovie(item, { solo: true })}
+              />
             </div>
           </div>
         ) : (
@@ -3683,13 +3790,13 @@ export function HomeScreen() {
                 }}
                 className="ep-glass-pill ep-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
-                <AppArrowIcon direction="left" size={14} />
-                <span>Back</span>
+                <AppArrowIcon direction="left" size={14} className="rtl:-scale-x-100" />
+                <span>{t("common.back")}</span>
               </button>
 
               <div className="inline-flex items-center gap-2 text-xs text-secondary">
                 <WatchPartyIcon size={18} className="shrink-0" />
-                <span className="font-medium text-white">Watch Party</span>
+                <span className="font-medium text-white">{t("home.watchParty")}</span>
               </div>
             </div>
 
@@ -3700,13 +3807,13 @@ export function HomeScreen() {
                 onClick={handleCreateRoom}
                 className="ep-glass-primary-pill ep-press w-full h-11 rounded-full text-[13px] font-medium text-white inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                <span>Create Room</span>
-                <AppArrowIcon direction="right" size={14} />
+                <span>{t("home.createRoom")}</span>
+                <AppArrowIcon direction="right" size={14} className="rtl:-scale-x-100" />
               </button>
 
               {/* Join Friend's Room */}
               <section
-                aria-label={standardRoomName ? "Join Syncplay room" : "Join with code"}
+                aria-label={standardRoomName ? t("home.joinRoom") : t("lobby.joinWithCode")}
                 className="space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
@@ -3716,10 +3823,10 @@ export function HomeScreen() {
                     }`}
                   >
                     {verifyingJoin
-                      ? "Joining…"
+                      ? t("lobby.joining")
                       : standardRoomName
-                        ? "Join Syncplay room"
-                        : "Join with code"}
+                        ? t("home.joinRoom")
+                        : t("lobby.joinWithCode")}
                   </span>
                   {!standardRoomName && (
                     <button
@@ -3728,7 +3835,7 @@ export function HomeScreen() {
                       className="ep-press inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
                     >
                       <PartyPasteIcon size={12} />
-                      <span>Paste</span>
+                      <span>{t("lobby.paste")}</span>
                     </button>
                   )}
                 </div>
@@ -3741,8 +3848,8 @@ export function HomeScreen() {
                       type="text"
                       value={joinInput}
                       spellCheck={false}
-                      aria-label="Syncplay Room Name"
-                      placeholder="Room name…"
+                      aria-label={isAr ? "اسم غرفة Syncplay" : "Syncplay Room Name"}
+                      placeholder={isAr ? "اسم الغرفة…" : "Room name…"}
                       onChange={(e) => {
                         setJoinInput(sanitizeRoomCodeInput(e.target.value, true));
                         if (passwordRoomId) {
@@ -3758,14 +3865,14 @@ export function HomeScreen() {
                     />
                     <button
                       type="submit"
-                      className={`ep-press h-10 px-4 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer ${
+                      className={`ep-press h-10 px-4 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap ${
                         hasJoinCode
                           ? "ep-glass-primary-pill text-white"
                           : "bg-white/[0.08] text-secondary hover:text-white hover:bg-white/[0.14]"
                       }`}
                     >
-                      <span>Join</span>
-                      <AppArrowIcon direction="right" size={14} />
+                      <span>{isAr ? "انضمام" : "Join"}</span>
+                      <AppArrowIcon direction="right" size={14} className="rtl:-scale-x-100" />
                     </button>
                   </form>
                 ) : (
@@ -3798,21 +3905,21 @@ export function HomeScreen() {
                 >
                   <span className="inline-flex items-center gap-2">
                     <AppKeyIcon size={12} />
-                    <span>Room options</span>
+                    <span>{t("lobby.roomOptions")}</span>
                   </span>
                   <span className="inline-flex items-center gap-2">
                     {!showOptions && (hostOnlyCreate || serverPassword) && (
                       <span className="text-[11px] text-accent-soft font-medium">
-                        {[hostOnlyCreate && "Host-only", serverPassword && "Password"]
+                        {[hostOnlyCreate && t("lobby.hostOnlyBadge"), serverPassword && t("lobby.passwordBadge")]
                           .filter(Boolean)
                           .join(" · ")}
                       </span>
                     )}
                     <AppChevronIcon
-                      direction="right"
+                      direction={isAr ? "left" : "right"}
                       size={12}
                       className={`transition-transform duration-200 ease-out ${
-                        showOptions ? "rotate-90 text-secondary" : ""
+                        showOptions ? `${isAr ? "-rotate-90" : "rotate-90"} text-secondary` : ""
                       }`}
                     />
                   </span>
@@ -3829,11 +3936,11 @@ export function HomeScreen() {
                     role="switch"
                     aria-checked={hostOnlyCreate}
                     onClick={() => setHostOnlyCreate((prev) => !prev)}
-                    className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-left text-xs text-secondary hover:text-white cursor-pointer"
+                    className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-start text-xs text-secondary hover:text-white cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-2 min-w-0">
                       <PartyHostIcon size={13} className="shrink-0" />
-                      <span>Only host can control</span>
+                      <span>{t("home.hostOnlyToggle")}</span>
                     </span>
                     <GlassSwitchTrack checked={hostOnlyCreate} size="sm" />
                   </button>
@@ -3847,8 +3954,8 @@ export function HomeScreen() {
                         autoComplete="new-password"
                         value={serverPassword}
                         maxLength={128}
-                        placeholder="Room password (optional)"
-                        aria-label="Room password"
+                        placeholder={t("lobby.passwordPlaceholder")}
+                        aria-label={t("home.roomPassword")}
                         onChange={(e) => {
                           setServerPassword(e.target.value);
                           if (copiedGeneratedPassword) {
@@ -3860,16 +3967,16 @@ export function HomeScreen() {
                           }
                           if (error) setError(null);
                         }}
-                        className={`ep-glass-input w-full h-9 pl-3 ${
-                          copiedGeneratedPassword ? "pr-28" : "pr-16"
+                        className={`ep-glass-input w-full h-9 ps-3 ${
+                          copiedGeneratedPassword ? "pe-28" : "pe-16"
                         } rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none`}
                       />
-                      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
+                      <div className="absolute end-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
                         <button
                           type="button"
                           onClick={() => setShowRoomPassword((v) => !v)}
-                          aria-label={showRoomPassword ? "Hide password" : "Show password"}
-                          title={showRoomPassword ? "Hide password" : "Show password"}
+                          aria-label={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
+                          title={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
                           className="ep-press h-6.5 w-6.5 rounded-lg inline-flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer"
                         >
                           <PlayerEyeIcon hidden={!showRoomPassword} size={14} />
@@ -3877,8 +3984,8 @@ export function HomeScreen() {
                         <button
                           type="button"
                           onClick={() => void handleGenerateRoomPassword()}
-                          aria-label="Generate secure password and copy"
-                          title="Generate secure password & copy"
+                          aria-label={t("lobby.generatePassword")}
+                          title={t("lobby.generatePassword")}
                           className={`ep-press h-6.5 rounded-lg inline-flex items-center justify-center gap-1 text-[11px] font-medium cursor-pointer ${
                             copiedGeneratedPassword
                               ? "px-2 text-ok bg-ok/15"
@@ -3888,7 +3995,7 @@ export function HomeScreen() {
                           {copiedGeneratedPassword ? (
                             <span className="anim-pop-in inline-flex items-center gap-1">
                               <AppCopiedBadgeIcon size={13} />
-                              <span>Copied</span>
+                              <span>{isAr ? "نُسخ" : "Copied"}</span>
                             </span>
                           ) : (
                             <AppMagicWandIcon size={14} />
@@ -3899,10 +4006,10 @@ export function HomeScreen() {
                     {(standardRoomName ? hasJoinCode : /^\d{6}$/.test(joinInput)) && (
                       <button
                         type="submit"
-                        className="ep-glass-primary-pill ep-press h-9 px-3.5 rounded-xl text-xs font-medium text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                        className="ep-glass-primary-pill ep-press h-9 px-3.5 rounded-xl text-xs font-medium text-white inline-flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap"
                       >
-                        <span>Join</span>
-                        <AppArrowIcon direction="right" size={13} />
+                        <span>{isAr ? "انضمام" : "Join"}</span>
+                        <AppArrowIcon direction="right" size={13} className="rtl:-scale-x-100" />
                       </button>
                     )}
                   </form>
@@ -3912,9 +4019,9 @@ export function HomeScreen() {
                       role="switch"
                       aria-checked={rememberRoomPassword}
                       onClick={() => setRememberRoomPassword((v) => !v)}
-                      className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-left text-xs text-secondary hover:text-white cursor-pointer"
+                      className="ep-menu-row ep-press w-full h-9 rounded-xl flex items-center justify-between gap-3 px-3 text-start text-xs text-secondary hover:text-white cursor-pointer"
                     >
-                      <span>Remember password</span>
+                      <span>{isAr ? "تذكّر كلمة المرور" : "Remember password"}</span>
                       <GlassSwitchTrack checked={rememberRoomPassword} size="sm" />
                     </button>
                   )}
@@ -3934,14 +4041,14 @@ export function HomeScreen() {
                       void refreshAllOccupancy(false);
                     }
                   }}
-                  className={`ep-recents-trigger ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer select-none ${
+                  className={`ep-recents-trigger ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium cursor-pointer select-none whitespace-nowrap ${
                     showPartyRecents ? "text-white/75" : "text-white/44 hover:text-white/82"
                   }`}
                 >
-                  <span>Recents</span>
+                  <span>{isAr ? "الأخيرة" : "Recents"}</span>
                   {!showPartyRecents && hasAnyLiveRecentRoom && (
                     <span
-                      aria-label="Live activity in recent rooms"
+                      aria-label={isAr ? "نشاط مباشر في الغرف الأخيرة" : "Live activity in recent rooms"}
                       className="w-[5px] h-[5px] rounded-full bg-emerald-400/90 shrink-0"
                     />
                   )}
@@ -3963,7 +4070,7 @@ export function HomeScreen() {
                 >
                   {recentRoomsStorageError && (
                     <div className="text-[10.5px] text-warn text-center pb-1.5">
-                      Could not save changes to disk
+                      {isAr ? "تعذّر حفظ التغييرات على القرص" : "Could not save changes to disk"}
                     </div>
                   )}
                   <div
@@ -3971,8 +4078,8 @@ export function HomeScreen() {
                     onScroll={syncRecentsScrollMask}
                     data-mask-top={recentsScrollMask.top ? "true" : undefined}
                     data-mask-bottom={recentsScrollMask.bottom ? "true" : undefined}
-                    aria-label="Recent rooms"
-                    className="ep-menu-scroll ep-recents-scroll -mr-3 pr-3 space-y-2 max-h-[248px] overflow-y-auto py-1"
+                    aria-label={isAr ? "الغرف الأخيرة" : "Recent rooms"}
+                    className="ep-menu-scroll ep-recents-scroll -me-3 pe-3 ps-1 space-y-2 max-h-[248px] overflow-y-auto py-1"
                   >
                     {sortedRecentRooms.map((room, idx) =>
                       renderRoomListRow(room, {
@@ -3985,11 +4092,6 @@ export function HomeScreen() {
               </div>
             )}
 
-            {error && (
-              <p role="alert" className="anim-pop-in text-xs text-bad text-center">
-                {error}
-              </p>
-            )}
             </div>
             <div
               aria-hidden="true"
@@ -3998,12 +4100,25 @@ export function HomeScreen() {
             />
           </div>
         )}
+        {error && (
+          <div
+            role="alert"
+            data-tone="error"
+            className="ep-notif-card anim-pop-in relative z-20 mt-3 inline-flex items-center gap-2.5 px-3 py-2 text-[12.5px] text-rose-50 text-start max-w-[480px]"
+          >
+            <span aria-hidden="true" className="ep-notif-badge">
+              <AppAlertIcon variant="warn" size={14} />
+            </span>
+            <span className="leading-snug">{error}</span>
+          </div>
+        )}
       </main>
 
-      <div className="h-4 relative z-10" aria-hidden="true" />
+      <div className="relative z-10" aria-hidden="true" />
 
       {dragBanner.mounted && (
         <div
+          dir={dir}
           role="status"
           className={`ep-glass-sheet ${
             dragBanner.exiting ? "anim-pop-out" : "anim-pop-in"
@@ -4011,7 +4126,9 @@ export function HomeScreen() {
         >
           <OpenMediaIcon size={20} className="shrink-0" />
           <span className="text-xs font-medium text-white">
-            Drop a video or full season folder to open
+            {isAr
+              ? "أفلت فيديو أو مجلد موسم كامل لفتحه"
+              : "Drop a video or full season folder to open"}
           </span>
         </div>
       )}

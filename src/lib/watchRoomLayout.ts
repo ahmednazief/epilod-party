@@ -8,9 +8,28 @@ export interface CapsulePopoverLayout {
   width: number;
 }
 
+export const POPOVER_EDGE_INSET = 14;
+export const POPOVER_SIDEBAR_GAP = 16;
+
+/**
+ * Returns the viewport X coordinate of the open side chat panel's left edge,
+ * or null when the chat sidebar is closed or exiting.
+ */
+export function getOpenChatSidebarLeftEdge(winW = window.innerWidth): number | null {
+  if (typeof document === "undefined") return null;
+  const sidebarEl = document.querySelector<HTMLElement>('[data-sidebar-surface="true"]');
+  if (!sidebarEl || sidebarEl.classList.contains("pointer-events-none")) return null;
+  const rect = sidebarEl.getBoundingClientRect();
+  if (rect.width > 0 && rect.left > 0 && rect.left < winW - 8) {
+    return Math.round(rect.left);
+  }
+  return null;
+}
+
 /**
  * Anchors play bar menus (Watch Party, Episodes, CC, Audio) centered directly above
- * their trigger button and clamped inside the play bar's horizontal footprint.
+ * their trigger button and clamped inside the play bar's horizontal footprint,
+ * keeping clean breathing room away from the window edges and any open side chat panel.
  */
 export function computeCapsulePopoverLayout(tab: SideTab): CapsulePopoverLayout {
   const winW = window.innerWidth;
@@ -18,10 +37,12 @@ export function computeCapsulePopoverLayout(tab: SideTab): CapsulePopoverLayout 
     tab === "room"
       ? 352
       : tab === "episodes"
-        ? 344
+        ? 412
         : tab === "reactions"
           ? 368
-          : 356;
+          : tab === "stream"
+            ? 336
+            : 356;
   const barEl = document.querySelector<HTMLElement>('[data-capsule-bar="true"]');
   const anchorEl = document.querySelector<HTMLElement>(`[data-capsule-anchor="${tab}"]`);
 
@@ -38,21 +59,40 @@ export function computeCapsulePopoverLayout(tab: SideTab): CapsulePopoverLayout 
   const minBottom = isFullWidth ? barHeight + 12 : 136;
   const bottom = Math.max(minBottom, Math.round(barTopDist + popoverGap));
 
-  const minLeft = barRect && barRect.width > 0 ? Math.max(8, Math.round(barRect.left)) : 12;
-  const maxRight =
-    barRect && barRect.width > 0 ? Math.min(winW - 8, Math.round(barRect.right)) : winW - 12;
+  const sidebarLeft = getOpenChatSidebarLeftEdge(winW);
+  const rawBarLeft = barRect && barRect.width > 0 ? Math.round(barRect.left) : POPOVER_EDGE_INSET;
+  const rawBarRight =
+    barRect && barRect.width > 0 ? Math.round(barRect.right) : winW - POPOVER_EDGE_INSET;
+
+  const minLeft = Math.max(
+    POPOVER_EDGE_INSET,
+    isFullWidth ? rawBarLeft + POPOVER_EDGE_INSET : rawBarLeft,
+  );
+  let maxRight = Math.min(
+    winW - POPOVER_EDGE_INSET,
+    isFullWidth ? rawBarRight - POPOVER_EDGE_INSET : rawBarRight,
+  );
+  if (sidebarLeft !== null && sidebarLeft - POPOVER_SIDEBAR_GAP - minLeft >= 200) {
+    maxRight = Math.min(maxRight, sidebarLeft - POPOVER_SIDEBAR_GAP);
+  }
+
   const stageAvailableW = Math.max(200, maxRight - minLeft);
-  const width = Math.min(maxWidth, Math.min(Math.max(200, winW - 16), stageAvailableW));
-  const maxLeft = Math.max(minLeft, maxRight - width);
+  const width = Math.min(
+    maxWidth,
+    Math.min(Math.max(200, winW - POPOVER_EDGE_INSET * 2), stageAvailableW),
+  );
+  const viewportMaxLeft = Math.max(POPOVER_EDGE_INSET, maxRight - width);
+  const safeMinLeft = Math.min(minLeft, viewportMaxLeft);
+  const maxLeft = Math.max(safeMinLeft, Math.min(maxRight - width, viewportMaxLeft));
 
   const btnRect = anchorEl?.getBoundingClientRect();
   const desiredLeft =
     btnRect && btnRect.width > 0
       ? btnRect.left + btnRect.width / 2 - width / 2
-      : (minLeft + maxRight) / 2 - width / 2;
+      : (safeMinLeft + maxRight) / 2 - width / 2;
 
   return {
-    left: Math.round(Math.max(minLeft, Math.min(desiredLeft, maxLeft))),
+    left: Math.round(Math.max(safeMinLeft, Math.min(desiredLeft, maxLeft))),
     bottom,
     width,
   };

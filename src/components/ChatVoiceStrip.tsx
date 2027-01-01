@@ -25,6 +25,8 @@ import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { useI18n } from "../i18n";
+import { LtrToken } from "./ui/LtrToken";
 import {
   buildMemberMeta,
   computeMemberCardCoords,
@@ -33,6 +35,7 @@ import {
   resolveMemberAvatarStatus,
   resolvePeerPingInfo,
   useAvatarHopRef,
+  useDebouncedUnavailablePeers,
   voiceTransportLabel,
 } from "./PartyLoungeShared";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
@@ -46,7 +49,7 @@ import {
 } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { PartyAdminIcon, PartyHostIcon, PartyLeaveIcon, PartySignalIcon } from "./ui/PlayerIcons";
-import { PresenceAvatar } from "./ui/PresenceAvatar";
+import { PresenceAvatar, type PresenceConnectionTone } from "./ui/PresenceAvatar";
 import { resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { VoiceMicDeafenPills } from "./ui/VoiceQuickControls";
 import { VoiceQuickSettingsTray } from "./ui/VoiceQuickSettingsTray";
@@ -60,6 +63,8 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
   expanded,
   onExpandedChange,
 }: ChatVoiceStripProps) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
@@ -211,12 +216,20 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
         .filter((m) => m.meta.peerInVoice),
     [participants, getMemberMeta],
   );
-  const blockedVoicePeers = voiceRoster.filter(
-    (r) => r.inVoice && (r.transport === "blocked" || r.transport === "unavailable"),
+  const unavailablePeerKeys = useMemo(
+    () =>
+      voiceMembers
+        .filter(
+          (m) => m.meta.peerVoiceBlocked && m.meta.voiceEntry?.transport === "unavailable",
+        )
+        .map((m) => m.meta.peerKey)
+        .sort(),
+    [voiceMembers],
   );
+  const confirmedUnavailablePeers = useDebouncedUnavailablePeers(unavailablePeerKeys, 1500);
   const hasVoiceWarning =
     voiceJoined &&
-    (!voiceCaptureHealthy || voiceSpeakerLeak || voiceLowBandwidth || blockedVoicePeers.length > 0);
+    (!voiceCaptureHealthy || voiceSpeakerLeak || voiceLowBandwidth);
 
   const toggleMemberMenu = (peerKey: string) => {
     setVoiceSetupOpen(false);
@@ -262,11 +275,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     if (!openMemberUser) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      const anchor = memberAnchorRefs.current[openMemberUser];
+      const clickedAnyAnchor = Object.values(memberAnchorRefs.current).some(
+        (el) => Boolean(el && el.contains(target)),
+      );
       if (
         memberMenuBoxRef.current &&
         !memberMenuBoxRef.current.contains(target) &&
-        (!anchor || !anchor.contains(target))
+        !clickedAnyAnchor
       ) {
         setOpenMemberUser(null);
       }
@@ -362,9 +377,18 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
     setBusyAdminUser(peerUsername);
     try {
       await syncSetRoomAdmin(peerUsername, grant);
-      pushNote("info", grant ? `${peerUsername} is now a room admin` : `Removed admin from ${peerUsername}`);
+      pushNote(
+        "info",
+        grant
+          ? isAr
+            ? `أصبح ${peerUsername} مشرفاً للغرفة`
+            : `${peerUsername} is now a room admin`
+          : isAr
+            ? `تمت إزالة صلاحية الإشراف من ${peerUsername}`
+            : `Removed admin from ${peerUsername}`,
+      );
     } catch (err) {
-      pushNote("error", formatUserError(err, "Could not update room admin."));
+      pushNote("error", formatUserError(err, isAr ? "تعذّر تحديث مشرف الغرفة." : "Could not update room admin."));
     } finally {
       setBusyAdminUser((prev) => (prev === peerUsername ? null : prev));
     }
@@ -468,11 +492,11 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           speaking={localSpeaking}
           captureHealthy={voiceCaptureHealthy}
         />
-        <GlassHoverTip label="Audio settings" disabled={voiceSetupOpen}>
+        <GlassHoverTip label={isAr ? "إعدادات الصوت" : "Audio settings"} disabled={voiceSetupOpen}>
           <button
             ref={setupBtnRef}
             type="button"
-            aria-label="Voice & Audio Quick Setup"
+            aria-label={isAr ? "إعدادات الصوت السريعة" : "Voice & Audio Quick Setup"}
             aria-expanded={voiceSetupOpen}
             onClick={() => {
               setOpenMemberUser(null);
@@ -489,22 +513,26 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
         </GlassHoverTip>
       </div>
       <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-white/[0.08] shrink-0" />
-      <GlassHoverTip label="Leave Voice Chat" detail="Stay in room" accent="bad">
+      <GlassHoverTip
+        label={isAr ? "مغادرة الصوت" : "Leave Voice Chat"}
+        detail={isAr ? "البقاء في الغرفة" : "Stay in room"}
+        accent="bad"
+      >
         <button
           type="button"
           disabled={voiceJoining}
-          aria-label="Leave Voice Chat"
+          aria-label={isAr ? "مغادرة المحادثة الصوتية" : "Leave Voice Chat"}
           onClick={() => void handleToggleVoice(false)}
           className="ep-press h-6.5 w-6.5 rounded-full flex items-center justify-center text-bad/90 hover:text-bad hover:bg-bad/16 cursor-pointer disabled:opacity-60"
         >
-          <PartyLeaveIcon size={13} />
+          <PartyLeaveIcon size={13} className="rtl:-scale-x-100" />
         </button>
       </GlassHoverTip>
     </div>
   );
 
   return (
-    <div ref={stripRef} className="px-5 pb-2 shrink-0">
+    <div ref={stripRef} className="px-4 pb-2 shrink-0">
       <div
         data-joined={voiceEnabled && voiceJoined ? "true" : "false"}
         data-expanded={voiceEnabled && voiceJoined && expanded ? "true" : "false"}
@@ -521,14 +549,14 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           <div key={stripMode} className="ep-voice-strip-swap flex items-center justify-between gap-2 min-h-[28px] pl-1">
             <span className="inline-flex items-center gap-1.5 text-[11px] text-muted">
               <AppVoiceIcon size={13} className="opacity-70 shrink-0" />
-              <span>Voice chat disabled</span>
+              <span>{isAr ? "المحادثة الصوتية معطّلة" : "Voice chat disabled"}</span>
             </span>
             <button
               type="button"
               onClick={() => openSettings("voice")}
               className="ep-bar-pill ep-press h-6.5 px-2.5 rounded-full text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
             >
-              Enable
+              {isAr ? "تفعيل" : "Enable"}
             </button>
           </div>
         ) : !voiceJoined ? (
@@ -592,21 +620,21 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                         );
                       })}
                       {voiceMembers.length > 3 && (
-                        <span className="text-[11px] font-medium text-secondary num pl-0.5">
+                        <LtrToken className="text-[11px] font-medium text-secondary num ps-0.5">
                           +{voiceMembers.length - 3}
-                        </span>
+                        </LtrToken>
                       )}
                     </div>
                     <span className="text-[11.5px] font-medium text-white/90 truncate">
                       {voiceMembers.length === 1
-                        ? `${voiceMembers[0].participant.username} in Voice`
-                        : `${voiceMembers.length} in Voice`}
+                        ? (isAr ? `${voiceMembers[0].participant.username} في الصوت` : `${voiceMembers[0].participant.username} in Voice`)
+                        : (isAr ? `${voiceMembers.length} في الصوت` : `${voiceMembers.length} in Voice`)}
                     </span>
                   </>
                 ) : (
-                  <span className="inline-flex items-center gap-1.5 pl-0.5 text-[11.5px] font-medium text-secondary">
+                  <span className="inline-flex items-center gap-1.5 ps-0.5 text-[11.5px] font-medium text-secondary">
                     <AppVoiceIcon active size={13} className="text-accent-soft shrink-0" />
-                    <span>Voice</span>
+                    <span>{isAr ? "الصوت" : "Voice"}</span>
                   </span>
                 )}
               </div>
@@ -618,14 +646,14 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                     onClick={() => void handleToggleVoice(false)}
                     className="ep-bar-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 bg-accent/18 hover:bg-accent/28 text-[11px] font-medium text-white/95 hover:text-white cursor-pointer disabled:opacity-60"
                   >
-                    <span>{voiceJoining ? "Joining…" : "Join"}</span>
+                    <span>{voiceJoining ? (isAr ? "جارٍ الدخول…" : "Joining…") : (isAr ? "انضمام" : "Join")}</span>
                   </button>
-                <GlassHoverTip label="Listen Only">
+                <GlassHoverTip label={isAr ? "استماع فقط" : "Listen Only"}>
                   <button
                     type="button"
                     disabled={voiceJoining}
                     onClick={() => void handleToggleVoice(true)}
-                    aria-label="Listen Only"
+                    aria-label={isAr ? "استماع فقط" : "Listen Only"}
                     className="ep-bar-pill ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer disabled:opacity-60 shrink-0"
                   >
                     <AppHeadphonesIcon size={13} />
@@ -640,7 +668,9 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                 className="ep-glass-warning-inline rounded-[12px] px-2.5 py-2 space-y-1.5 text-[10.5px]"
               >
                 <p className="text-secondary leading-snug">
-                  Bluetooth mic active — hands-free mode reduces movie audio quality.
+                  {isAr
+                    ? "ميكروفون بلوتوث نشط — وضع المكالمات يقلل جودة صوت الفيلم."
+                    : "Bluetooth mic active — hands-free mode reduces movie audio quality."}
                 </p>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
@@ -648,21 +678,21 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                     onClick={() => void handleToggleVoice(false, true)}
                     className="ep-warning-action ep-press h-6 px-2.5 rounded-full text-[10px] font-semibold text-white cursor-pointer"
                   >
-                    Join Anyway
+                    {isAr ? "دخول على أي حال" : "Join Anyway"}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleToggleVoice(true, true)}
                     className="ep-bar-pill ep-press h-6 px-2.5 rounded-full text-[10px] font-medium text-secondary hover:text-white cursor-pointer"
                   >
-                    Listen Only
+                    {isAr ? "استماع فقط" : "Listen Only"}
                   </button>
                   <button
                     type="button"
                     onClick={() => setBtPreJoinConfirm(false)}
                     className="h-6 px-1.5 text-[10px] text-muted hover:text-white cursor-pointer"
                   >
-                    Cancel
+                    {isAr ? "إلغاء" : "Cancel"}
                   </button>
                 </div>
               </div>
@@ -673,24 +703,21 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             {/* Compact Voice Control Row (smoothly liquid-collapses when expanded) */}
             <AnimatedCollapse
               open={!expanded}
-              durationMs={320}
+              durationMs={240}
               variant="liquid"
-              className="-mx-1.5 -my-1"
-              innerClassName="px-1.5 py-1"
             >
               <div className="flex items-center justify-between gap-1 min-w-0 overflow-visible">
               <button
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => onExpandedChange(!expanded)}
-                title="Expand Voice Lounge & per-peer volume"
-                className={`ep-press flex-1 min-w-0 min-h-[30px] py-0.5 rounded-full inline-flex items-center gap-1.5 hover:bg-white/[0.06] text-left cursor-pointer focus:outline-none overflow-visible ${
+                className={`ep-press flex-1 min-w-0 min-h-[30px] py-0.5 rounded-full inline-flex items-center gap-1.5 hover:bg-white/[0.06] text-start cursor-pointer focus:outline-none overflow-visible ${
                   !hideParticipants && renderedVoiceMembers.length > 0
-                    ? "pl-1 pr-1"
-                    : "pl-2 pr-1"
+                    ? "ps-1 pe-1"
+                    : "ps-2 pe-1"
                 }`}
               >
-                <div className="flex items-center gap-2 shrink-0 overflow-visible">
+                <div className="flex items-center gap-2 min-w-0 overflow-visible">
                   {!hideParticipants && renderedVoiceMembers.length > 0 ? (
                     <div className="flex items-center gap-[9px] shrink-0 overflow-visible">
                       {renderedVoiceMembers.slice(0, 2).map(({ entry: { participant: p, meta }, exiting }) => {
@@ -724,13 +751,37 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                         ) : meta.isRowAdmin ? (
                           <PartyAdminIcon size={11} className="shrink-0" />
                         ) : undefined;
+                        const collapsedConnTone: PresenceConnectionTone = !meta.peerVoiceBlocked
+                          ? "none"
+                          : meta.voiceEntry?.transport === "unavailable"
+                            ? confirmedUnavailablePeers.has(meta.peerKey)
+                              ? "reconnecting"
+                              : "none"
+                            : "blocked";
+                        const collapsedConnDetail =
+                          collapsedConnTone === "reconnecting"
+                            ? isAr
+                              ? "إعادة اتصال الصوت…"
+                              : "Reconnecting voice…"
+                            : collapsedConnTone === "blocked"
+                              ? isAr
+                                ? "تعذّر ربط الصوت حالياً"
+                                : "Voice route unavailable"
+                              : undefined;
                         return (
                           <GlassHoverTip
                             key={p.username}
                             placement="top"
-                            label={meta.isSelf ? `${p.username} (you)` : p.username}
+                            label={
+                              meta.isSelf
+                                ? isAr
+                                  ? `${p.username} (أنت)`
+                                  : `${p.username} (you)`
+                                : p.username
+                            }
+                            detail={collapsedConnDetail}
                             badge={roleIcon}
-                            tintRgb={accentRgb}
+                            tintRgb={collapsedConnTone !== "none" ? "251, 191, 36" : accentRgb}
                             delayMs={65}
                           >
                             <VoiceHopAvatarSpan peerKey={meta.peerKey}>
@@ -739,6 +790,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                 size={23}
                                 speaking={!exiting && meta.peerSpeaking && !meta.peerLocallyMuted}
                                 status={avatarStatus}
+                                connectionTone={collapsedConnTone}
                                 className={exiting ? "ep-voice-avatar-out pointer-events-none" : "ep-voice-avatar-pop"}
                                 avatarClassName="ring-1 ring-[#0b0a14]"
                               />
@@ -757,7 +809,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                     />
                   )}
 
-                  <span className="inline-flex items-center gap-1 pl-0.5 shrink-0">
+                  <span className="inline-flex items-center gap-1 ps-0.5 min-w-0 overflow-hidden">
                     <span
                       aria-hidden="true"
                       className={`h-1.5 w-1.5 rounded-full shrink-0 ${
@@ -769,7 +821,15 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                       }`}
                     />
                     <span
-                      className={`text-[11.5px] font-medium whitespace-nowrap num ${
+                      dir={
+                        !voiceJoining &&
+                        voiceCaptureHealthy &&
+                        !voiceDeafened &&
+                        (voiceInputMode === "ptt" || (!hideParticipants && activeVoiceMemberCount > 2))
+                          ? "ltr"
+                          : dir
+                      }
+                      className={`text-[11.5px] font-medium whitespace-nowrap truncate min-w-0 num [unicode-bidi:isolate] ${
                         hasVoiceWarning || !voiceCaptureHealthy
                           ? "text-warn"
                           : voiceDeafened
@@ -780,16 +840,16 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                   }`}
                 >
                   {voiceJoining
-                    ? "Connecting…"
+                    ? (isAr ? "جارٍ الاتصال…" : "Connecting…")
                     : !voiceCaptureHealthy
-                      ? "Issue"
+                      ? (isAr ? "مشكلة" : "Issue")
                       : voiceDeafened
-                        ? "Deaf"
+                        ? (isAr ? "صامت" : "Deaf")
                         : voiceInputMode === "ptt"
                           ? formatVoiceHotkey(voicePttVk, voicePttMod)
                           : !hideParticipants && activeVoiceMemberCount > 2
                             ? `+${activeVoiceMemberCount - 2}`
-                            : "Live"}
+                            : (isAr ? "مباشر" : "Live")}
                 </span>
               </span>
             </div>
@@ -805,11 +865,11 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
             </AnimatedCollapse>
 
             {/* Expandable Accordion: Discord-style Tile Grid for small rooms, clean list for larger rooms */}
-            <AnimatedCollapse open={expanded} durationMs={440} variant="liquid">
-              <div className="pt-0.5 space-y-2">
+            <AnimatedCollapse open={expanded} durationMs={240} variant="liquid">
+              <div className="pt-0.5 pb-1 space-y-2">
                 {!hideParticipants && renderedVoiceMembers.length > 0 && (
                   renderedVoiceMembers.length <= 4 ? (
-                    <div className="grid grid-cols-2 gap-2.5 px-0.5 py-1">
+                    <div className="grid grid-cols-2 gap-2.5 py-1.5">
                       {renderedVoiceMembers.map(({ entry: { participant: p, meta }, exiting }, idx) => {
                         const isMenuOpen =
                           memberMenuCoords?.peerKey === meta.peerKey && openMemberUser === meta.peerKey;
@@ -866,14 +926,43 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                             data-speaking={isTileSpeaking ? "true" : "false"}
                             className={`${
                               exiting ? "ep-voice-row-out pointer-events-none" : "ep-voice-row-in"
-                            } ep-voice-tile group relative min-w-0 overflow-hidden rounded-[20px] px-2.5 py-2.5 flex flex-col items-center justify-center gap-1 text-center ${
+                            } ep-voice-tile group relative min-w-0 overflow-hidden rounded-[20px] px-2.5 py-3.5 flex flex-col items-center justify-center gap-1 text-center ${
                               meta.hasMemberActions ? "cursor-pointer" : ""
                             }`}
                           >
+                            {(() => {
+                              const tileConnTone: PresenceConnectionTone = !meta.peerVoiceBlocked
+                                ? "none"
+                                : meta.voiceEntry?.transport === "unavailable"
+                                  ? confirmedUnavailablePeers.has(meta.peerKey)
+                                    ? "reconnecting"
+                                    : "none"
+                                  : "blocked";
+                              const avatarNode = (
+                                <div className={`relative z-[1] ${isTileMuted ? "opacity-60 transition-opacity" : ""}`}>
+                                  <PresenceAvatar
+                                    avatarId={tileAvatarId}
+                                    size={44}
+                                    speaking={false}
+                                    status={tileAvatarStatus}
+                                    connectionTone={tileConnTone}
+                                  />
+                                </div>
+                              );
+                              return (
+                                <>
                             {(meta.isRowHost || meta.isRowAdmin) && (
                               <span
-                                title={meta.isRowHost ? "Host" : "Admin"}
-                                className="absolute top-2.5 left-2.5 opacity-80 pointer-events-none"
+                                title={
+                                  meta.isRowHost
+                                    ? isAr
+                                      ? "المضيف"
+                                      : "Host"
+                                    : isAr
+                                      ? "مشرف"
+                                      : "Admin"
+                                }
+                                className="absolute top-2.5 left-2.5 z-20 opacity-80 pointer-events-none"
                               >
                                 {meta.isRowHost ? (
                                   <PartyHostIcon size={11.5} />
@@ -883,25 +972,18 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                               </span>
                             )}
 
-                            {meta.peerVoiceBlocked && (
-                              <span
-                                title={
-                                  meta.voiceEntry?.transport === "unavailable"
-                                    ? "Reconnecting voice route"
-                                    : "Voice route blocked (no direct/relay path)"
-                                }
-                                className="absolute top-2 left-2 px-1.5 py-0.5 rounded-full bg-warn/15 text-warn text-[9.5px] font-medium pointer-events-none"
-                              >
-                                {meta.voiceEntry?.transport === "unavailable"
-                                  ? "Reconnecting"
-                                  : "Blocked"}
-                              </span>
-                            )}
-
                             {isTileMuted && (
                               <span
-                                title={meta.voiceEntry?.deafened ? "Deafened" : "Muted"}
-                                className={`absolute top-2.5 right-2.5 text-bad pointer-events-none transition-opacity ${
+                                title={
+                                  meta.voiceEntry?.deafened
+                                    ? isAr
+                                      ? "صامت"
+                                      : "Deafened"
+                                    : isAr
+                                      ? "مكتوم"
+                                      : "Muted"
+                                }
+                                className={`absolute top-2.5 right-2.5 z-20 text-bad pointer-events-none transition-opacity ${
                                   meta.hasMemberActions ? "group-hover:opacity-0" : ""
                                 }`}
                               >
@@ -916,13 +998,13 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                             {meta.hasMemberActions && (
                               <button
                                 type="button"
-                                aria-label={`Actions for ${p.username}`}
+                                aria-label={isAr ? `إجراءات ${p.username}` : `Actions for ${p.username}`}
                                 aria-expanded={isMenuOpen}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   toggleMemberMenu(meta.peerKey);
                                 }}
-                                className={`absolute top-1.5 right-1.5 h-5.5 w-5.5 rounded-full flex items-center justify-center cursor-pointer transition-opacity ${
+                                className={`absolute top-1.5 right-1.5 z-20 h-5.5 w-5.5 rounded-full flex items-center justify-center cursor-pointer transition-opacity ${
                                   isMenuOpen
                                     ? "opacity-100 text-white bg-white/[0.08]"
                                     : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 text-muted hover:text-white"
@@ -932,18 +1014,38 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                               </button>
                             )}
 
-                            <div className={isTileMuted ? "opacity-60 transition-opacity" : ""}>
-                              <PresenceAvatar
-                                avatarId={tileAvatarId}
-                                size={44}
-                                speaking={false}
-                                status={tileAvatarStatus}
-                              />
-                            </div>
+                            <GlassHoverTip
+                              disabled={tileConnTone === "none"}
+                              placement="top"
+                              accent="warn"
+                              tintRgb="251, 191, 36"
+                              showDot={false}
+                              delayMs={65}
+                              label={
+                                tileConnTone === "reconnecting"
+                                  ? isAr
+                                    ? "إعادة اتصال الصوت…"
+                                    : "Reconnecting voice…"
+                                  : isAr
+                                    ? "تعذّر ربط الصوت حالياً"
+                                    : "Voice route unavailable"
+                              }
+                            >
+                              {avatarNode}
+                            </GlassHoverTip>
+                                </>
+                              );
+                            })()}
 
                             <div className="min-w-0 w-full flex items-center justify-center gap-1">
                               <span
-                                title={meta.isSelf ? `${p.username} (you)` : p.username}
+                                title={
+                                  meta.isSelf
+                                    ? isAr
+                                      ? `${p.username} (أنت)`
+                                      : `${p.username} (you)`
+                                    : p.username
+                                }
                                 className="min-w-0 text-[12px] font-medium text-white/95 truncate text-center"
                               >
                                 {p.username}
@@ -961,7 +1063,9 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                     label={
                                       ping.rttMs !== null
                                         ? `${Math.round(ping.rttMs)} ms`
-                                        : "Poor"
+                                        : isAr
+                                          ? "ضعيف"
+                                          : "Poor"
                                     }
                                     delayMs={65}
                                     className="inline-flex items-center shrink-0"
@@ -988,29 +1092,53 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                       const customVolPct = Math.round(meta.peerVolOv.volume * 100);
                       const baseTransport =
                         meta.voiceEntry?.transport === "relayed" && meta.voiceEntry.relayVia
-                          ? `Relayed via ${meta.voiceEntry.relayVia}`
+                          ? isAr
+                            ? `عبر ${meta.voiceEntry.relayVia}`
+                            : `Relayed via ${meta.voiceEntry.relayVia}`
                           : voiceTransportLabel(meta.voiceEntry?.transport);
                       const statusDetail = meta.isSelf
                         ? voiceCaptureHealthy
                           ? voiceDeafened
-                            ? "Deafened"
+                            ? isAr
+                              ? "صامت"
+                              : "Deafened"
                             : voiceMuted
-                              ? "Mic muted"
-                              : "Mic live"
-                          : "Check audio device"
+                              ? isAr
+                                ? "الميكروفون مكتوم"
+                                : "Mic muted"
+                              : isAr
+                                ? "الميكروفون نشط"
+                                : "Mic live"
+                          : isAr
+                            ? "تحقق من جهاز الصوت"
+                            : "Check audio device"
                         : meta.peerVoiceBlocked
                           ? meta.voiceEntry?.transport === "unavailable"
-                            ? "Reconnecting · no route"
-                            : "Audio blocked · no route"
+                            ? confirmedUnavailablePeers.has(meta.peerKey)
+                              ? isAr
+                                ? "إعادة اتصال · لا يوجد مسار"
+                                : "Reconnecting · no route"
+                              : isAr
+                                ? "جارٍ توصيل الصوت…"
+                                : "Connecting voice…"
+                            : isAr
+                              ? "الصوت محجوب · لا يوجد مسار"
+                              : "Audio blocked · no route"
                           : meta.peerLocallyMuted
-                          ? "Muted by you"
-                          : meta.voiceEntry?.deafened
-                            ? "Deafened"
-                            : meta.voiceEntry?.muted
-                              ? "Muted"
-                              : customVolPct !== 100
-                                ? `${baseTransport} · ${customVolPct}%`
-                                : baseTransport;
+                            ? isAr
+                              ? "مكتوم من قبلك"
+                              : "Muted by you"
+                            : meta.voiceEntry?.deafened
+                              ? isAr
+                                ? "صامت"
+                                : "Deafened"
+                              : meta.voiceEntry?.muted
+                                ? isAr
+                                  ? "مكتوم"
+                                  : "Muted"
+                                : customVolPct !== 100
+                                  ? `${baseTransport} · ${customVolPct}%`
+                                  : baseTransport;
 
                       const badge = formatParticipantMatchBadge(p, {
                         localHasFile,
@@ -1030,6 +1158,14 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                         isReady: p.isReady,
                         showReadyCheck: true,
                       });
+
+                      const rowConnTone: PresenceConnectionTone = !meta.peerVoiceBlocked
+                        ? "none"
+                        : meta.voiceEntry?.transport === "unavailable"
+                          ? confirmedUnavailablePeers.has(meta.peerKey)
+                            ? "reconnecting"
+                            : "none"
+                          : "blocked";
 
                       return (
                         <div
@@ -1060,6 +1196,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                               size={24}
                               speaking={meta.peerSpeaking && !meta.peerLocallyMuted}
                               status={rowAvatarStatus}
+                              connectionTone={rowConnTone}
                             />
                             <div className="min-w-0">
                               <div className="flex items-center gap-1 min-w-0">
@@ -1067,7 +1204,9 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                   {p.username}
                                 </span>
                                 {meta.isSelf && (
-                                  <span className="text-[10px] text-muted shrink-0">you</span>
+                                  <span className="text-[10px] text-muted shrink-0">
+                                    {isAr ? "أنت" : "you"}
+                                  </span>
                                 )}
                                 {meta.isRowHost && (
                                   <PartyHostIcon size={11} className="shrink-0 opacity-75" />
@@ -1096,7 +1235,9 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                   label={
                                     ping.rttMs !== null
                                       ? `${Math.round(ping.rttMs)} ms`
-                                      : "Poor"
+                                      : isAr
+                                        ? "ضعيف"
+                                        : "Poor"
                                   }
                                   delayMs={65}
                                   className="inline-flex items-center shrink-0"
@@ -1129,7 +1270,7 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                                   memberAnchorRefs.current[meta.peerKey] = el;
                                 }}
                                 type="button"
-                                aria-label={`Actions for ${p.username}`}
+                                aria-label={isAr ? `إجراءات ${p.username}` : `Actions for ${p.username}`}
                                 aria-expanded={isMenuOpen}
                                 onClick={(e) => {
                                   e.stopPropagation();
@@ -1152,24 +1293,28 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                   )
                 )}
 
-                {expanded && (
-                  <div className="flex justify-center pt-0.5">
-                    <div className="inline-flex items-center p-1 rounded-full bg-white/[0.045] ring-1 ring-white/[0.07]">
-                      {renderVoiceControlsCluster(expandedSetupBtnRef)}
-                    </div>
+                <div className="flex justify-center pt-0.5">
+                  <div className="inline-flex items-center p-1 rounded-full bg-white/[0.045] ring-1 ring-white/[0.07]">
+                    {renderVoiceControlsCluster(expandedSetupBtnRef)}
                   </div>
-                )}
+                </div>
 
                 {hasVoiceWarning && (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-secondary px-1.5 pt-0.5">
                     {voiceStreamStatus === "micBusy" && (
-                      <span className="text-bad font-medium">Mic in use by another app</span>
+                      <span className="text-bad font-medium">
+                        {isAr ? "الميكروفون قيد الاستخدام في تطبيق آخر" : "Mic in use by another app"}
+                      </span>
                     )}
                     {voiceStreamStatus === "reconnecting" && (
-                      <span className="text-warn font-medium">Reconnecting audio device…</span>
+                      <span className="text-warn font-medium">
+                        {isAr ? "جارٍ إعادة توصيل جهاز الصوت…" : "Reconnecting audio device…"}
+                      </span>
                     )}
                     {voiceStreamStatus === "permissionDenied" && (
-                      <span className="text-bad font-medium">Microphone permission denied</span>
+                      <span className="text-bad font-medium">
+                        {isAr ? "تم رفض إذن الميكروفون" : "Microphone permission denied"}
+                      </span>
                     )}
                     {voiceStreamError &&
                       voiceStreamStatus !== "micBusy" &&
@@ -1179,20 +1324,23 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
                       )}
                     {voiceBtHfpDropped && (
                       <span className="text-warn font-medium">
-                        Bluetooth mic dropped — switch mic or Listen Only
+                        {isAr
+                          ? "انقطع ميكروفون بلوتوث — بدّل الميكروفون أو اختر استماع فقط"
+                          : "Bluetooth mic dropped — switch mic or Listen Only"}
                       </span>
                     )}
                     {voiceSpeakerLeak && (
                       <span className="text-warn font-medium">
-                        Speaker echo guard active (headphones recommended)
+                        {isAr
+                          ? "حماية الصدى مفعّلة (يُنصح باستخدام سماعات)"
+                          : "Speaker echo guard active (headphones recommended)"}
                       </span>
                     )}
                     {voiceLowBandwidth && (
-                      <span className="text-warn">Low upload bandwidth — audio adapted</span>
-                    )}
-                    {blockedVoicePeers.length > 0 && (
                       <span className="text-warn">
-                        Voice blocked for {blockedVoicePeers.map((b) => b.username).join(", ")}
+                        {isAr
+                          ? "سرعة الرفع منخفضة — تم تكييف الصوت"
+                          : "Low upload bandwidth — audio adapted"}
                       </span>
                     )}
                   </div>
@@ -1219,7 +1367,9 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
           onFixFps={(scale, label) => {
             void applyTimelineTransform(
               { offsetSecs: timelineOffsetSecs, scale },
-              `FPS matched (${label ?? "calibrated"})`,
+              isAr
+                ? `تمت مطابقة FPS (${label ?? "معاير"})`
+                : `FPS matched (${label ?? "calibrated"})`,
             );
           }}
           onAlignScene={() => {
@@ -1236,12 +1386,12 @@ export const ChatVoiceStrip = memo(function ChatVoiceStrip({
         createPortal(
           <div
             ref={voiceSetupBoxRef}
+            data-glass-region="true"
             style={{
               left: `${voiceSetupPresence.value.left}px`,
               top: `${voiceSetupPresence.value.top}px`,
               width: `${voiceSetupPresence.value.width}px`,
               transformOrigin: "top right",
-              backgroundColor: "rgba(10, 10, 16, 0.96)",
             }}
             className={`ep-glass-submenu fixed z-[80] rounded-2xl p-2 ${
               voiceSetupPresence.exiting

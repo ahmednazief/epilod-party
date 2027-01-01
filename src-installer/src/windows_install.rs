@@ -1232,8 +1232,8 @@ fn read_hkcu_key_snapshot(subkey_str: &str) -> RegKeyBackup {
         if val_type == REG_SZ {
             let u16_count = (data_len as usize) / 2;
             let mut u16s = Vec::with_capacity(u16_count);
-            for chunk in data_buf[..u16_count * 2].chunks_exact(2) {
-                u16s.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+            for &chunk in data_buf[..u16_count * 2].as_chunks::<2>().0 {
+                u16s.push(u16::from_le_bytes(chunk));
             }
             let str_val = wide_str_to_string(&u16s);
             values.push((name, RegValData::Sz(str_val)));
@@ -1707,6 +1707,24 @@ impl SystemIntegrator for WindowsIntegrator {
                                 "Could not remove all roaming user data in {}: {err}",
                                 roaming_dir.display()
                             ));
+                        }
+                    }
+                }
+            }
+            for env_key in ["LOCALAPPDATA", "APPDATA"] {
+                if let Some(base) = std::env::var_os(env_key) {
+                    let tauri_dir = PathBuf::from(base).join("com.epilod.party");
+                    if tauri_dir.is_dir() {
+                        match remove_dir_all_resilient(&tauri_dir) {
+                            Ok(()) => {
+                                removed_user_data = true;
+                            }
+                            Err(err) => {
+                                warnings.push(format!(
+                                    "Could not remove WebView/app data in {}: {err}",
+                                    tauri_dir.display()
+                                ));
+                            }
                         }
                     }
                 }
@@ -2360,6 +2378,7 @@ fn retire_superseded_install_dir(
         "resources/mpv",
         "resources/fonts",
         "resources/licenses",
+        "resources/weights",
         "resources",
     ] {
         let dir_sub = old_dir.join(sub);

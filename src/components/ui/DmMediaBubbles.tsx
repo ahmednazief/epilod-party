@@ -9,10 +9,17 @@ import {
 import type { DmMediaMeta } from "../../lib/dmHistory";
 import { findDmSticker } from "../../lib/dmStickers";
 import {
+  registerActiveVoiceNoteAudio,
+  unregisterActiveVoiceNoteAudio,
+} from "../../lib/voiceNoteUtils";
+import {
   AppPhotoExpiredIcon,
   AppSpoilerBlurIcon,
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
+import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
+import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useI18n } from "../../i18n";
 
 function useResolvedDmMediaUrl(mediaMeta: DmMediaMeta | null | undefined): {
   dataUrl: string | null;
@@ -65,14 +72,17 @@ export function DmImageBubble({
   mediaMeta: DmMediaMeta;
   onOpenLightbox?: (url: string) => void;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const { dataUrl, expired, loading } = useResolvedDmMediaUrl(mediaMeta);
   const [revealed, setRevealed] = useState(!mediaMeta.spoiler);
+  const spoilerOverlayPresence = useAnimatedPresence(!revealed, 220);
   const [saving, setSaving] = useState(false);
 
   if (loading) {
     return (
-      <div className="w-48 h-32 rounded-xl bg-white/[0.06] animate-pulse flex items-center justify-center text-[11px] text-muted">
-        Loading photo...
+      <div className="ep-glass-shimmer w-48 h-32 rounded-xl bg-white/[0.06] flex items-center justify-center text-[11px] text-muted">
+        {isAr ? "جارٍ تحميل الصورة…" : "Loading photo..."}
       </div>
     );
   }
@@ -81,7 +91,7 @@ export function DmImageBubble({
     return (
       <div className="w-52 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2.5 flex items-center gap-2 text-[11px] text-muted">
         <AppPhotoExpiredIcon size={15} className="shrink-0 opacity-75" />
-        <span>Photo expired to save space</span>
+        <span>{isAr ? "انتهت صلاحية الصورة لتوفير المساحة" : "Photo expired to save space"}</span>
       </div>
     );
   }
@@ -101,7 +111,7 @@ export function DmImageBubble({
     <div className="relative group/img max-w-[240px] rounded-xl overflow-hidden border border-white/[0.12] bg-black/40">
       <img
         src={dataUrl}
-        alt="Shared photo"
+        alt={isAr ? "صورة مشتركة" : "Shared photo"}
         loading="lazy"
         onClick={() => {
           if (!revealed) {
@@ -110,18 +120,22 @@ export function DmImageBubble({
           }
           onOpenLightbox?.(dataUrl);
         }}
-        className={`max-h-[240px] w-full object-cover cursor-pointer transition-all duration-300 ${
+        className={`max-h-[240px] w-full object-cover cursor-pointer transition-[filter,transform,opacity] duration-300 ease-out ${
           !revealed ? "blur-xl scale-105 brightness-75" : "hover:brightness-105"
         }`}
       />
-      {!revealed && (
+      {spoilerOverlayPresence.mounted && (
         <button
           type="button"
           onClick={() => setRevealed(true)}
-          className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/35 text-white text-[11px] font-medium cursor-pointer"
+          className={`absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-black/35 text-white text-[11px] font-medium cursor-pointer transition-[opacity,transform] duration-200 ease-out ${
+            spoilerOverlayPresence.exiting
+              ? "opacity-0 scale-[0.97] pointer-events-none"
+              : "opacity-100 scale-100"
+          }`}
         >
           <AppSpoilerBlurIcon size={18} />
-          <span>Spoiler · Click to reveal</span>
+          <span>{isAr ? "حرق · اضغط للعرض" : "Spoiler · Click to reveal"}</span>
         </button>
       )}
       {revealed && (
@@ -129,10 +143,10 @@ export function DmImageBubble({
           type="button"
           onClick={handleSave}
           disabled={saving}
-          title="Save photo to PC"
-          className="ep-press absolute bottom-1.5 right-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 transition-opacity cursor-pointer"
+          title={isAr ? "حفظ الصورة على الجهاز" : "Save photo to PC"}
+          className="ep-press absolute bottom-1.5 end-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 cursor-pointer"
         >
-          {saving ? "Saving..." : "Save"}
+          {saving ? (isAr ? "جارٍ الحفظ…" : "Saving...") : (isAr ? "حفظ" : "Save")}
         </button>
       )}
     </div>
@@ -165,6 +179,8 @@ export function DmVoiceNoteBubble({
   mediaMeta: DmMediaMeta;
   timestampMs?: number;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const { dataUrl, expired, loading } = useResolvedDmMediaUrl(mediaMeta);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -209,16 +225,19 @@ export function DmVoiceNoteBubble({
     const url = dataUrlToBlobUrl(dataUrl);
     setBlobUrl(url);
     return () => {
-      audioRef.current?.pause();
-      audioRef.current = null;
+      if (audioRef.current) {
+        unregisterActiveVoiceNoteAudio(audioRef.current);
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
       if (url) URL.revokeObjectURL(url);
     };
   }, [dataUrl, ttlExpired]);
 
   if (loading && !ttlExpired) {
     return (
-      <div className="w-44 h-9 rounded-xl bg-white/[0.06] animate-pulse flex items-center px-3 text-[11px] text-muted">
-        Loading voice...
+      <div className="ep-glass-shimmer w-44 h-9 rounded-xl bg-white/[0.06] flex items-center px-3 text-[11px] text-muted">
+        {isAr ? "جارٍ تحميل الرسالة الصوتية…" : "Loading voice..."}
       </div>
     );
   }
@@ -227,13 +246,12 @@ export function DmVoiceNoteBubble({
     return (
       <div className="w-48 rounded-xl border border-white/[0.1] bg-white/[0.04] px-3 py-2 flex items-center gap-2 text-[11px] text-muted">
         <AppVoiceNoteMicIcon size={14} className="shrink-0 opacity-70" />
-        <span>Voice note expired</span>
+        <span>{isAr ? "انتهت صلاحية الرسالة الصوتية" : "Voice note expired"}</span>
       </div>
     );
   }
 
-  const togglePlay = () => {
-    setPlayErr(false);
+  const ensureAudio = (): HTMLAudioElement => {
     if (!audioRef.current) {
       const audio = new Audio(blobUrl);
       audioRef.current = audio;
@@ -246,23 +264,51 @@ export function DmVoiceNoteBubble({
         setProgress(Math.min(1, audio.currentTime / dur));
       };
       audio.onended = () => {
+        unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setProgress(0);
       };
       audio.onerror = () => {
+        unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setPlayErr(true);
       };
     }
+    return audioRef.current;
+  };
+
+  const togglePlay = () => {
+    setPlayErr(false);
+    const audio = ensureAudio();
     if (playing) {
-      audioRef.current.pause();
+      audio.pause();
+      unregisterActiveVoiceNoteAudio(audio);
       setPlaying(false);
     } else {
+      registerActiveVoiceNoteAudio(audio, () => setPlaying(false));
       setPlaying(true);
-      void audioRef.current.play().catch(() => {
+      void audio.play().catch(() => {
+        unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setPlayErr(true);
       });
+    }
+  };
+
+  const handleSeek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const audio = ensureAudio();
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const dur =
+      Number.isFinite(audio.duration) && audio.duration > 0
+        ? audio.duration
+        : Math.max(0.5, (mediaMeta.durationMs || 3000) / 1000);
+    try {
+      audio.currentTime = ratio * dur;
+      setProgress(ratio);
+    } catch {
+      // Ignore seek errors
     }
   };
 
@@ -270,20 +316,34 @@ export function DmVoiceNoteBubble({
     ? mediaMeta.waveform
     : [22, 48, 72, 38, 86, 54, 66, 30, 74, 44, 62, 28];
   const sec = Math.max(1, Math.round((mediaMeta.durationMs || 3000) / 1000));
+  const durationLabel = `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
 
   return (
     <div className="flex items-center gap-2.5 min-w-[180px] max-w-[230px] py-0.5">
       <button
         type="button"
         onClick={togglePlay}
-        aria-label={playing ? "Pause voice note" : "Play voice note"}
-        className="ep-press h-7 w-7 rounded-full bg-white/[0.14] hover:bg-white/[0.22] flex items-center justify-center text-[11px] text-white shrink-0 cursor-pointer"
+        aria-label={
+          playing
+            ? isAr
+              ? "إيقاف الرسالة الصوتية مؤقتاً"
+              : "Pause voice note"
+            : isAr
+              ? "تشغيل الرسالة الصوتية"
+              : "Play voice note"
+        }
+        className="ep-press h-7 w-7 rounded-full bg-white/[0.14] hover:bg-white/[0.22] flex items-center justify-center text-white shrink-0 cursor-pointer"
       >
-        {playing ? "❚❚" : "▶"}
+        {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
-      <div className="flex-1 flex items-center gap-[2px] h-6">
+      <div
+        dir="ltr"
+        onClick={handleSeek}
+        className="flex-1 flex items-center gap-[2px] h-6 cursor-pointer"
+        title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
+      >
         {playErr ? (
-          <span className="text-[10.5px] text-bad">Playback failed</span>
+          <span className="text-[10.5px] text-bad">{isAr ? "فشل التشغيل" : "Playback failed"}</span>
         ) : (
           bars.map((v, i) => {
             const active = i / bars.length <= progress;
@@ -299,15 +359,17 @@ export function DmVoiceNoteBubble({
           })
         )}
       </div>
-      <span className="text-[10px] font-mono text-secondary shrink-0">0:{sec.toString().padStart(2, "0")}</span>
+      <span dir="ltr" className="num text-[10px] font-mono text-secondary shrink-0">{durationLabel}</span>
     </div>
   );
 }
 
 export function DmStickerBubble({ stickerId }: { stickerId: string }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const sticker = findDmSticker(stickerId);
   if (!sticker) {
-    return <span className="text-xs text-muted">[Sticker]</span>;
+    return <span className="text-xs text-muted">{isAr ? "[ملصق]" : "[Sticker]"}</span>;
   }
   return (
     <div
@@ -316,8 +378,12 @@ export function DmStickerBubble({ stickerId }: { stickerId: string }) {
     >
       <span className="text-3xl leading-none select-none">{sticker.emoji}</span>
       <div className="min-w-0">
-        <div className="text-xs font-semibold text-white">{sticker.label}</div>
-        <div className="text-[10px] text-secondary">{sticker.caption}</div>
+        <div className="text-xs font-semibold text-white">
+          {isAr ? (sticker.labelAr ?? sticker.label) : sticker.label}
+        </div>
+        <div className="text-[10px] text-secondary">
+          {isAr ? (sticker.captionAr ?? sticker.caption) : sticker.caption}
+        </div>
       </div>
     </div>
   );
@@ -353,7 +419,7 @@ export function DmLinkPreviewCard({
     <button
       type="button"
       onClick={() => onOpenUrl(url)}
-      className="mt-1.5 w-full max-w-[260px] text-left rounded-xl border border-white/[0.12] bg-black/25 hover:bg-black/35 p-2 flex items-center gap-2.5 transition-colors cursor-pointer"
+      className="mt-1.5 w-full max-w-[260px] text-start rounded-xl border border-white/[0.12] bg-black/25 hover:bg-black/35 p-2 flex items-center gap-2.5 transition-colors cursor-pointer"
     >
       {preview.imageUrl && (
         <img

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import {
   clearDmHistory,
   loadDmHistoryPage,
@@ -30,6 +31,7 @@ import {
   type PresenceConnectionState,
   type PresenceEventPayload,
   type PresenceReadyPayload,
+  type WatcherBadgeTier,
 } from "../lib/presence";
 import { dmMediaCacheGet, dmMediaCachePut } from "../lib/chatImages";
 import {
@@ -38,26 +40,60 @@ import {
   getOrCreateLocalDmEcdhKeyPair,
   getPeerEcdhPublicKey,
   isEncryptedDmText,
-  rememberPeerEcdhPublicKey,
+  rememberVerifiedPeerEcdhPublicKey,
+  signLocalDmEcdhPublicKey,
 } from "../lib/dmCrypto";
 
 const ecdhKeySentToPeers = new Set<string>();
+
+export function clearEcdhAdvertisementCache(): void {
+  ecdhKeySentToPeers.clear();
+  publishedDmEcdhSignature = "";
+}
+
+let publishedDmEcdhSignature = "";
+export function publishLocalDmEcdhKey(): void {
+  void (async () => {
+    const id = await initWatcherIdentity().catch(() => null);
+    if (!id?.watcherId) return;
+    const kp = await getOrCreateLocalDmEcdhKeyPair().catch(() => null);
+    if (!kp) return;
+    const sig = await signLocalDmEcdhPublicKey(id.watcherId, kp.publicKeyJwk);
+    if (!sig || sig === publishedDmEcdhSignature) return;
+    publishedDmEcdhSignature = sig;
+    await presenceSendEphemeral({
+      type: "publishDmEcdhKey",
+      jwk: kp.publicKeyJwk,
+      sig,
+    });
+  })().catch(() => {
+    publishedDmEcdhSignature = "";
+  });
+}
 
 function advertiseDmEcdhKeyToPeer(targetId: string): void {
   const clean = targetId.trim().toLowerCase();
   if (!clean || ecdhKeySentToPeers.has(clean)) return;
   ecdhKeySentToPeers.add(clean);
-  void getOrCreateLocalDmEcdhKeyPair()
-    .then((kp) =>
-      presenceSendEphemeral({
-        type: "dmEcdhKey",
-        targetId: clean,
-        jwk: kp.publicKeyJwk,
-      }),
-    )
-    .catch(() => {
+  void (async () => {
+    const id = await initWatcherIdentity().catch(() => null);
+    const kp = await getOrCreateLocalDmEcdhKeyPair();
+    const sig = id?.watcherId
+      ? await signLocalDmEcdhPublicKey(id.watcherId, kp.publicKeyJwk)
+      : null;
+    if (!sig) {
       ecdhKeySentToPeers.delete(clean);
+      return;
+    }
+    await presenceSendEphemeral({
+      type: "dmEcdhKey",
+      targetId: clean,
+      jwk: kp.publicKeyJwk,
+      sig,
     });
+  })().catch(() => {
+    ecdhKeySentToPeers.delete(clean);
+  });
 }
 import { findDmSticker } from "../lib/dmStickers";
 import { initWatcherIdentity } from "../lib/presence";
@@ -96,6 +132,8 @@ const MY_HANDLE_KEY = "ep.myHandle.v1";
 const MUTE_DM_KEY = "ep.muteDmNotifications";
 const MUTE_DM_SOUNDS_KEY = "ep.dmSoundsMuted.v1";
 const PRIVACY_STORAGE_KEY = "ep.presencePrivacy.v1";
+const AVAILABILITY_STORAGE_KEY = "ep.presenceAvailability.v1";
+const CUSTOM_STATUS_STORAGE_KEY = "ep.presenceCustomStatus.v1";
 const QUIET_PLAYING_KEY = "ep.dmQuietWhilePlaying.v1";
 const DM_DRAFTS_KEY = "ep.dmDrafts.v1";
 const FRIEND_PREFS_KEY = "ep.friendPrefs.v1";
@@ -106,13 +144,53 @@ const MAX_OUTBOX_ITEMS = 30;
 const OUTBOX_TTL_MS = 24 * 3_600_000;
 const MAX_CACHED_FRIENDS = 60;
 const MAX_THREAD_MESSAGES = 120;
-const TYPING_THROTTLE_MS = 4_000;
-const TYPING_EXPIRY_MS = 4_500;
+const TYPING_THROTTLE_MS = 5_000;
+const TYPING_EXPIRY_MS = 6_000;
+const DM_READ_DEBOUNCE_MS = 1_200;
 const BURST_COALESCE_WINDOW_MS = 15_000;
 const pendingPartyInviteTargets = new Set<string>();
 const pendingWatchCardTargets = new Set<string>();
 const lastWatchCardSentAtByPeer = new Map<string, number>();
 const WATCH_CARD_COOLDOWN_MS = 3000;
+const lastSentReadTsByPeer = new Map<string, number>();
+const pendingReadByPeer = new Map<string, { timer: number | null; upToTs: number }>();
+
+function sendDmReadNow(cleanId: string, upToTs: number): void {
+  const prevSent = lastSentReadTsByPeer.get(cleanId) ?? 0;
+  if (upToTs <= prevSent) return;
+  lastSentReadTsByPeer.set(cleanId, upToTs);
+  void presenceSendEphemeral({
+    type: "dmRead",
+    targetId: cleanId,
+    upToTs,
+  }).catch(() => undefined);
+}
+
+export function flushPendingDmReads(peerId?: string): void {
+  if (peerId) {
+    const cleanId = peerId.trim().toLowerCase();
+    const pending = pendingReadByPeer.get(cleanId);
+    if (!pending) return;
+    if (pending.timer !== null && typeof window !== "undefined") {
+      window.clearTimeout(pending.timer);
+    }
+    pendingReadByPeer.delete(cleanId);
+    sendDmReadNow(cleanId, pending.upToTs);
+    return;
+  }
+  for (const [cleanId, pending] of Array.from(pendingReadByPeer.entries())) {
+    if (pending.timer !== null && typeof window !== "undefined") {
+      window.clearTimeout(pending.timer);
+    }
+    pendingReadByPeer.delete(cleanId);
+    sendDmReadNow(cleanId, pending.upToTs);
+  }
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("beforeunload", () => flushPendingDmReads());
+  window.addEventListener("pagehide", () => flushPendingDmReads());
+}
 const KNOCK_COOLDOWN_MS = 20_000;
 
 export type PresencePrivacyMode = "public" | "private" | "invisible";
@@ -179,6 +257,7 @@ function readFriendPrefsFromStorage(): Record<string, LocalFriendPrefs> {
         nickname: typeof obj.nickname === "string" ? obj.nickname.slice(0, 32) : undefined,
         notifyOnline: Boolean(obj.notifyOnline),
         closeFriend: Boolean(obj.closeFriend),
+        verifiedSafetyKey: Boolean(obj.verifiedSafetyKey),
       };
     }
     return out;
@@ -404,6 +483,8 @@ export interface FriendItem {
   mediaLabel: string;
   availability?: "online" | "dnd" | "idle" | "offline";
   customStatus?: string;
+  badgeTier?: WatcherBadgeTier;
+  badgeLabel?: string;
   lastSeenAt: number;
   unreadCount: number;
   lastMessagePreview: string;
@@ -619,26 +700,41 @@ export function formatMessagePreview(msg: {
   mediaMeta?: DirectMessageEntry["mediaMeta"];
   stickerId?: string | null;
 }): string {
+  const isAr = getLocale() === "ar";
   if (msg.kind === "partyInvite" && msg.invite?.roomName) {
     return msg.invite.mediaTitle
-      ? `Watch Party · ${msg.invite.mediaTitle}`
-      : `Watch Party · Room ${msg.invite.roomName}`;
+      ? isAr
+        ? `جلسة مشاهدة · ${msg.invite.mediaTitle}`
+        : `Watch Party · ${msg.invite.mediaTitle}`
+      : isAr
+        ? `جلسة مشاهدة · غرفة ${msg.invite.roomName}`
+        : `Watch Party · Room ${msg.invite.roomName}`;
   }
   if (msg.kind === "watchTogetherCard" && msg.watchCard) {
-    return `Watched ${formatWatchTogetherDuration(msg.watchCard.totalSeconds)} together`;
+    const dur = formatWatchTogetherDuration(msg.watchCard.totalSeconds);
+    return isAr ? `شاهدتما ${dur} معاً` : `Watched ${dur} together`;
   }
   if (msg.kind === "image") {
-    return msg.mediaMeta?.expired ? "Photo expired" : "Sent a photo";
+    return msg.mediaMeta?.expired
+      ? isAr
+        ? "انتهت صلاحية الصورة"
+        : "Photo expired"
+      : isAr
+        ? "أرسل صورة"
+        : "Sent a photo";
   }
   if (msg.kind === "voice") {
-    return "Sent a voice note";
+    return isAr ? "رسالة صوتية" : "Sent a voice note";
   }
   if (msg.kind === "sticker") {
     const sticker = findDmSticker(msg.stickerId);
-    return sticker ? `${sticker.emoji} ${sticker.label}` : "Sent a sticker";
+    if (sticker) {
+      return `${sticker.emoji} ${isAr ? (sticker.labelAr ?? sticker.label) : sticker.label}`;
+    }
+    return isAr ? "أرسل ملصقاً" : "Sent a sticker";
   }
   if (isEncryptedDmText(msg.text)) {
-    return "Encrypted message";
+    return isAr ? "رسالة مشفّرة" : "Encrypted message";
   }
   return msg.text.replace(/\s+/g, " ").trim().slice(0, 96);
 }
@@ -677,6 +773,43 @@ function writePrivacyToStorage(mode: PresencePrivacyMode): void {
   if (typeof localStorage === "undefined") return;
   try {
     localStorage.setItem(PRIVACY_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function readAvailabilityFromStorage(): "online" | "dnd" | "idle" {
+  if (typeof localStorage === "undefined") return "online";
+  try {
+    const raw = localStorage.getItem(AVAILABILITY_STORAGE_KEY);
+    return raw === "dnd" || raw === "idle" ? raw : "online";
+  } catch {
+    return "online";
+  }
+}
+
+function writeAvailabilityToStorage(mode: "online" | "dnd" | "idle"): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(AVAILABILITY_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage restrictions
+  }
+}
+
+function readCustomStatusFromStorage(): string {
+  if (typeof localStorage === "undefined") return "";
+  try {
+    return (localStorage.getItem(CUSTOM_STATUS_STORAGE_KEY) ?? "").trim().slice(0, 48);
+  } catch {
+    return "";
+  }
+}
+
+function writeCustomStatusToStorage(status: string): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(CUSTOM_STATUS_STORAGE_KEY, status.trim().slice(0, 48));
   } catch {
     // Ignore storage restrictions
   }
@@ -762,6 +895,9 @@ interface FriendsStoreState {
   bookmarkedMsgIdsByPeer: Record<string, string[]>;
   removedPeerIds: Record<string, boolean>;
   consecutiveEmptyReadyCount: number;
+  selfBadge: { tier: WatcherBadgeTier; label?: string } | null;
+  selfModeration: { voiceMuted: boolean; chatMuted: boolean };
+  adminRestriction: { status: "banned" | "suspended"; reason?: string; expiresAtMs?: number | null } | null;
 
   openDrawer: (peerId?: string | null) => void;
   closeDrawer: () => void;
@@ -824,7 +960,7 @@ interface FriendsStoreState {
   toggleDmReaction: (peerId: string, msgId: string, emoji: string) => void;
   editDirectMessage: (peerId: string, msgId: string, newText: string) => boolean;
   deleteDirectMessage: (peerId: string, msgId: string) => boolean;
-  notifyTyping: (peerId: string) => void;
+  notifyTyping: (peerId: string, isTyping?: boolean) => void;
   markThreadRead: (peerId: string) => void;
   markThreadUnread: (peerId: string, msgId?: string | null) => void;
   setDraft: (peerId: string, text: string) => void;
@@ -937,14 +1073,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   presenceConnectionState: "connecting",
   hasSyncedReadyOnce: false,
   myHandle: readCachedMyHandle(),
+  selfBadge: null,
+  selfModeration: { voiceMuted: false, chatMuted: false },
+  adminRestriction: null,
   drawerOpen: false,
   sidebarMode: "party",
   soloLoungeOpen: false,
   presencePrivacy: readPrivacyFromStorage(),
   quietWhilePlaying: readQuietPlayingFromStorage(),
   firstUnreadMsgIdByPeer: readFirstUnreadFromStorage(),
-  availabilityMode: "online",
-  customStatus: "",
+  availabilityMode: readAvailabilityFromStorage(),
+  customStatus: readCustomStatusFromStorage(),
   sharedWatchlistByPeer: readSharedWatchlistFromStorage(),
   knockSentAtByPeer: {},
   activeChatPeerId: null,
@@ -981,6 +1120,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   },
 
   closeDrawer: () => {
+    flushPendingDmReads();
     const app = useAppStore.getState();
     const moviePlaying = isMoviePlayingNow();
     const clearActiveDivider = (s: FriendsStoreState) => {
@@ -1094,8 +1234,13 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   },
 
   openChat: (peerId) => {
+    const prevActive = get().activeChatPeerId;
     const cleanId = peerId ? peerId.trim().toLowerCase() : null;
+    if (prevActive && prevActive !== cleanId) {
+      flushPendingDmReads(prevActive);
+    }
     if (!cleanId) {
+      flushPendingDmReads();
       set((s) => {
         if (!s.activeChatPeerId || !s.firstUnreadMsgIdByPeer[s.activeChatPeerId]) {
           return { activeChatPeerId: null };
@@ -1154,6 +1299,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             },
           };
         });
+        if (get().activeChatPeerId === cleanId) {
+          get().markThreadRead(cleanId);
+        }
       });
     }
 
@@ -1292,6 +1440,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           .map((serverFriend) => {
             const wid = serverFriend.watcherId.trim().toLowerCase();
             const prev = prevMap.get(wid);
+            const effPubkey = serverFriend.pubkey || prev?.pubkey || "";
+            if (effPubkey && serverFriend.dmEcdhKey?.jwk && serverFriend.dmEcdhKey?.sig) {
+              void rememberVerifiedPeerEcdhPublicKey({
+                watcherId: wid,
+                pubkeyHex: effPubkey,
+                jwk: serverFriend.dmEcdhKey.jwk,
+                sigHex: serverFriend.dmEcdhKey.sig,
+              });
+            }
             let resolvedCloseFriend: boolean;
             if (pendingCloseFriendSyncByPeer.has(wid)) {
               resolvedCloseFriend = Boolean(pendingCloseFriendSyncByPeer.get(wid));
@@ -1313,6 +1470,8 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               online: Boolean(serverFriend.online),
               inRoom: Boolean(serverFriend.inRoom),
               mediaLabel: serverFriend.mediaLabel || "",
+              badgeTier: serverFriend.badgeTier ?? prev?.badgeTier ?? "none",
+              badgeLabel: serverFriend.badgeLabel ?? prev?.badgeLabel ?? "",
               lastSeenAt: Number(serverFriend.lastSeenAt || prev?.lastSeenAt || 0),
               unreadCount: prev?.unreadCount ?? 0,
               lastMessagePreview: prev?.lastMessagePreview ?? "",
@@ -1450,6 +1609,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           : null;
       return {
         presenceConnectionState: "connected",
+        selfBadge: payload.selfBadge ?? null,
+        selfModeration: payload.selfModeration ?? { voiceMuted: false, chatMuted: false },
+        adminRestriction: null,
         hasSyncedReadyOnce:
           Array.isArray(payload.friends) && !isSuspiciousSingleEmptyReady ? true : s.hasSyncedReadyOnce,
         consecutiveEmptyReadyCount: nextEmptyReadyCount,
@@ -1465,6 +1627,12 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         ...(nextHandle ? { myHandle: nextHandle } : {}),
       };
     });
+
+    clearEcdhAdvertisementCache();
+    if (payload.selfDmEcdhKey?.sig) {
+      publishedDmEcdhSignature = payload.selfDmEcdhKey.sig;
+    }
+    publishLocalDmEcdhKey();
 
     if (Array.isArray(payload.mutations) && payload.mutations.length > 0) {
       for (const mut of payload.mutations) {
@@ -1573,8 +1741,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         if (!isMuted && now - lastNotified >= 24 * 3600_000) {
           closeFriendToastAtByPeer.set(wid, now);
           const displayName =
-            state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || "Friend";
-          useNotificationStore.getState().push("info", `${displayName} added you to Close Friends`);
+            state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || (getLocale() === "ar" ? "صديق" : "Friend");
+          useNotificationStore
+            .getState()
+            .push(
+              "info",
+              getLocale() === "ar"
+                ? `أضافك ${displayName} إلى الأصدقاء المقربين`
+                : `${displayName} added you to Close Friends`,
+            );
         }
       }
       return;
@@ -1617,10 +1792,121 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             .getState()
             .push(
               "info",
-              `Your friend tag updated to ${next} because the previous tag was taken.`,
+              getLocale() === "ar"
+                ? `تم تحديث رمز صديقك إلى ${next} لأن الرمز السابق مستخدم.`
+                : `Your friend tag updated to ${next} because the previous tag was taken.`,
             );
         }
       }
+      return;
+    }
+
+    if (event.type === "adminNotice") {
+      const msg = (event.message || "").trim();
+      if (msg) {
+        useNotificationStore.getState().push(
+          event.severity === "warning" ? "warn" : "info",
+          event.title ? `${event.title}: ${msg}` : msg,
+          10_000,
+          "admin-notice",
+        );
+      }
+      return;
+    }
+
+    if (event.type === "adminStatus") {
+      set({
+        selfBadge:
+          event.badgeTier && event.badgeTier !== "none"
+            ? { tier: event.badgeTier, label: event.badgeLabel || "" }
+            : null,
+        selfModeration: {
+          voiceMuted: Boolean(event.voiceMuted),
+          chatMuted: Boolean(event.chatMuted),
+        },
+      });
+      return;
+    }
+
+    if (event.type === "adminRestriction") {
+      const restriction = {
+        status: event.status,
+        reason: event.reason || "",
+        expiresAtMs: event.expiresAtMs ?? null,
+      };
+      set({ adminRestriction: restriction });
+      if (useAppStore.getState().roomCode) {
+        useAppStore.getState().leaveRoom();
+      }
+      const isAr = getLocale() === "ar";
+      const base =
+        event.status === "banned"
+          ? isAr
+            ? "تم حظر حسابك بشكل دائم."
+            : "Your account has been permanently banned."
+          : event.expiresAtMs
+            ? isAr
+              ? `تم تعليق حسابك حتى ${new Date(event.expiresAtMs).toLocaleString("ar-EG-u-nu-latn")}.`
+              : `Your account is suspended until ${new Date(event.expiresAtMs).toLocaleString()}.`
+            : isAr
+              ? "تم تعليق حسابك مؤقتاً."
+              : "Your account has been temporarily suspended.";
+      useNotificationStore.getState().push(
+        "error",
+        event.reason
+          ? isAr
+            ? `${base} السبب: ${event.reason}`
+            : `${base} Reason: ${event.reason}`
+          : base,
+        15_000,
+        "admin-restriction",
+      );
+      return;
+    }
+
+    if (event.type === "adminKick") {
+      if (useAppStore.getState().roomCode) {
+        useAppStore.getState().leaveRoom();
+      }
+      const isAr = getLocale() === "ar";
+      useNotificationStore.getState().push(
+        "warn",
+        event.reason
+          ? isAr
+            ? `تم قطع اتصالك بواسطة المشرف: ${event.reason}`
+            : `Disconnected by an administrator: ${event.reason}`
+          : isAr
+            ? "تم قطع اتصالك بواسطة المشرف."
+            : "You were disconnected by an administrator.",
+        8_000,
+        "admin-kick",
+      );
+      return;
+    }
+
+    if (event.type === "adminProfileReset") {
+      if (event.resetName) {
+        useAppStore.getState().setUsername("Watcher");
+      }
+      if (event.resetAvatar) {
+        useAppStore.getState().setAvatarId("snoo-violet");
+      }
+      const isAr = getLocale() === "ar";
+      const parts: string[] = [];
+      if (event.resetName) parts.push(isAr ? "الاسم الظاهر" : "display name");
+      if (event.resetAvatar) parts.push(isAr ? "الصورة الشخصية" : "avatar");
+      useNotificationStore.getState().push(
+        "warn",
+        parts.length > 0
+          ? isAr
+            ? `تمت إعادة ضبط ${parts.join(" و ")} بواسطة المشرف.`
+            : `Your ${parts.join(" and ")} was reset by an administrator.`
+          : isAr
+            ? "تمت إعادة ضبط ملفك الشخصي بواسطة المشرف."
+            : "Your profile was reset by an administrator.",
+        8_000,
+        "admin-profile-reset",
+      );
       return;
     }
 
@@ -1628,10 +1914,19 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const wid = event.watcherId?.trim().toLowerCase();
       if (!isValidWatcherId(wid)) return;
       const prevFriend = state.friends.find((f) => f.watcherId === wid);
+      const effPubkey = event.pubkey || prevFriend?.pubkey || "";
+      if (effPubkey && event.dmEcdhKey?.jwk && event.dmEcdhKey?.sig) {
+        void rememberVerifiedPeerEcdhPublicKey({
+          watcherId: wid,
+          pubkeyHex: effPubkey,
+          jwk: event.dmEcdhKey.jwk,
+          sigHex: event.dmEcdhKey.sig,
+        });
+      }
       const justCameOnline = Boolean(event.online) && Boolean(prevFriend && !prevFriend.online);
-      if (event.online) {
+      if (event.online && !getPeerEcdhPublicKey(wid) && !event.dmEcdhKey) {
         advertiseDmEcdhKeyToPeer(wid);
-      } else {
+      } else if (!event.online) {
         ecdhKeySentToPeers.delete(wid);
       }
       if (!event.online) {
@@ -1660,6 +1955,8 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
                 mediaLabel: event.mediaLabel || "",
                 availability: event.availability ?? (event.online ? "online" : "offline"),
                 customStatus: event.customStatus ?? (event.online ? f.customStatus : ""),
+                badgeTier: event.badgeTier ?? f.badgeTier ?? "none",
+                badgeLabel: event.badgeLabel ?? f.badgeLabel ?? "",
                 lastSeenAt: Number(event.lastSeenAt || Date.now()),
                 typingAt: event.online ? f.typingAt : null,
               }
@@ -1675,8 +1972,15 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         !(state.quietWhilePlaying && isMoviePlayingNow())
       ) {
         playSoundCue("friendOnlineChime", { moviePlaying: isMoviePlayingNow() });
-        const displayName = state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || "Friend";
-        useNotificationStore.getState().push("info", `${displayName} is now online`);
+        const displayName = state.friendPrefsByPeer[wid]?.nickname?.trim() || prevFriend?.username || (getLocale() === "ar" ? "صديق" : "Friend");
+        useNotificationStore
+          .getState()
+          .push(
+            "info",
+            getLocale() === "ar"
+              ? `${displayName} متصل الآن`
+              : `${displayName} is now online`,
+          );
       }
       return;
     }
@@ -1705,7 +2009,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             fromWatcherId: fromId,
             fromUsername: req.fromUsername,
             fromAvatarId: req.fromAvatarId,
-            preview: "Wants to add you as a friend",
+            preview:
+              getLocale() === "ar"
+                ? "أرسل لك طلب صداقة"
+                : "Wants to add you as a friend",
             createdAt: Date.now(),
           });
         }
@@ -1740,12 +2047,24 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const rawF = event.friend;
       const wid = rawF?.watcherId?.trim().toLowerCase();
       if (!isValidWatcherId(wid)) return;
+      const effPubkey = rawF.pubkey || state.friends.find((f) => f.watcherId === wid)?.pubkey || "";
+      if (effPubkey && rawF.dmEcdhKey?.jwk && rawF.dmEcdhKey?.sig) {
+        void rememberVerifiedPeerEcdhPublicKey({
+          watcherId: wid,
+          pubkeyHex: effPubkey,
+          jwk: rawF.dmEcdhKey.jwk,
+          sigHex: rawF.dmEcdhKey.sig,
+        });
+      } else if (rawF.online) {
+        advertiseDmEcdhKeyToPeer(wid);
+      }
       set((s) => {
         const existing = s.friends.find((f) => f.watcherId === wid);
         const item: FriendItem = {
           watcherId: wid,
           username: rawF.username?.trim() || existing?.username || "Friend",
           avatarId: rawF.avatarId || existing?.avatarId || "",
+          pubkey: rawF.pubkey || existing?.pubkey || "",
           online: Boolean(rawF.online),
           inRoom: Boolean(rawF.inRoom),
           mediaLabel: rawF.mediaLabel || "",
@@ -1773,12 +2092,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
 
     if (event.type === "keyChanged") {
       const wid = event.watcherId?.trim().toLowerCase();
-      const friendName = state.friends.find((f) => f.watcherId === wid)?.username || "A friend";
+      const isAr = getLocale() === "ar";
+      const friendName =
+        state.friends.find((f) => f.watcherId === wid)?.username || (isAr ? "أحد الأصدقاء" : "A friend");
       useNotificationStore
         .getState()
         .push(
           "warn",
-          `${friendName}'s security key changed (new device or reinstall). Verify with them before sharing private info.`,
+          isAr
+            ? `تغيّر مفتاح أمان ${friendName} (جهاز جديد أو إعادة تثبيت). تحقق معه قبل مشاركة أي معلومات خاصة.`
+            : `${friendName}'s security key changed (new device or reinstall). Verify with them before sharing private info.`,
         );
       return;
     }
@@ -2009,6 +2332,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       });
       if (wasAdded) {
         persistDirectMessage(peerId, friendName, entry);
+        if (!isEcho && isViewing) {
+          get().markThreadRead(peerId);
+        }
         if (!isEcho && isViewing && !state.dmSoundsMuted) {
           playSoundCue("dmInThreadSoftPop", { moviePlaying: isMoviePlayingNow() });
         } else if (
@@ -2146,7 +2472,9 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           fromWatcherId: fromId,
           fromUsername: entry.sender,
           fromAvatarId: entry.avatarId,
-          preview: formatMessagePreview(entry) || "Sent you a message",
+          preview:
+            formatMessagePreview(entry) ||
+            (getLocale() === "ar" ? "أرسل لك رسالة" : "Sent you a message"),
           createdAt: now,
           invite: entry.invite ?? undefined,
           msgId: entry.id,
@@ -2159,9 +2487,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const fromId = event.fromWatcherId?.trim().toLowerCase();
       if (!isValidWatcherId(fromId)) return;
       const friend = state.friends.find((f) => f.watcherId === fromId);
-      if (!friend || !event.jwk) return;
-      rememberPeerEcdhPublicKey(fromId, event.jwk);
-      advertiseDmEcdhKeyToPeer(fromId);
+      if (!friend || !friend.pubkey || !event.jwk || !event.sig) return;
+      void rememberVerifiedPeerEcdhPublicKey({
+        watcherId: fromId,
+        pubkeyHex: friend.pubkey,
+        jwk: event.jwk,
+        sigHex: event.sig,
+      }).then((accepted) => {
+        if (accepted) {
+          advertiseDmEcdhKeyToPeer(fromId);
+        }
+      });
       return;
     }
 
@@ -2185,7 +2521,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           fromWatcherId: fromId,
           fromUsername: event.fromUsername?.trim() || friend.username,
           fromAvatarId: event.fromAvatarId || friend.avatarId,
-          preview: "Wants to join your Watch Party",
+          preview:
+            getLocale() === "ar"
+              ? "يريد الانضمام إلى جلستك"
+              : "Wants to join your Watch Party",
           createdAt: Date.now(),
         });
       }
@@ -2517,6 +2856,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
             watcherId: cleanId,
             username: res.friend.username?.trim() || "Friend",
             avatarId: res.friend.avatarId || "",
+            pubkey: res.friend.pubkey || "",
             online: Boolean(res.friend.online),
             inRoom: Boolean(res.friend.inRoom),
             mediaLabel: res.friend.mediaLabel || "",
@@ -2546,6 +2886,16 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       });
       if (res?.ok) {
         if (action === "accept" && res.friend) {
+          if (res.friend.pubkey && res.friend.dmEcdhKey?.jwk && res.friend.dmEcdhKey?.sig) {
+            void rememberVerifiedPeerEcdhPublicKey({
+              watcherId: cleanId,
+              pubkeyHex: res.friend.pubkey,
+              jwk: res.friend.dmEcdhKey.jwk,
+              sigHex: res.friend.dmEcdhKey.sig,
+            });
+          } else if (res.friend.online) {
+            advertiseDmEcdhKeyToPeer(cleanId);
+          }
           playSoundCue("friendAccepted", { moviePlaying: isMoviePlayingNow() });
         } else if (action === "decline" || action === "block") {
           playSoundCue("friendDeclined", { moviePlaying: isMoviePlayingNow() });
@@ -2682,14 +3032,17 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       return { threadsByPeer: nextThreads, friends: nextFriends };
     });
 
-    const rpcText = await (async () => {
-      if (parsedStickerId || !friend?.pubkey) return text;
-      if (!getPeerEcdhPublicKey(cleanId)) {
-        advertiseDmEcdhKeyToPeer(cleanId);
-      }
-      try {
-        const id = await initWatcherIdentity();
-        if (!id?.pubkeyHex) return text;
+    let rpcText: string;
+    try {
+      rpcText = await (async () => {
+        if (parsedStickerId || !friend?.pubkey) return text;
+        if (!getPeerEcdhPublicKey(cleanId)) {
+          advertiseDmEcdhKeyToPeer(cleanId);
+        }
+        const id = await initWatcherIdentity().catch(() => null);
+        if (!id?.pubkeyHex) {
+          throw new Error("Local identity key unavailable for E2EE direct message.");
+        }
         return await encryptDmForPeer({
           myId: id.watcherId,
           peerId: cleanId,
@@ -2697,10 +3050,33 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           peerEdPubHex: friend.pubkey,
           plaintext: text,
         });
-      } catch {
-        return text;
-      }
-    })();
+      })();
+    } catch (err) {
+      set((s) => ({
+        threadsByPeer: updateMessageDelivery(s.threadsByPeer, cleanId, msgId, "failed"),
+      }));
+      const errMsg = String(err ?? "");
+      const isAr = getLocale() === "ar";
+      useNotificationStore
+        .getState()
+        .push(
+          "warn",
+          errMsg.includes("E2EE_PEER_KEY_REQUIRED")
+            ? isAr
+              ? "بانتظار تبادل مفتاح التشفير مع صديقك (يجب أن يكون متصلاً مرة واحدة)."
+              : "Waiting for friend's encrypted key exchange (they must come online once)."
+            : errMsg.includes("DM_ECDH_KEY_UNLOCK_FAILED")
+              ? isAr
+                ? "تعذر فتح مفتاح تشفير الرسائل الخاصة المحلي."
+                : "Could not unlock your local DM encryption key."
+              : isAr
+                ? "تعذر تشفير الرسالة الخاصة."
+                : "Could not encrypt direct message.",
+          4500,
+          "dm-e2ee-err",
+        );
+      return false;
+    }
 
     const rpcPayload = {
       type: "sendDirectMessage",
@@ -2739,7 +3115,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         kind: "sendText",
         targetId: cleanId,
         msgId,
-        text,
+        text: rpcText,
         replyToId: replyToId ?? null,
         createdAt: Date.now(),
       });
@@ -2780,7 +3156,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
           kind: "sendText",
           targetId: cleanId,
           msgId,
-          text,
+          text: rpcText,
           replyToId: replyToId ?? null,
           createdAt: Date.now(),
         });
@@ -3155,7 +3531,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       const sender = resolveEffectiveUsername(sync.status, app.username);
       const msgId = crypto.randomUUID ? crypto.randomUUID() : `wt-${Date.now()}`;
       const nowMs = serverNowMs();
-      const fallbackText = `Watched ${formatWatchTogetherDuration(watchCard.totalSeconds)} together on Epilod`;
+      const dur = formatWatchTogetherDuration(watchCard.totalSeconds);
+      const fallbackText =
+        getLocale() === "ar"
+          ? `شاهدتما ${dur} معاً على Epilod`
+          : `Watched ${dur} together on Epilod`;
       const friend = get().friends.find((f) => f.watcherId === cleanId);
 
       const entry: DirectMessageEntry = {
@@ -3435,18 +3815,22 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     return true;
   },
 
-  notifyTyping: (peerId) => {
+  notifyTyping: (peerId, isTyping = true) => {
     const cleanId = peerId.trim().toLowerCase();
     const friend = get().friends.find((f) => f.watcherId === cleanId);
     if (!friend || !friend.online) return;
     const now = Date.now();
-    const prev = typingSentAtByPeer.get(cleanId) ?? 0;
-    if (now - prev < TYPING_THROTTLE_MS) return;
-    typingSentAtByPeer.set(cleanId, now);
+    if (isTyping) {
+      const prev = typingSentAtByPeer.get(cleanId) ?? 0;
+      if (now - prev < TYPING_THROTTLE_MS) return;
+      typingSentAtByPeer.set(cleanId, now);
+    } else {
+      typingSentAtByPeer.delete(cleanId);
+    }
     void presenceSendEphemeral({
       type: "dmTyping",
       targetId: cleanId,
-      isTyping: true,
+      isTyping,
     }).catch(() => undefined);
   },
 
@@ -3463,17 +3847,27 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         return { friends: nextFriends };
       });
     }
-    if (!friend.online) return;
     const thread = get().threadsByPeer[cleanId];
     const latestTs =
       thread && thread.messages.length > 0
         ? thread.messages[thread.messages.length - 1].timestampMs
-        : Date.now();
-    void presenceSendEphemeral({
-      type: "dmRead",
-      targetId: cleanId,
-      upToTs: latestTs,
-    }).catch(() => undefined);
+        : serverNowMs();
+    const prevSent = lastSentReadTsByPeer.get(cleanId) ?? 0;
+    const existingPending = pendingReadByPeer.get(cleanId);
+    const maxKnown = Math.max(prevSent, existingPending?.upToTs ?? 0);
+    if (latestTs <= maxKnown) return;
+    if (existingPending?.timer !== null && existingPending?.timer !== undefined && typeof window !== "undefined") {
+      window.clearTimeout(existingPending.timer);
+    }
+    if (typeof window === "undefined") {
+      sendDmReadNow(cleanId, latestTs);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      pendingReadByPeer.delete(cleanId);
+      sendDmReadNow(cleanId, latestTs);
+    }, DM_READ_DEBOUNCE_MS);
+    pendingReadByPeer.set(cleanId, { timer, upToTs: latestTs });
   },
 
   markThreadUnread: (peerId, msgId) => {
@@ -3619,6 +4013,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   },
 
   setAvailabilityMode: (mode) => {
+    writeAvailabilityToStorage(mode);
     set({ availabilityMode: mode });
     const app = useAppStore.getState();
     const notifPrefs = useNotificationPrefsStore.getState().prefs;
@@ -3629,12 +4024,13 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       {
         availability: mode,
         customStatus: get().customStatus,
-      } as Record<string, unknown>,
+      },
     ).catch(() => undefined);
   },
 
   setCustomStatus: (status) => {
     const clean = status.trim().slice(0, 48);
+    writeCustomStatusToStorage(clean);
     set({ customStatus: clean });
     const app = useAppStore.getState();
     const notifPrefs = useNotificationPrefsStore.getState().prefs;
@@ -3645,7 +4041,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       {
         availability: get().availabilityMode,
         customStatus: clean,
-      } as Record<string, unknown>,
+      },
     ).catch(() => undefined);
   },
 

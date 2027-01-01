@@ -12,6 +12,7 @@ import {
   AppSkinIcon,
   AppSmileIcon,
 } from "../AppIcons";
+import { GlassHoverTip } from "../GlassHoverTip";
 import { SegmentedTabs, type SegmentedTabItem } from "../SegmentedTabs";
 import { CustomAvatarSvgContent, type AvatarMannequinMode } from "./CustomAvatarRenderer";
 import {
@@ -52,6 +53,19 @@ type StudioTab =
   | "outfit"
   | "extras";
 
+import { useI18n } from "../../../i18n";
+import { localizeAvatarLabel } from "./customAvatarLabelsAr";
+
+const STUDIO_TAB_AR: Record<StudioTab, string> = {
+  skin: "لون البشرة",
+  hair: "الشعر والحجاب",
+  eyes: "العيون والحواجب",
+  face: "التعبير واللحية",
+  glasses: "النظارات",
+  outfit: "الملابس",
+  extras: "الإكسسوارات والخلفية",
+};
+
 const STUDIO_ICON_TABS: ReadonlyArray<{
   id: StudioTab;
   label: string;
@@ -90,21 +104,6 @@ const HAIR_SECTIONS_BOY: ReadonlyArray<{ cat: HairCategory; title: string }> = [
   { cat: "long", title: "Long Hair" },
 ];
 
-const EYES_SUB_TABS: ReadonlyArray<SegmentedTabItem<"shape" | "brows">> = [
-  { value: "shape", label: "Eye Shape" },
-  { value: "brows", label: "Eyebrows" },
-];
-
-const FACE_SUB_TABS: ReadonlyArray<SegmentedTabItem<"mood" | "beard">> = [
-  { value: "mood", label: "Expression" },
-  { value: "beard", label: "Facial Hair" },
-];
-
-const EYEWEAR_SUB_TABS: ReadonlyArray<SegmentedTabItem<"optical" | "sun">> = [
-  { value: "optical", label: "Optical" },
-  { value: "sun", label: "Sunglasses" },
-];
-
 const EXTRAS_SUB_TABS: ReadonlyArray<SegmentedTabItem<"headwear" | "backdrop">> = [
   { value: "headwear", label: "Headwear" },
   { value: "backdrop", label: "Backdrop" },
@@ -141,23 +140,29 @@ function ColorSwatchStrip({
   colors,
   selectedIdx,
   onSelect,
+  hideValueLabel = false,
 }: {
   label: string;
   colors: readonly ColorOption[];
   selectedIdx: number;
   onSelect: (idx: number) => void;
+  hideValueLabel?: boolean;
 }) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const colsClass = colors.length === 12 ? "grid-cols-6" : "grid-cols-8";
   return (
-    <div className="space-y-2">
+    <div className="space-y-1.5">
       <div className="flex items-center justify-between px-0.5">
         <span className="text-[11px] font-medium text-secondary">{label}</span>
-        <span className="text-[10.5px] font-medium text-muted">
-          {colors[selectedIdx]?.label ?? ""}
-        </span>
+        {!hideValueLabel && (
+          <span className="text-[10.5px] font-medium text-muted">
+            {localizeAvatarLabel(colors[selectedIdx]?.label, isAr)}
+          </span>
+        )}
       </div>
-      <div className="flex justify-center py-1.5 px-1.5">
-        <div className={`inline-grid ${colsClass} gap-2.5`}>
+      <div className="flex justify-center py-1 px-1">
+        <div className={`inline-grid ${colsClass} gap-2`}>
           {colors.map((c, idx) => {
             const active = idx === selectedIdx;
             const isLight =
@@ -173,11 +178,11 @@ function ColorSwatchStrip({
                 key={c.id}
                 type="button"
                 onClick={() => onSelect(idx)}
-                aria-label={c.label}
+                aria-label={localizeAvatarLabel(c.label, isAr)}
                 aria-pressed={active}
-                title={c.label}
+                title={localizeAvatarLabel(c.label, isAr)}
                 style={{ backgroundColor: c.hex }}
-                className={`ep-press relative w-6 h-6 rounded-full flex items-center justify-center cursor-pointer ${
+                className={`ep-press relative w-[22px] h-[22px] rounded-full flex items-center justify-center cursor-pointer ${
                   active
                     ? "ring-2 ring-white ring-offset-2 ring-offset-[#12111c] scale-110 shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
                     : "ring-1 ring-white/20 hover:scale-110"
@@ -185,7 +190,7 @@ function ColorSwatchStrip({
               >
                 {active && (
                   <AppCheckIcon
-                    size={11}
+                    size={10}
                     className={`anim-pop-in ${
                       isLight
                         ? "text-slate-900"
@@ -215,15 +220,14 @@ export function AvatarCustomizerStudio({
   onBack,
   compact = false,
 }: AvatarCustomizerStudioProps) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const initialRecipeRef = useRef<CustomAvatarRecipe>(decodeCustomAvatar(initialId));
   const [recipe, setRecipe] = useState<CustomAvatarRecipe>(() =>
     decodeCustomAvatar(initialId),
   );
   const [activeTab, setActiveTab] = useState<StudioTab>("hair");
   const [hairFilter, setHairFilter] = useState<"all" | HairCategory>("all");
-  const [eyesSubTab, setEyesSubTab] = useState<"shape" | "brows">("shape");
-  const [faceSubTab, setFaceSubTab] = useState<"mood" | "beard">("mood");
-  const [eyewearFilter, setEyewearFilter] = useState<"optical" | "sun">("optical");
   const [extrasSubTab, setExtrasSubTab] = useState<"headwear" | "backdrop">("headwear");
   const [popSeq, setPopSeq] = useState(0);
   const [shuffleSpin, setShuffleSpin] = useState(false);
@@ -348,7 +352,6 @@ export function AvatarCustomizerStudio({
     if (nextBase === "boy" && hairFilter === "hijab") {
       setHairFilter("all");
     }
-    if (nextBase === "girl") setFaceSubTab("mood");
 
     commitRecipe({
       ...recipe,
@@ -452,67 +455,70 @@ export function AvatarCustomizerStudio({
   );
 
   return (
-    <div className="anim-tab-in flex-1 min-h-0 flex flex-col gap-2.5">
+    <div dir={dir} className="anim-tab-in flex-1 min-h-0 flex flex-col gap-2.5">
       {/* Top Action Bar + Prominent Hero Character Stage */}
       <div className="shrink-0 space-y-2.5">
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <div className="justify-self-start">
-            <button
-              type="button"
-              onClick={onBack}
-              title="Back to Presets"
-              aria-label="Back to Presets"
-              className="ep-glass-pill ep-press h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
-            >
-              <AppArrowIcon direction="left" size={12} />
-              <span>Presets</span>
-            </button>
+            <GlassHoverTip label={isAr ? "العودة للقوالب" : "Back to Presets"}>
+              <button
+                type="button"
+                onClick={onBack}
+                aria-label={isAr ? "العودة للقوالب" : "Back to Presets"}
+                className="ep-glass-pill ep-press h-8 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+              >
+                <AppArrowIcon direction={isAr ? "right" : "left"} size={12} />
+                <span>{isAr ? "القوالب" : "Presets"}</span>
+              </button>
+            </GlassHoverTip>
           </div>
 
           <div className="w-[116px] justify-self-center">
             <SegmentedTabs
-              ariaLabel="Character base style"
+              ariaLabel={isAr ? "نوع الشخصية" : "Character base style"}
               size="xs"
               fullWidth
               value={recipe.base === 1 ? "boy" : "girl"}
               items={[
-                { value: "girl", label: "Girl" },
-                { value: "boy", label: "Boy" },
+                { value: "girl", label: isAr ? "بنت" : "Girl" },
+                { value: "boy", label: isAr ? "ولد" : "Boy" },
               ]}
               onChange={handleBaseSwitch}
             />
           </div>
 
           <div className="flex items-center gap-1 justify-self-end">
-            <button
-              type="button"
-              onClick={handleRandomize}
-              title="Randomize look"
-              aria-label="Randomize look"
-              className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-            >
-              <AppShuffleIcon
-                size={12}
-                className={`transition-transform duration-250 ${
-                  shuffleSpin ? "rotate-180" : ""
-                }`}
-              />
-            </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              title="Reset changes"
-              aria-label="Reset changes"
-              className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-            >
-              <AppResetIcon size={12} />
-            </button>
+            <GlassHoverTip label={isAr ? "مظهر عشوائي" : "Randomize look"}>
+              <button
+                type="button"
+                onClick={handleRandomize}
+                aria-label={isAr ? "مظهر عشوائي" : "Randomize look"}
+                className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+              >
+                <AppShuffleIcon
+                  size={12}
+                  className={`transition-transform duration-250 ${
+                    shuffleSpin ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </GlassHoverTip>
+            <GlassHoverTip label={isAr ? "إعادة الضبط" : "Reset changes"}>
+              <button
+                type="button"
+                onClick={handleReset}
+                aria-label={isAr ? "إعادة الضبط" : "Reset changes"}
+                className="ep-glass-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+              >
+                <AppResetIcon size={12} />
+              </button>
+            </GlassHoverTip>
             <button
               type="button"
               onClick={onBack}
               className="ep-glass-pill-active ep-press h-8 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
             >
-              Done
+              {isAr ? "تم" : "Done"}
             </button>
           </div>
         </div>
@@ -539,7 +545,8 @@ export function AvatarCustomizerStudio({
         <div
           ref={railContainerRef}
           role="tablist"
-          aria-label="Character customization categories"
+          aria-label={isAr ? "فئات تخصيص الشخصية" : "Character customization categories"}
+          dir="ltr"
           className="ep-glass-tray relative grid grid-cols-7 gap-1 p-1 rounded-full"
         >
           {railIndicator.width > 0 && (
@@ -560,32 +567,33 @@ export function AvatarCustomizerStudio({
           )}
           {STUDIO_ICON_TABS.map(({ id, label, Icon }) => {
             const active = activeTab === id;
+            const localizedLabel = isAr ? STUDIO_TAB_AR[id] : label;
             return (
-              <button
-                key={id}
-                ref={(el) => {
-                  railButtonRefs.current[id] = el;
-                }}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                aria-label={label}
-                title={label}
-                onPointerDown={() => {
-                  if (active) setRailPressed(true);
-                }}
-                onPointerUp={() => setRailPressed(false)}
-                onPointerCancel={() => setRailPressed(false)}
-                onPointerLeave={() => setRailPressed(false)}
-                onClick={() => setActiveTab(id)}
-                className={`ep-press relative z-10 h-7.5 rounded-full flex items-center justify-center cursor-pointer ${
-                  active
-                    ? "text-white"
-                    : "ep-tray-option text-secondary hover:text-white"
-                }`}
-              >
-                <Icon size={15} />
-              </button>
+              <GlassHoverTip key={id} label={localizedLabel} className="flex w-full">
+                <button
+                  ref={(el) => {
+                    railButtonRefs.current[id] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  aria-label={localizedLabel}
+                  onPointerDown={() => {
+                    if (active) setRailPressed(true);
+                  }}
+                  onPointerUp={() => setRailPressed(false)}
+                  onPointerCancel={() => setRailPressed(false)}
+                  onPointerLeave={() => setRailPressed(false)}
+                  onClick={() => setActiveTab(id)}
+                  className={`ep-press relative z-10 h-7.5 w-full rounded-full flex items-center justify-center cursor-pointer ${
+                    active
+                      ? "text-white"
+                      : "ep-tray-option text-secondary hover:text-white"
+                  }`}
+                >
+                  <Icon size={15} />
+                </button>
+              </GlassHoverTip>
             );
           })}
         </div>
@@ -594,21 +602,23 @@ export function AvatarCustomizerStudio({
       {/* Concise Scrollable Options Area with Smooth Edge Fade */}
       <div
         key={activeTab}
-        className="anim-tab-in flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-2 pt-2 pb-3 [mask-image:linear-gradient(to_bottom,transparent,black_8px,black_calc(100%-10px),transparent)]"
+        className="anim-tab-in flex-1 min-h-0 overflow-y-auto overflow-x-hidden ps-0.5 pe-1.5 pt-2 pb-3 [mask-image:linear-gradient(to_bottom,transparent,black_8px,black_calc(100%-10px),transparent)]"
       >
         {activeTab === "skin" && (
           <div className="space-y-2">
             <div className="flex items-center justify-between px-0.5">
-              <span className="text-[11px] font-medium text-secondary">Skin Tone</span>
+              <span className="text-[11px] font-medium text-secondary">
+                {isAr ? "لون البشرة" : "Skin Tone"}
+              </span>
               <span className="text-[10.5px] font-medium text-muted">
-                {SKIN_TONES[recipe.skinTone]?.label ?? ""}
+                {localizeAvatarLabel(SKIN_TONES[recipe.skinTone]?.label, isAr)}
               </span>
             </div>
             <div className={`grid grid-cols-4 ${gridGapClass}`}>
               {SKIN_TONES.map((tone, idx) =>
                 renderTileButton(
                   tone.id,
-                  tone.label,
+                  localizeAvatarLabel(tone.label, isAr),
                   recipe.skinTone === idx,
                   { ...recipe, skinTone: idx },
                   () => updateField("skinTone", idx),
@@ -625,34 +635,56 @@ export function AvatarCustomizerStudio({
         {activeTab === "hair" && (() => {
           const effectiveHairFilter: "all" | HairCategory =
             recipe.base === 1 && hairFilter === "hijab" ? "all" : hairFilter;
-          const hairFilterItems =
-            recipe.base === 0 ? HAIR_FILTER_ITEMS_GIRL : HAIR_FILTER_ITEMS_BOY;
+          const hairFilterArMap: Record<"all" | HairCategory, string> = {
+            all: "الكل",
+            short: "قصير",
+            long: "طويل",
+            hijab: "حجاب",
+          };
+          const hairSectionArMap: Record<HairCategory, string> = {
+            short: "شعر قصير",
+            long: "شعر طويل",
+            hijab: "حجاب",
+          };
+          const hairFilterItems = (
+            recipe.base === 0 ? HAIR_FILTER_ITEMS_GIRL : HAIR_FILTER_ITEMS_BOY
+          ).map((item) => ({
+            ...item,
+            label: isAr ? hairFilterArMap[item.value] : item.label,
+          }));
           const hairSections =
             recipe.base === 0 ? HAIR_SECTIONS_GIRL : HAIR_SECTIONS_BOY;
 
           return (
             <div className="space-y-2.5">
-              <SegmentedTabs
-                ariaLabel="Filter hairstyles"
-                size="sm"
-                fullWidth
-                value={effectiveHairFilter}
-                items={hairFilterItems}
-                onChange={setHairFilter}
-              />
-
               <ColorSwatchStrip
-                label={effectiveHairFilter === "hijab" || isHijab ? "Hijab Color" : "Hair Color"}
+                label={
+                  effectiveHairFilter === "hijab" || isHijab
+                    ? isAr
+                      ? "لون الحجاب"
+                      : "Hijab Color"
+                    : isAr
+                      ? "لون الشعر"
+                      : "Hair Color"
+                }
                 colors={effectiveHairFilter === "hijab" || isHijab ? HIJAB_COLORS : HAIR_COLORS}
                 selectedIdx={recipe.hairOrHijabColor}
                 onSelect={(idx) => updateField("hairOrHijabColor", idx)}
+                hideValueLabel={false}
               />
 
-              <div className="flex items-center justify-between px-0.5 pt-0.5">
-                <span className="text-[11px] font-medium text-white/85 truncate">
-                  {getHairStyleLabel(recipe.hairStyle, recipe.base === 0)}
-                </span>
-              </div>
+              <SegmentedTabs
+                ariaLabel={isAr ? "تصفية التسريحات" : "Filter hairstyles"}
+                variant="underline"
+                value={effectiveHairFilter}
+                items={hairFilterItems}
+                onChange={setHairFilter}
+                trailing={
+                  <span className="text-[10.5px] font-medium text-white/60 truncate max-w-[115px]">
+                    {localizeAvatarLabel(getHairStyleLabel(recipe.hairStyle, recipe.base === 0), isAr)}
+                  </span>
+                }
+              />
 
               <div key={effectiveHairFilter} className="anim-tab-in space-y-3">
                 {hairSections.map((section) => {
@@ -668,7 +700,7 @@ export function AvatarCustomizerStudio({
                     <div key={section.cat} className="space-y-1.5">
                       <div className="flex items-center justify-between px-0.5">
                         <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
-                          {section.title}
+                          {isAr ? hairSectionArMap[section.cat] : section.title}
                         </span>
                         <span className="text-[10px] text-muted/60 num">{items.length}</span>
                       </div>
@@ -676,7 +708,7 @@ export function AvatarCustomizerStudio({
                         {items.map(({ style, idx }) =>
                           renderTileButton(
                             style.id,
-                            getHairStyleLabel(idx, recipe.base === 0),
+                            localizeAvatarLabel(getHairStyleLabel(idx, recipe.base === 0), isAr),
                             recipe.hairStyle === idx,
                             {
                               ...recipe,
@@ -708,95 +740,85 @@ export function AvatarCustomizerStudio({
         })()}
 
         {activeTab === "eyes" && (
-          <div className="space-y-2.5">
-            <SegmentedTabs
-              ariaLabel="Eyes sub-category"
-              size="sm"
-              fullWidth
-              value={eyesSubTab}
-              items={EYES_SUB_TABS}
-              onChange={setEyesSubTab}
+          <div className="space-y-3">
+            <ColorSwatchStrip
+              label={isAr ? "لون العيون" : "Eye Color"}
+              colors={EYE_COLORS}
+              selectedIdx={recipe.eyeColor}
+              onSelect={(idx) => updateField("eyeColor", idx)}
+              hideValueLabel={false}
             />
 
-            {eyesSubTab === "shape" ? (
-              <>
-                <ColorSwatchStrip
-                  label="Eye Color"
-                  colors={EYE_COLORS}
-                  selectedIdx={recipe.eyeColor}
-                  onSelect={(idx) => updateField("eyeColor", idx)}
-                />
-                <div className={`grid grid-cols-4 ${gridGapClass}`}>
-                  {EYE_STYLES.map((eye, idx) =>
-                    renderTileButton(
-                      eye.id,
-                      eye.label,
-                      recipe.eyeStyle === idx,
-                      { ...recipe, eyewear: 0, eyeStyle: idx },
-                      () => updateField("eyeStyle", idx),
-                      false,
-                      undefined,
-                      undefined,
-                      "eyes",
-                    ),
-                  )}
-                </div>
-              </>
-            ) : (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                  {isAr ? "شكل العيون" : "Eye Shape"}
+                </span>
+                <span className="text-[10.5px] font-medium text-muted">
+                  {localizeAvatarLabel(EYE_STYLES[recipe.eyeStyle]?.label, isAr)}
+                </span>
+              </div>
+              <div className={`grid grid-cols-4 ${gridGapClass}`}>
+                {EYE_STYLES.map((eye, idx) =>
+                  renderTileButton(
+                    eye.id,
+                    localizeAvatarLabel(eye.label, isAr),
+                    recipe.eyeStyle === idx,
+                    { ...recipe, eyewear: 0, eyeStyle: idx },
+                    () => updateField("eyeStyle", idx),
+                    false,
+                    undefined,
+                    undefined,
+                    "eyes",
+                  ),
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                  {isAr ? "الحواجب" : "Eyebrows"}
+                </span>
+                <span className="text-[10.5px] font-medium text-muted">
+                  {localizeAvatarLabel(BROW_STYLES[recipe.browStyle]?.label, isAr)}
+                </span>
+              </div>
               <div className={`grid grid-cols-4 ${gridGapClass}`}>
                 {BROW_STYLES.map((brow, idx) =>
                   renderTileButton(
                     brow.id,
-                    brow.label,
+                    localizeAvatarLabel(brow.label, isAr),
                     recipe.browStyle === idx,
                     { ...recipe, eyewear: 0, browStyle: idx },
                     () => updateField("browStyle", idx),
                     false,
                     undefined,
-                    brow.id === "none" ? "None" : undefined,
+                    brow.id === "none" ? (isAr ? "بدون" : "None") : undefined,
                     "brows",
                   ),
                 )}
               </div>
-            )}
+            </div>
           </div>
         )}
 
         {activeTab === "face" && (
-          <div className="space-y-2.5">
-            {recipe.base === 1 && !isHijab && (
-              <SegmentedTabs
-                ariaLabel="Face sub-category"
-                size="sm"
-                fullWidth
-                value={faceSubTab}
-                items={FACE_SUB_TABS}
-                onChange={setFaceSubTab}
-              />
-            )}
-
-            {faceSubTab === "beard" && recipe.base === 1 && !isHijab ? (
-              <div className={`grid grid-cols-4 ${gridGapClass}`}>
-                {FACIAL_HAIR_STYLES.map((fh, idx) =>
-                  renderTileButton(
-                    fh.id,
-                    fh.label,
-                    recipe.facialHair === idx,
-                    { ...recipe, facialHair: idx },
-                    () => updateField("facialHair", idx),
-                    false,
-                    undefined,
-                    fh.id === "none" ? "None" : undefined,
-                    "beard",
-                  ),
-                )}
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                  {isAr ? "التعبير" : "Expression"}
+                </span>
+                <span className="text-[10.5px] font-medium text-muted">
+                  {localizeAvatarLabel(MOUTH_STYLES[recipe.mouthAndBlush]?.label, isAr)}
+                </span>
               </div>
-            ) : (
               <div className={`grid grid-cols-4 ${gridGapClass}`}>
                 {MOUTH_STYLES.map((mouth, idx) =>
                   renderTileButton(
                     mouth.id,
-                    mouth.label,
+                    localizeAvatarLabel(mouth.label, isAr),
                     recipe.mouthAndBlush === idx,
                     { ...recipe, mouthAndBlush: idx },
                     () => updateField("mouthAndBlush", idx),
@@ -807,49 +829,101 @@ export function AvatarCustomizerStudio({
                   ),
                 )}
               </div>
+            </div>
+
+            {recipe.base === 1 && !isHijab && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between px-0.5">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                    {isAr ? "اللحية" : "Facial Hair"}
+                  </span>
+                  <span className="text-[10.5px] font-medium text-muted">
+                    {localizeAvatarLabel(FACIAL_HAIR_STYLES[recipe.facialHair]?.label, isAr)}
+                  </span>
+                </div>
+                <div className={`grid grid-cols-4 ${gridGapClass}`}>
+                  {FACIAL_HAIR_STYLES.map((fh, idx) =>
+                    renderTileButton(
+                      fh.id,
+                      localizeAvatarLabel(fh.label, isAr),
+                      recipe.facialHair === idx,
+                      { ...recipe, facialHair: idx },
+                      () => updateField("facialHair", idx),
+                      false,
+                      undefined,
+                      fh.id === "none" ? (isAr ? "بدون" : "None") : undefined,
+                      "beard",
+                    ),
+                  )}
+                </div>
+              </div>
             )}
           </div>
         )}
 
         {activeTab === "glasses" && (
-          <div className="space-y-2.5">
-            <SegmentedTabs
-              ariaLabel="Eyewear category"
-              size="sm"
-              fullWidth
-              value={eyewearFilter}
-              items={EYEWEAR_SUB_TABS}
-              onChange={setEyewearFilter}
-            />
-
+          <div className="space-y-3">
             <ColorSwatchStrip
-              label="Frame Color"
+              label={isAr ? "لون الإطار" : "Frame Color"}
               colors={ACC_COLORS}
               selectedIdx={recipe.accColor}
               onSelect={(idx) => updateField("accColor", idx)}
+              hideValueLabel={false}
             />
 
-            <div className={`grid grid-cols-4 ${gridGapClass}`}>
-              {EYEWEAR_OPTIONS.map((ew, idx) => {
-                if (
-                  ew.kind !== "none" &&
-                  ew.kind !== eyewearFilter &&
-                  !(eyewearFilter === "sun" && ew.kind === "party")
-                ) {
-                  return null;
-                }
-                return renderTileButton(
-                  ew.id,
-                  ew.label,
-                  recipe.eyewear === idx,
-                  { ...recipe, eyewear: idx },
-                  () => updateField("eyewear", idx),
-                  false,
-                  undefined,
-                  ew.id === "none" ? "None" : undefined,
-                  "eyewear",
-                );
-              })}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                  {isAr ? "طبية" : "Optical"}
+                </span>
+                <span className="text-[10.5px] font-medium text-muted">
+                  {localizeAvatarLabel(EYEWEAR_OPTIONS[recipe.eyewear]?.label, isAr)}
+                </span>
+              </div>
+              <div className={`grid grid-cols-4 ${gridGapClass}`}>
+                {EYEWEAR_OPTIONS.map((ew, idx) => {
+                  if (ew.kind !== "none" && ew.kind !== "optical") {
+                    return null;
+                  }
+                  return renderTileButton(
+                    ew.id,
+                    localizeAvatarLabel(ew.label, isAr),
+                    recipe.eyewear === idx,
+                    { ...recipe, eyewear: idx },
+                    () => updateField("eyewear", idx),
+                    false,
+                    undefined,
+                    ew.id === "none" ? (isAr ? "بدون" : "None") : undefined,
+                    "eyewear",
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between px-0.5">
+                <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted/85">
+                  {isAr ? "شمسية" : "Sunglasses"}
+                </span>
+              </div>
+              <div className={`grid grid-cols-4 ${gridGapClass}`}>
+                {EYEWEAR_OPTIONS.map((ew, idx) => {
+                  if (ew.kind !== "sun" && ew.kind !== "party") {
+                    return null;
+                  }
+                  return renderTileButton(
+                    ew.id,
+                    localizeAvatarLabel(ew.label, isAr),
+                    recipe.eyewear === idx,
+                    { ...recipe, eyewear: idx },
+                    () => updateField("eyewear", idx),
+                    false,
+                    undefined,
+                    undefined,
+                    "eyewear",
+                  );
+                })}
+              </div>
             </div>
           </div>
         )}
@@ -857,17 +931,18 @@ export function AvatarCustomizerStudio({
         {activeTab === "outfit" && (
           <div className="space-y-2.5">
             <ColorSwatchStrip
-              label="Outfit Color"
+              label={isAr ? "لون الملابس" : "Outfit Color"}
               colors={OUTFIT_COLORS}
               selectedIdx={recipe.outfitColor}
               onSelect={(idx) => updateField("outfitColor", idx)}
+              hideValueLabel={false}
             />
 
             <div className={`grid grid-cols-4 ${gridGapClass}`}>
               {OUTFIT_STYLES.map((outfit, idx) =>
                 renderTileButton(
                   outfit.id,
-                  outfit.label,
+                  localizeAvatarLabel(outfit.label, isAr),
                   recipe.outfitStyle === idx,
                   { ...recipe, outfitStyle: idx },
                   () => updateField("outfitStyle", idx),
@@ -884,34 +959,41 @@ export function AvatarCustomizerStudio({
         {activeTab === "extras" && (
           <div className="space-y-2.5">
             <SegmentedTabs
-              ariaLabel="Extras sub-category"
-              size="sm"
-              fullWidth
+              ariaLabel={isAr ? "تصنيف الإضافات" : "Extras sub-category"}
+              variant="underline"
               value={extrasSubTab}
-              items={EXTRAS_SUB_TABS}
+              items={EXTRAS_SUB_TABS.map((item) => ({
+                ...item,
+                label: isAr
+                  ? item.value === "headwear"
+                    ? "قبعات"
+                    : "خلفية"
+                  : item.label,
+              }))}
               onChange={setExtrasSubTab}
             />
 
             {extrasSubTab === "headwear" ? (
               <>
                 <ColorSwatchStrip
-                  label="Accessory Color"
+                  label={isAr ? "لون الإكسسوار" : "Accessory Color"}
                   colors={ACC_COLORS}
                   selectedIdx={recipe.accColor}
                   onSelect={(idx) => updateField("accColor", idx)}
+                  hideValueLabel={false}
                 />
                 <div className={`grid grid-cols-4 ${gridGapClass}`}>
                   {HEADWEAR_OPTIONS.map((hw, idx) => {
                     const blocked = isHijab && !hw.hijabCompatible;
                     return renderTileButton(
                       hw.id,
-                      hw.label,
+                      localizeAvatarLabel(hw.label, isAr),
                       recipe.headwear === idx,
                       { ...recipe, headwear: idx },
                       () => updateField("headwear", idx),
                       blocked,
-                      "Not available with Hijab",
-                      hw.id === "none" ? "None" : undefined,
+                      isAr ? "غير متاح مع الحجاب" : "Not available with Hijab",
+                      hw.id === "none" ? (isAr ? "بدون" : "None") : undefined,
                       "headwear",
                     );
                   })}
@@ -922,7 +1004,7 @@ export function AvatarCustomizerStudio({
                 {BG_THEMES.map((bg, idx) =>
                   renderTileButton(
                     bg.id,
-                    bg.label,
+                    localizeAvatarLabel(bg.label, isAr),
                     recipe.bgTheme === idx,
                     { ...recipe, bgTheme: idx },
                     () => updateField("bgTheme", idx),

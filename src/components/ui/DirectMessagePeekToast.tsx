@@ -3,6 +3,7 @@ import { parseInviteMediaDisplay } from "../../lib/inviteDisplay";
 import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useNotificationPrefsStore } from "../../store/useNotificationPrefsStore";
 import { AnimatedCollapse } from "./AnimatedCollapse";
@@ -28,6 +29,8 @@ const PARTY_INVITE_PEEK_TTL_MS = 18000;
  */
 export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const activeDmPeek = useFriendsStore((s) => s.activeDmPeek);
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const dismissPeek = useFriendsStore((s) => s.dismissPeek);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
   const respondFriendRequest = useFriendsStore((s) => s.respondFriendRequest);
@@ -95,6 +98,26 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     setInviteAck(false);
   }, [activeDmPeek?.id, activeDmPeek?.createdAt]);
 
+  const ackTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (ackTimerRef.current !== null) {
+        window.clearTimeout(ackTimerRef.current);
+        ackTimerRef.current = null;
+      }
+    };
+  }, [activeDmPeek?.id, activeDmPeek?.createdAt]);
+
+  const scheduleAckDismiss = (delayMs: number) => {
+    if (ackTimerRef.current !== null) {
+      window.clearTimeout(ackTimerRef.current);
+    }
+    ackTimerRef.current = window.setTimeout(() => {
+      ackTimerRef.current = null;
+      dismissPeek();
+    }, delayMs);
+  };
+
   useEffect(() => {
     if (!activeDmPeek) return;
     if (hovered || replyOpen || sentAck || inviteAck) return;
@@ -138,9 +161,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
         setReplyText("");
         setReplyOpen(false);
         setSentAck(true);
-        setTimeout(() => {
-          dismissPeek();
-        }, 750);
+        scheduleAckDismiss(750);
       }
     });
   };
@@ -149,22 +170,21 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     void sendPartyInviteInDm(peek.fromWatcherId).then((ok) => {
       if (ok) {
         setInviteAck(true);
-        setTimeout(() => {
-          dismissPeek();
-        }, 800);
+        scheduleAckDismiss(800);
       }
     });
   };
 
   const handleQuickReact = (emoji: string) => {
-    if (peek.kind !== "dm") return;
-    toggleDmReaction(peek.fromWatcherId, peek.id, emoji);
+    if (peek.kind !== "dm" || !peek.msgId) return;
+    toggleDmReaction(peek.fromWatcherId, peek.msgId, emoji);
     setSentAck(true);
-    setTimeout(() => dismissPeek(), 550);
+    scheduleAckDismiss(550);
   };
 
   return (
     <div
+      dir={dir}
       style={{ "--peek-accent-rgb": accentRgb } as CSSProperties}
       data-glass-region="true"
       onMouseEnter={() => setHovered(true)}
@@ -195,7 +215,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             type="button"
             onClick={handleOpenChat}
             className="relative shrink-0 cursor-pointer"
-            aria-label={`Open chat with ${peek.fromUsername}`}
+            aria-label={
+              isAr
+                ? `فتح الدردشة مع ${peek.fromUsername}`
+                : `Open chat with ${peek.fromUsername}`
+            }
           >
             <img
               src={activePoster}
@@ -203,7 +227,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               onError={() => setPosterFailed(true)}
               className="w-[32px] h-[45px] rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
             />
-            <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#12111c] inline-flex">
+            <span className="absolute -bottom-1 -end-1 rounded-full ring-2 ring-[#12111c] inline-flex">
               <ProfileAvatar avatarId={avatarId} size={18} />
             </span>
           </button>
@@ -212,19 +236,23 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             type="button"
             onClick={handleOpenChat}
             className="relative shrink-0 cursor-pointer"
-            aria-label={`Open chat with ${peek.fromUsername}`}
+            aria-label={
+              isAr
+                ? `فتح الدردشة مع ${peek.fromUsername}`
+                : `Open chat with ${peek.fromUsername}`
+            }
           >
             <ProfileAvatar avatarId={avatarId} size={36} />
             {peek.kind === "partyInvite" ? (
               <span
                 aria-hidden="true"
-                className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
+                className="absolute -bottom-0.5 -end-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
               >
                 <AppWatchInviteTicketIcon size={9} />
               </span>
             ) : (
               <span
-                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#12111c] ${
+                className={`absolute -bottom-0.5 -end-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#12111c] ${
                   peek.kind === "knock" ? "bg-accent-bright" : "bg-ok"
                 }`}
               />
@@ -236,9 +264,9 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
         <button
           type="button"
           onClick={handleOpenChat}
-          className="flex-1 min-w-0 text-left cursor-pointer"
+          className="flex-1 min-w-0 flex flex-col items-start text-start cursor-pointer"
         >
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 max-w-full">
             <span className="inline-flex items-center gap-[3px] min-w-0">
               <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
                 {peek.fromUsername}
@@ -247,7 +275,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             </span>
             {peek.kind === "partyInvite" && (
               <span className="text-[12.5px] font-normal text-white/52 shrink-0">
-                invited you
+                {isAr ? "دعاك للمشاهدة" : "invited you"}
               </span>
             )}
             {peek.kind === "knock" && (
@@ -258,7 +286,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             )}
           </div>
           {peek.kind === "partyInvite" && inviteDisplay ? (
-            <div dir="auto" className="flex items-center gap-1 min-w-0 text-[12px] leading-snug mt-0.5">
+            <div dir="auto" className="flex items-center gap-1 min-w-0 max-w-full text-[12px] leading-snug mt-0.5">
               {inviteDisplay.mediaTitleClean ? (
                 <>
                   <span className="font-medium text-white/82 truncate">
@@ -275,14 +303,20 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               )}
             </div>
           ) : (
-            <p dir="auto" className="text-[12px] text-white/62 truncate leading-snug mt-0.5">
+            <p dir="auto" className="text-[12px] text-white/62 truncate leading-snug mt-0.5 max-w-full rtl:text-right">
               {peek.kind === "friendRequest"
-                ? "Sent a friend request"
+                ? isAr
+                  ? "أرسل لك طلب صداقة"
+                  : "Sent a friend request"
                 : peek.kind === "knock"
-                  ? "Wants to join your Watch Party"
+                  ? isAr
+                    ? "يريد الانضمام إلى جلستك"
+                    : "Wants to join your Watch Party"
                   : hideMessagePreview
-                    ? "New message (preview hidden)"
-                    : peek.preview || "New message"}
+                    ? isAr
+                      ? "رسالة جديدة (المعاينة مخفية)"
+                      : "New message (preview hidden)"
+                    : peek.preview || (isAr ? "رسالة جديدة" : "New message")}
             </p>
           )}
         </button>
@@ -298,7 +332,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               }}
               className="ep-glass-primary-pill ep-press h-7 px-3.5 rounded-full inline-flex items-center justify-center text-[11.5px] font-semibold text-white cursor-pointer"
             >
-              {inAnotherRoom ? "Switch" : "Join"}
+              {inAnotherRoom ? (isAr ? "انتقال" : "Switch") : (isAr ? "انضمام" : "Join")}
             </button>
           )}
 
@@ -306,40 +340,27 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             sentAck ? (
               <span className="h-7 px-2.5 rounded-full bg-ok/15 text-ok text-[11px] font-medium inline-flex items-center gap-1">
                 <AppCheckIcon size={11} />
-                <span>Sent</span>
+                <span>{isAr ? "أُرسلت" : "Sent"}</span>
               </span>
             ) : (
-              <div className="flex items-center gap-0.5">
-                {(["👍", "😂", "🍿"] as const).map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => handleQuickReact(em)}
-                    title={`React ${em}`}
-                    className="ep-press h-6 w-6 rounded-full hover:bg-white/[0.12] flex items-center justify-center text-[12px] cursor-pointer"
-                  >
-                    {em}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (replyOpen && replyText.trim()) {
-                      setDraft(peek.fromWatcherId, replyText);
-                    }
-                    setReplyOpen((v) => !v);
-                    setTimeout(() => inputRef.current?.focus(), 40);
-                  }}
-                  aria-label="Quick reply"
-                  title="Quick reply"
-                  className={`ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
-                    replyOpen ? "text-white" : "text-secondary hover:text-white"
-                  }`}
-                >
-                  <AppQuickReplyIcon size={11} className="text-accent-bright" />
-                  <span>Reply</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (replyOpen && replyText.trim()) {
+                    setDraft(peek.fromWatcherId, replyText);
+                  }
+                  setReplyOpen((v) => !v);
+                  setTimeout(() => inputRef.current?.focus(), 40);
+                }}
+                aria-label={isAr ? "رد سريع" : "Quick reply"}
+                title={isAr ? "رد سريع" : "Quick reply"}
+                className={`ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+                  replyOpen ? "text-white" : "text-secondary hover:text-white"
+                }`}
+              >
+                <AppQuickReplyIcon size={11} className="text-accent-bright" />
+                <span>{isAr ? "رد" : "Reply"}</span>
+              </button>
             )
           )}
 
@@ -353,12 +374,12 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               {inviteAck ? (
                 <>
                   <AppCheckIcon size={11} />
-                  <span>Invited</span>
+                  <span>{isAr ? "تمت الدعوة" : "Invited"}</span>
                 </>
               ) : (
                 <>
                   <AppWatchInviteTicketIcon size={11} />
-                  <span>Invite</span>
+                  <span>{isAr ? "دعوة" : "Invite"}</span>
                 </>
               )}
             </button>
@@ -368,7 +389,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             <>
               <button
                 type="button"
-                aria-label="Decline"
+                aria-label={isAr ? "رفض" : "Decline"}
                 onClick={() => {
                   void respondFriendRequest(peek.fromWatcherId, "decline");
                   dismissPeek();
@@ -385,7 +406,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                 }}
                 className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11.5px] font-semibold text-white cursor-pointer"
               >
-                Accept
+                {isAr ? "قبول" : "Accept"}
               </button>
             </>
           )}
@@ -394,11 +415,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             <button
               type="button"
               onClick={dismissPeek}
-              aria-label="Dismiss notification"
+              aria-label={isAr ? "إغلاق الإشعار" : "Dismiss notification"}
               className={`${
-                peek.kind === "partyInvite"
+                peek.kind === "partyInvite" || replyOpen
                   ? "opacity-100"
-                  : "opacity-0 group-hover:opacity-100 transition-opacity duration-150"
+                  : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150"
               } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer`}
             >
               <AppCloseIcon size={10.5} />
@@ -410,35 +431,63 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
       {/* Inline Quick-Reply Composer */}
       {peek.kind === "dm" && (
         <AnimatedCollapse open={replyOpen} variant="liquid" durationMs={240}>
-          <div className="relative z-[1] pt-2.5 flex items-center gap-1.5">
-            <input
-              ref={inputRef}
-              type="text"
-              dir="auto"
-              value={replyText}
-              onChange={(e) => setReplyText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  handleSendQuickReply();
-                } else if (e.key === "Escape") {
-                  e.stopPropagation();
-                  setReplyOpen(false);
+          <div className="relative z-[1] pt-2.5 space-y-2">
+            {peek.msgId && (
+              <div className="flex items-center gap-1">
+                <span className="text-[10.5px] text-white/45 me-1">
+                  {isAr ? "تفاعل سريع" : "Quick react"}
+                </span>
+                {(["👍", "😂", "🍿", "❤️"] as const).map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => handleQuickReact(em)}
+                    title={isAr ? `تفاعل ${em}` : `React ${em}`}
+                    className="ep-press h-6.5 px-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center text-[12px] cursor-pointer"
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={inputRef}
+                type="text"
+                dir="auto"
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.shiftKey) {
+                    e.preventDefault();
+                    handleSendQuickReply();
+                  } else if (e.key === "Escape") {
+                    e.stopPropagation();
+                    setReplyOpen(false);
+                  }
+                }}
+                placeholder={
+                  isAr
+                    ? `الرد على ${peek.fromUsername}…`
+                    : `Reply to ${peek.fromUsername}…`
                 }
-              }}
-              placeholder={`Reply to ${peek.fromUsername}…`}
-              aria-label={`Quick reply to ${peek.fromUsername}`}
-              className="ep-quick-reply-input flex-1 min-w-0 h-8 px-3 rounded-full text-[12px] text-white placeholder:text-muted/75 focus:outline-none"
-            />
-            <button
-              type="button"
-              disabled={!replyText.trim()}
-              onClick={handleSendQuickReply}
-              aria-label="Send quick reply"
-              className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
-            >
-              <PlayerSendIcon size={11} />
-            </button>
+                aria-label={
+                  isAr
+                    ? `رد سريع على ${peek.fromUsername}`
+                    : `Quick reply to ${peek.fromUsername}`
+                }
+                className="ep-quick-reply-input flex-1 min-w-0 h-8 px-3 rounded-full text-[12px] text-white placeholder:text-muted/75 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!replyText.trim()}
+                onClick={handleSendQuickReply}
+                aria-label={isAr ? "إرسال رد سريع" : "Send quick reply"}
+                className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
+              >
+                <PlayerSendIcon size={11} />
+              </button>
+            </div>
           </div>
         </AnimatedCollapse>
       )}

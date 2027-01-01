@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import {
   EMOJI_CATALOG,
   type EmojiCatalogItem,
@@ -60,11 +61,18 @@ const LABEL_BY_EMOJI: Map<string, string> = (() => {
 })();
 
 export function resolvePresetReactions(emojis: readonly string[]): PresetReaction[] {
-  return sanitizeReactionPresets(emojis).map((emoji, idx) => ({
-    emoji,
-    label: LABEL_BY_EMOJI.get(emoji) ?? "Reaction",
-    shortcut: String(idx + 1),
-  }));
+  const isAr = getLocale() === "ar";
+  return sanitizeReactionPresets(emojis).map((emoji, idx) => {
+    const preset = PRESET_REACTIONS.find((p) => p.emoji === emoji);
+    const label = isAr
+      ? (preset?.labelAr ?? LABEL_BY_EMOJI.get(emoji) ?? "تفاعل")
+      : (LABEL_BY_EMOJI.get(emoji) ?? "Reaction");
+    return {
+      emoji,
+      label,
+      shortcut: String(idx + 1),
+    };
+  });
 }
 
 const pendingWireCounts = new Map<string, number>();

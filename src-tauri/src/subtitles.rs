@@ -213,7 +213,7 @@ async fn https_request_bytes(
         if !has_custom_ua {
             req.push_str(&format!("User-Agent: {USER_AGENT}\r\n"));
         }
-        req.push_str("Accept: application/json, text/plain, */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n");
+        req.push_str("Accept: application/json, text/plain, */*\r\nAccept-Encoding: gzip, identity\r\nConnection: close\r\n");
         for (k, v) in headers {
             if !k.eq_ignore_ascii_case("host")
                 && !k.eq_ignore_ascii_case("connection")
@@ -279,6 +279,15 @@ async fn https_request_bytes(
             ));
         }
 
+        let raw_headers = String::from_utf8_lossy(&header_buf[..head.body_offset]);
+        let is_gzip = raw_headers.lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.trim().eq_ignore_ascii_case("content-encoding")
+                    && v.split(',')
+                        .any(|tok| tok.trim().eq_ignore_ascii_case("gzip"))
+            })
+        });
+
         let leftover = &header_buf[head.body_offset..];
         let mut out = Vec::new();
         let mut decoder = ChunkedDecoder::default();
@@ -322,6 +331,18 @@ async fn https_request_bytes(
             if out.len() > max_bytes {
                 return Err("Subtitle payload exceeded safety size limit.".to_string());
             }
+        }
+
+        if is_gzip && !out.is_empty() {
+            use std::io::Read;
+            let mut gz = flate2::read::GzDecoder::new(&out[..]).take((max_bytes + 1) as u64);
+            let mut decoded = Vec::with_capacity(out.len().saturating_mul(2).min(max_bytes));
+            gz.read_to_end(&mut decoded)
+                .map_err(|e| format!("Failed decompressing gzip subtitle payload: {e}"))?;
+            if decoded.len() > max_bytes {
+                return Err("Subtitle payload exceeded safety size limit.".to_string());
+            }
+            return Ok(decoded);
         }
 
         return Ok(out);
@@ -807,6 +828,35 @@ pub async fn download_online_subtitle_impl(
         return Err("Missing subtitle download URL or file ID.".to_string());
     };
 
+    let lang = normalize_subtitle_lang_code(req.language.as_deref().unwrap_or("eng"));
+    let tag = short_subtitle_cache_tag(req.video_path.as_deref(), &download_url);
+    let video_name = req
+        .video_path
+        .as_deref()
+        .and_then(|p| Path::new(p).file_name())
+        .map(|n| n.to_string_lossy().into_owned());
+    let req_file_name = req.file_name.clone();
+    let lang_for_task = lang.clone();
+    let cached_name_check = build_cached_subtitle_filename(
+        video_name.as_deref(),
+        req_file_name.as_deref(),
+        Some(&lang_for_task),
+        &tag,
+    );
+    let cached_dest_check = subtitle_cache_dir().join(&cached_name_check);
+    if cached_dest_check.is_file() && fs::metadata(&cached_dest_check).is_ok_and(|m| m.len() > 0) {
+        return Ok(DownloadedSubtitleDto {
+            subtitle_path: cached_dest_check.to_string_lossy().into_owned(),
+            file_name: req
+                .file_name
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(cached_name_check),
+            language_label: subtitle_lang_display_name(&lang),
+            language: lang,
+            match_kind: req.match_kind.unwrap_or_else(|| "imdb".to_string()),
+        });
+    }
+
     let raw_bytes = https_request_bytes(
         "GET",
         &download_url,
@@ -817,15 +867,6 @@ pub async fn download_online_subtitle_impl(
     .await?;
 
     let clean_utf8 = sanitize_subtitle_download_bytes(&raw_bytes)?;
-    let lang = normalize_subtitle_lang_code(req.language.as_deref().unwrap_or("eng"));
-    let tag = short_subtitle_cache_tag(req.video_path.as_deref(), &download_url);
-    let video_name = req
-        .video_path
-        .as_deref()
-        .and_then(|p| Path::new(p).file_name())
-        .map(|n| n.to_string_lossy().into_owned());
-    let req_file_name = req.file_name.clone();
-    let lang_for_task = lang.clone();
 
     let (dest_path, cached_name) =
         tokio::task::spawn_blocking(move || -> Result<(PathBuf, String), String> {

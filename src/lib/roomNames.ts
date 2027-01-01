@@ -1,5 +1,6 @@
 export const FUNNY_ROOM_NAMES: readonly string[] = [
   "Zinger Sandwich",
+  "Zinger Supreme",
   "Banana",
   "Crispy Falafel",
   "Spicy Shawarma",
@@ -44,7 +45,33 @@ export const FUNNY_ROOM_NAMES: readonly string[] = [
   "Sparkly Churro",
   "Sneaky Panda",
   "Lazy Koala",
+  "Dramatic Molokhia",
+  "Turbo Hawawshi",
+  "Fancy Taameya",
+  "Cosmic Fattah",
+  "Speedy Foul",
+  "Chilled Mahalabia",
+  "Royal Basbousa",
+  "Secret Macaron",
+  "Ninja Ramen",
+  "Sizzling Fajita",
+  "Moody Espresso",
+  "Velvet Tiramisu",
+  "Tiny Cupcake",
+  "Wobbly Jelly",
 ] as const;
+
+const FUNNY_ROOM_NAME_SET = new Set(
+  FUNNY_ROOM_NAMES.map((name) => name.trim().toLowerCase()),
+);
+
+/**
+ * Returns true when the given room name matches one of the built-in default funny room names.
+ */
+export function isDefaultFunnyRoomName(name: string | null | undefined): boolean {
+  if (!name) return false;
+  return FUNNY_ROOM_NAME_SET.has(name.trim().toLowerCase());
+}
 
 function randomIndex(max: number): number {
   if (max <= 1) return 0;

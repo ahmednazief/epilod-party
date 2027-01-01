@@ -1,7 +1,7 @@
+import { getLocale } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import { sanitizeWatcherIdentityForStorage } from "./backupIdentitySanitize";
 import { runTransactionalRestore } from "./backupTransactional";
-import { safeInvoke } from "./bridge";
 import { getExportableWatcherIdentityJson } from "./presence";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -12,6 +12,7 @@ import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
 import { useSubtitleStore } from "../store/useSubtitleStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
 import type { ResumeEntry } from "./resume";
 import type { SeriesProgressEntry } from "./seriesProgress";
 import {
@@ -62,6 +63,8 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.startWhenAllReady",
   "ep.reducedMotion",
   "ep.lowPowerMode",
+  "ep.locale",
+  "ep.arabicHintSeen.v1",
   "ep.allowNetworkShares",
   "ep.customLibraryFolders",
   "ep.skipIntroMode",
@@ -109,6 +112,32 @@ const SETTINGS_STORAGE_KEYS = [
   "ep.voiceVadSensitivity",
   "ep.voiceDuckingMode",
   "ep.voiceSelfMonitor",
+  "ep.voice.enabled",
+  "ep.voice.inputDevice",
+  "ep.voice.outputDevice",
+  "ep.voice.inputMode",
+  "ep.voice.pttVk",
+  "ep.voice.pttMod",
+  "ep.voice.muteVk",
+  "ep.voice.muteMod",
+  "ep.voice.deafenVk",
+  "ep.voice.deafenMod",
+  "ep.voice.hotkeyScope",
+  "ep.voice.sensitivityDb",
+  "ep.voice.autoSensitivity",
+  "ep.voice.noiseMode",
+  "ep.voice.compression",
+  "ep.voice.duckingMode",
+  "ep.voice.cinemaTightGate",
+  "ep.voice.noisyRoomMode",
+  "ep.voice.spatialPan",
+  "ep.voice.echoGuard",
+  "ep.voice.aecEnabled",
+  "ep.voice.engineMode",
+  "ep.voice.useWindowsCommAec.v2",
+  "ep.voice.allowRelayForOthers",
+  "ep.voice.allowRelayedVoice",
+  "ep.voice.dataSaverMode",
   "ep.voice.peerVolumes",
   "ep.voice.masterVolume",
   "ep.player.volume",
@@ -259,68 +288,44 @@ export function buildBackupEnvelopeJson(appVersion = "0.1.5"): string {
   return JSON.stringify(envelope);
 }
 
-export async function buildEncryptedBackupEnvelopeJson(
-  passphrase: string,
-  appVersion = "0.3.2",
-): Promise<string> {
-  if (!passphrase || passphrase.length < 8) {
-    throw new Error("Backup passphrase must be at least 8 characters.");
-  }
-  const plainJson = buildBackupEnvelopeJson(appVersion);
-  const parsed = JSON.parse(plainJson) as EpilodBackupEnvelope;
-  return safeInvoke<string>("backup_encrypt_envelope", {
-    envelopeJson: plainJson,
-    passphrase,
-    appVersion,
-    createdAt: parsed.createdAt,
-  });
-}
-
-export async function parseAndDecryptBackupEnvelope(
-  rawJson: string,
-  passphrase?: string,
-): Promise<BackupPreviewSummary> {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(rawJson) as Record<string, unknown>;
-  } catch {
-    throw new Error("This file is not valid JSON.");
-  }
-  if (parsed && parsed.format === "epilod-backup-enc") {
-    if (!passphrase) {
-      throw new Error("Passphrase required to decrypt this backup.");
-    }
-    const decryptedJson = await safeInvoke<string>("backup_decrypt_envelope", {
-      encryptedJson: rawJson,
-      passphrase,
-    });
-    return parseAndValidateBackup(decryptedJson);
-  }
-  return parseAndValidateBackup(rawJson);
-}
-
 export function parseAndValidateBackup(rawJson: string): BackupPreviewSummary {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawJson);
   } catch {
-    throw new Error("This file is not valid JSON.");
+    throw new Error(
+      getLocale() === "ar" ? "هذا الملف ليس بتنسيق JSON صالح." : "This file is not valid JSON.",
+    );
   }
 
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("Invalid backup structure.");
+    throw new Error(
+      getLocale() === "ar" ? "بنية النسخة الاحتياطية غير صالحة." : "Invalid backup structure.",
+    );
   }
   const env = parsed as Partial<EpilodBackupEnvelope>;
   if (env.format !== BACKUP_FORMAT || typeof env.schema !== "number" || !env.data) {
-    throw new Error("This is not a valid Epilod Party backup file.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "هذا الملف ليس نسخة احتياطية صالحة من Epilod Party."
+        : "This is not a valid Epilod Party backup file.",
+    );
   }
   if (env.schema > BACKUP_SCHEMA_VERSION) {
-    throw new Error(`Backup schema v${env.schema} is newer than this version of Epilod Party.`);
+    throw new Error(
+      getLocale() === "ar"
+        ? `إصدار بنية النسخة الاحتياطية (v${env.schema}) أحدث من هذا الإصدار من Epilod Party.`
+        : `Backup schema v${env.schema} is newer than this version of Epilod Party.`,
+    );
   }
 
   const expected = computeBackupChecksum(env.data);
   if (typeof env.checksum !== "string" || !env.checksum || env.checksum !== expected) {
-    throw new Error("Backup checksum mismatch — the file may be corrupted or edited.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "تحقّق السلامة غير مطابق — قد يكون الملف تالفاً أو تم تعديله."
+        : "Backup checksum mismatch — the file may be corrupted or edited.",
+    );
   }
 
   const data = env.data;
@@ -473,6 +478,7 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
   usePlayerStore.getState().hydrateFromStorage();
   useVoiceStore.getState().hydrateFromStorage();
   useFriendsStore.getState().hydrateFromStorage();
+  useNotificationPrefsStore.getState().hydrateFromStorage();
 }
 
 const PREF_STORAGE_KEYS = [
@@ -493,10 +499,16 @@ export async function applyBackupEnvelope(
     !envelope.data ||
     typeof envelope.data !== "object"
   ) {
-    throw new Error("Invalid backup envelope.");
+    throw new Error(
+      getLocale() === "ar" ? "ملف النسخة الاحتياطية غير صالح." : "Invalid backup envelope.",
+    );
   }
   if (typeof envelope.checksum !== "string" || envelope.checksum !== computeBackupChecksum(envelope.data)) {
-    throw new Error("Backup checksum mismatch — restore aborted.");
+    throw new Error(
+      getLocale() === "ar"
+        ? "تحقّق السلامة غير مطابق — تم إلغاء الاستعادة."
+        : "Backup checksum mismatch — restore aborted.",
+    );
   }
 
   const { data } = envelope;
@@ -664,6 +676,8 @@ export async function applyBackupEnvelope(
 
 let unloadListenerAttached = false;
 
+let lastWrittenJsonByDomain: Partial<Record<StorageDomain, string>> = {};
+
 async function writeAllUserdataDomainsOnce(): Promise<boolean> {
   const payload = collectBackupData(false);
   const domains: Record<StorageDomain, unknown> = {
@@ -675,11 +689,19 @@ async function writeAllUserdataDomainsOnce(): Promise<boolean> {
   };
   let allSucceeded = true;
   await Promise.all(
-    (Object.entries(domains) as Array<[StorageDomain, unknown]>).map(([domain, val]) =>
-      storageWriteDomain(domain, JSON.stringify(val)).catch(() => {
-        allSucceeded = false;
-      }),
-    ),
+    (Object.entries(domains) as Array<[StorageDomain, unknown]>).map(([domain, val]) => {
+      const json = JSON.stringify(val);
+      if (lastWrittenJsonByDomain[domain] === json) {
+        return Promise.resolve();
+      }
+      return storageWriteDomain(domain, json)
+        .then(() => {
+          lastWrittenJsonByDomain[domain] = json;
+        })
+        .catch(() => {
+          allSucceeded = false;
+        });
+    }),
   );
   return allSucceeded;
 }
@@ -708,6 +730,7 @@ export function hasPendingUserdataSyncState(): boolean {
 }
 
 export async function syncAllUserdataDomainsNow(): Promise<boolean> {
+  lastWrittenJsonByDomain = {};
   return userdataSyncCoordinator.forceSyncNow();
 }
 
@@ -830,6 +853,7 @@ export function bootstrapUserdataStorage(appVersion = "0.1.5"): Promise<void> {
           if (recoveredAudio) {
             usePlayerStore.getState().hydrateFromStorage();
             useVoiceStore.getState().hydrateFromStorage();
+            useNotificationPrefsStore.getState().hydrateFromStorage();
           }
         }
         await syncAllUserdataDomainsNow();

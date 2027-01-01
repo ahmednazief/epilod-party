@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { getLocale } from "../i18n";
 import { loadJson, saveJson } from "../lib/persist";
 import {
   buildEpisodeRatingId,
@@ -8,11 +9,94 @@ import {
   type PartyEpisodeRatingSummary,
   type RatingVoteEntry,
 } from "../lib/ratings";
+import { parseEpisodeCode } from "../lib/playlist";
 
 export interface PersonalEpisodeRating {
   score: number;
   hearted?: boolean;
   updatedAt: number;
+  title?: string;
+  fileName?: string;
+  seriesTitle?: string;
+  season?: number;
+  episode?: number;
+  mediaKind?: "movie" | "episode";
+}
+
+export interface PeerOutroHint {
+  startSecs: number;
+  endSecs: number;
+  from: string;
+  updatedAt: number;
+}
+
+export function extractRatingMetadata(
+  title?: string | null,
+  fileName?: string | null,
+): Pick<PersonalEpisodeRating, "title" | "fileName" | "seriesTitle" | "season" | "episode" | "mediaKind"> {
+  const cleanFile = (fileName ?? "").trim() || undefined;
+  const cleanTitle = (title ?? "").trim() || undefined;
+  const source = cleanFile || cleanTitle || "";
+  if (!source) return {};
+  const ep = parseEpisodeCode(source);
+  if (ep) {
+    const rawBase = (cleanFile || source)
+      .replace(/\.[^.]+$/, "")
+      .replace(/[._]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const cutMatch = rawBase.match(/^(.*?)\s*\b(?:s\d{1,2}\s*e\d{1,3}|\d{1,2}x\d{1,3}|ep?\s*\d{1,3})\b/i);
+    const seriesTitle = cutMatch?.[1]?.replace(/[-–—·:]+$/, "").trim() || undefined;
+    return {
+      title: cleanTitle,
+      fileName: cleanFile,
+      seriesTitle: seriesTitle || undefined,
+      season: ep.season ?? undefined,
+      episode: ep.episode ?? undefined,
+      mediaKind: "episode",
+    };
+  }
+  return {
+    title: cleanTitle,
+    fileName: cleanFile,
+    mediaKind: "movie",
+  };
+}
+
+export function humanizeRatingMediaId(mediaId: string): {
+  title: string;
+  seriesTitle?: string;
+  season?: number;
+  episode?: number;
+  mediaKind: "movie" | "episode";
+} {
+  // Strip trailing FNV-1a base36 hash suffix (e.g. "_1a2b3c")
+  const stripped = mediaId.replace(/_[0-9a-z]{5,8}$/i, "").replace(/_/g, " ").trim();
+  const epMatch = stripped.match(/^(.*?)\s*s(\d{1,2})e(\d{1,3})$/i);
+  if (epMatch) {
+    const series = epMatch[1]
+      .trim()
+      .replace(/\b\w/g, (c) => c.toUpperCase());
+    const season = Number(epMatch[2]);
+    const episode = Number(epMatch[3]);
+    const badge = `S${String(season).padStart(2, "0")}E${String(episode).padStart(2, "0")}`;
+    return {
+      title: series ? `${series} · ${badge}` : badge,
+      seriesTitle: series || undefined,
+      season,
+      episode,
+      mediaKind: "episode",
+    };
+  }
+  const movieTitle = stripped
+    ? stripped.replace(/\b\w/g, (c) => c.toUpperCase())
+    : getLocale() === "ar"
+      ? "بدون عنوان"
+      : "Untitled";
+  return {
+    title: movieTitle,
+    mediaKind: "movie",
+  };
 }
 
 const PERSONAL_RATINGS_STORAGE_KEY = "userEpisodeRatings";
@@ -22,16 +106,23 @@ const MAX_STORED_PARTY_RATINGS = 250;
 function loadPersonalRatings(): Record<string, PersonalEpisodeRating> {
   const raw = loadJson<unknown>(PERSONAL_RATINGS_STORAGE_KEY, {});
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: Record<string, PersonalEpisodeRating> = {};
+    const out: Record<string, PersonalEpisodeRating> = {};
   for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
     if (!v || typeof v !== "object" || Array.isArray(v)) continue;
     const rec = v as Partial<PersonalEpisodeRating>;
     if (typeof rec.score !== "number" || !Number.isFinite(rec.score)) continue;
-    out[k] = {
+    const entry: PersonalEpisodeRating = {
       score: normalizeOptionalRatingScore(rec.score),
       hearted: Boolean(rec.hearted),
       updatedAt: typeof rec.updatedAt === "number" && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0,
     };
+    if (typeof rec.title === "string" && rec.title.trim()) entry.title = rec.title.trim();
+    if (typeof rec.fileName === "string" && rec.fileName.trim()) entry.fileName = rec.fileName.trim();
+    if (typeof rec.seriesTitle === "string" && rec.seriesTitle.trim()) entry.seriesTitle = rec.seriesTitle.trim();
+    if (typeof rec.season === "number" && Number.isFinite(rec.season)) entry.season = rec.season;
+    if (typeof rec.episode === "number" && Number.isFinite(rec.episode)) entry.episode = rec.episode;
+    if (rec.mediaKind === "movie" || rec.mediaKind === "episode") entry.mediaKind = rec.mediaKind;
+    out[k] = entry;
   }
   return out;
 }
@@ -52,7 +143,7 @@ function loadPartyRatings(): Record<string, PartyEpisodeRatingSummary> {
         continue;
       }
       voters.push({
-        username: e.username.trim() || "Peer",
+        username: e.username.trim() || (getLocale() === "ar" ? "عضو" : "Peer"),
         avatarId: typeof e.avatarId === "string" ? e.avatarId : undefined,
         score: normalizeRatingScore(e.score),
         hearted: Boolean(e.hearted),
@@ -93,6 +184,7 @@ interface RatingState {
   myScoreByKey: Record<string, number>;
   myHeartByKey: Record<string, boolean>;
   mediaIdByKey: Record<string, string>;
+  peerOutroByKey: Record<string, PeerOutroHint>;
   personalByMediaId: Record<string, PersonalEpisodeRating>;
   partyByMediaId: Record<string, PartyEpisodeRatingSummary>;
 
@@ -111,7 +203,14 @@ interface RatingState {
     score: number,
     fileName?: string | null,
     hearted?: boolean,
+    title?: string | null,
   ) => void;
+  updatePersonalRating: (
+    mediaId: string,
+    patch: { score?: number; hearted?: boolean },
+  ) => void;
+  deletePersonalRating: (mediaId: string) => PersonalEpisodeRating | null;
+  restorePersonalRating: (mediaId: string, entry: PersonalEpisodeRating) => void;
   receivePeerVote: (
     key: string,
     username: string,
@@ -119,6 +218,12 @@ interface RatingState {
     score: number,
     fileName?: string | null,
     hearted?: boolean,
+  ) => void;
+  receivePeerOutroHint: (
+    key: string,
+    startSecs: number,
+    endSecs: number,
+    from: string,
   ) => void;
   replacePersonalRatings: (map: Record<string, PersonalEpisodeRating>) => void;
   mergePersonalRatings: (map: Record<string, PersonalEpisodeRating>) => void;
@@ -142,6 +247,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   myScoreByKey: {},
   myHeartByKey: {},
   mediaIdByKey: {},
+  peerOutroByKey: {},
   personalByMediaId: loadPersonalRatings(),
   partyByMediaId: loadPartyRatings(),
 
@@ -185,7 +291,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
           nextVotes = {
             ...nextVotes,
             [voterKey]: {
-              username: localIdentity.username.trim() || "You",
+              username: localIdentity.username.trim() || (getLocale() === "ar" ? "أنت" : "You"),
               avatarId: localIdentity.avatarId,
               score: savedPersonal.score,
               hearted: Boolean(savedPersonal.hearted),
@@ -228,7 +334,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
     });
   },
 
-  castLocalVote: (key, username, avatarId, score, fileName, hearted) => {
+  castLocalVote: (key, username, avatarId, score, fileName, hearted, title) => {
     const cleanScore = normalizeOptionalRatingScore(score);
     const voterKey = normalizeVoterKey(username);
     const now = Date.now();
@@ -243,7 +349,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       const updatedVotes: Record<string, RatingVoteEntry> = {
         ...existing,
         [voterKey]: {
-          username: username.trim() || "You",
+          username: username.trim() || (getLocale() === "ar" ? "أنت" : "You"),
           avatarId,
           score: cleanScore,
           hearted: nextHearted,
@@ -253,9 +359,23 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       let nextPersonal = s.personalByMediaId;
       let nextParty = s.partyByMediaId;
       if (mediaId) {
+        const prevMeta = s.personalByMediaId[mediaId];
+        const extracted = extractRatingMetadata(title ?? s.activeTitle, fileName ?? s.activeFileName);
+        const mergedEntry: PersonalEpisodeRating = {
+          ...prevMeta,
+          score: cleanScore,
+          hearted: nextHearted,
+          updatedAt: now,
+        };
+        if (extracted.title) mergedEntry.title = extracted.title;
+        if (extracted.fileName) mergedEntry.fileName = extracted.fileName;
+        if (extracted.seriesTitle) mergedEntry.seriesTitle = extracted.seriesTitle;
+        if (extracted.season != null) mergedEntry.season = extracted.season;
+        if (extracted.episode != null) mergedEntry.episode = extracted.episode;
+        if (extracted.mediaKind) mergedEntry.mediaKind = extracted.mediaKind;
         nextPersonal = {
           ...s.personalByMediaId,
-          [mediaId]: { score: cleanScore, hearted: nextHearted, updatedAt: now },
+          [mediaId]: mergedEntry,
         };
         saveJson(PERSONAL_RATINGS_STORAGE_KEY, nextPersonal);
 
@@ -303,7 +423,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       const updatedVotes: Record<string, RatingVoteEntry> = {
         ...existing,
         [voterKey]: {
-          username: username.trim() || "Peer",
+          username: username.trim() || (getLocale() === "ar" ? "عضو" : "Peer"),
           avatarId,
           score: cleanScore,
           hearted: Boolean(hearted),
@@ -335,6 +455,63 @@ export const useRatingStore = create<RatingState>((set, get) => ({
         },
       };
     });
+  },
+
+  updatePersonalRating: (mediaId, patch) => {
+    set((s) => {
+      const existing = s.personalByMediaId[mediaId];
+      if (!existing) return s;
+      const nextEntry: PersonalEpisodeRating = {
+        ...existing,
+        score:
+          patch.score !== undefined
+            ? normalizeOptionalRatingScore(patch.score)
+            : existing.score,
+        hearted: patch.hearted !== undefined ? Boolean(patch.hearted) : existing.hearted,
+        updatedAt: Date.now(),
+      };
+      const nextPersonal = { ...s.personalByMediaId, [mediaId]: nextEntry };
+      saveJson(PERSONAL_RATINGS_STORAGE_KEY, nextPersonal);
+      return { personalByMediaId: nextPersonal };
+    });
+  },
+
+  deletePersonalRating: (mediaId) => {
+    const existing = get().personalByMediaId[mediaId] ?? null;
+    if (!existing) return null;
+    set((s) => {
+      const nextPersonal = { ...s.personalByMediaId };
+      delete nextPersonal[mediaId];
+      saveJson(PERSONAL_RATINGS_STORAGE_KEY, nextPersonal);
+      return { personalByMediaId: nextPersonal };
+    });
+    return existing;
+  },
+
+  restorePersonalRating: (mediaId, entry) => {
+    set((s) => {
+      const nextPersonal = { ...s.personalByMediaId, [mediaId]: entry };
+      saveJson(PERSONAL_RATINGS_STORAGE_KEY, nextPersonal);
+      return { personalByMediaId: nextPersonal };
+    });
+  },
+
+  receivePeerOutroHint: (key, startSecs, endSecs, from) => {
+    if (!key || !Number.isFinite(startSecs) || startSecs < 0 || startSecs > 86_400) return;
+    const cleanEnd =
+      Number.isFinite(endSecs) && endSecs >= 0 && endSecs <= 86_400 ? endSecs : 0;
+    const cleanFrom = (from || "").trim() || (getLocale() === "ar" ? "عضو" : "Peer");
+    set((s) => ({
+      peerOutroByKey: {
+        ...s.peerOutroByKey,
+        [key]: {
+          startSecs,
+          endSecs: cleanEnd,
+          from: cleanFrom,
+          updatedAt: Date.now(),
+        },
+      },
+    }));
   },
 
   replacePersonalRatings: (map) => {
@@ -389,5 +566,6 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       myScoreByKey: {},
       myHeartByKey: {},
       mediaIdByKey: {},
+      peerOutroByKey: {},
     }),
 }));

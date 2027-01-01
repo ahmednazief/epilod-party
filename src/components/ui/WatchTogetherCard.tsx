@@ -1,5 +1,6 @@
 import { memo, useState, type CSSProperties } from "react";
 import { getOrCreateWatcherIdentity } from "../../lib/presence";
+import { useI18n } from "../../i18n";
 import { playSoundCue } from "../../lib/soundEffects";
 import {
   formatWatchTogetherDuration,
@@ -44,6 +45,7 @@ function DuoGreetingStage({
   return (
     <div
       key={replayKey}
+      dir="ltr"
       className={`relative flex items-center justify-center select-none ${
         compact ? "gap-3.5 pt-1.5 pb-0.5" : "gap-8 pt-2 pb-1"
       }`}
@@ -161,6 +163,20 @@ function CelebrationConfetti({ replayKey }: { replayKey: number }) {
   );
 }
 
+function formatArSessions(n: number): string {
+  if (n === 1) return "سهرة واحدة";
+  if (n === 2) return "سهرتان";
+  if (n >= 3 && n <= 10) return `${n} سهرات`;
+  return `${n} سهرة`;
+}
+
+function formatArTitles(n: number): string {
+  if (n === 1) return "عمل واحد";
+  if (n === 2) return "عملان";
+  if (n >= 3 && n <= 10) return `${n} أعمال`;
+  return `${n} عمل`;
+}
+
 export const WatchTogetherCard = memo(function WatchTogetherCard({
   card,
   myName,
@@ -178,6 +194,8 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
   peerAvatarId: AvatarId;
   peerWatcherId?: string | null;
 }) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [replayKey, setReplayKey] = useState(0);
   const resolvedMyWatcherId = myWatcherId ?? getOrCreateWatcherIdentity().watcherId;
   const milestone = getWatchTogetherMilestone(card.totalSeconds);
@@ -192,7 +210,8 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
           setReplayKey((k) => k + 1);
           playSoundCue("duoHighFive");
         }}
-        className="ep-watch-together-card relative w-[252px] max-w-full rounded-[20px] px-3 py-2.5 text-left cursor-pointer block"
+        className="ep-watch-together-card relative w-[252px] max-w-full rounded-[20px] px-3 py-2.5 text-start cursor-pointer block"
+        dir={dir}
       >
         <div className="flex items-center gap-3 min-w-0">
           <div className="shrink-0">
@@ -209,7 +228,7 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
 
           <div className="min-w-0 flex-1">
             <div className="flex items-baseline gap-1.5 flex-wrap">
-              <span className="font-display text-[19px] font-bold tracking-[-0.025em] leading-none text-white num">
+              <span dir="ltr" className="font-display text-[19px] font-bold tracking-[-0.025em] leading-none text-white num">
                 {durationLabel}
               </span>
               <span className="text-[10px] font-medium text-accent-soft/90 truncate">
@@ -217,21 +236,22 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
               </span>
             </div>
 
-            <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-white/85 min-w-0" dir="auto">
+            <div className="mt-1 flex items-center gap-1 text-[11px] font-medium text-white/85 min-w-0">
               <span className="inline-flex items-center gap-[2px] min-w-0">
-                <span className="truncate">{myName}</span>
+                <span dir="auto" className="truncate">{myName}</span>
                 <VerifiedBadge watcherId={resolvedMyWatcherId} username={myName} size="xs" />
               </span>
-              <span className="text-white/35 shrink-0">&amp;</span>
+              <span className="text-white/35 shrink-0">{isAr ? "و" : "&"}</span>
               <span className="inline-flex items-center gap-[2px] min-w-0">
-                <span className="truncate">{peerName}</span>
+                <span dir="auto" className="truncate">{peerName}</span>
                 <VerifiedBadge watcherId={peerWatcherId} username={peerName} size="xs" />
               </span>
             </div>
 
             <div className="mt-0.5 text-[10px] text-white/45 num truncate">
-              {card.sessionsCount} {card.sessionsCount === 1 ? "night" : "nights"} ·{" "}
-              {card.titlesCount} {card.titlesCount === 1 ? "title" : "titles"}
+              {isAr
+                ? `${formatArSessions(card.sessionsCount)} · ${formatArTitles(card.titlesCount)}`
+                : `${card.sessionsCount} ${card.sessionsCount === 1 ? "night" : "nights"} · ${card.titlesCount} ${card.titlesCount === 1 ? "title" : "titles"}`}
             </div>
           </div>
         </div>
@@ -246,6 +266,7 @@ function DurationDisplay({ totalSeconds }: { totalSeconds: number }) {
 
   return (
     <div
+      dir="ltr"
       className="inline-flex items-baseline justify-center gap-2 font-display num select-none"
       aria-label={formatted}
     >
@@ -299,6 +320,8 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
   sharingDisabled: boolean;
   sharedJustNow: boolean;
 }) {
+  const { locale, dir } = useI18n();
+  const isAr = locale === "ar";
   const [replayKey, setReplayKey] = useState(0);
   const [statsOpen, setStatsOpen] = useState(false);
   const leftRgb = resolveAvatarAccentRgb(myAvatarId);
@@ -307,6 +330,7 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
 
   return (
     <div
+      dir={dir}
       style={
         {
           "--duo-left-rgb": leftRgb,
@@ -318,11 +342,18 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
       {/* Top: Time + Milestone */}
       <div className="text-center w-full">
         <DurationDisplay totalSeconds={record.totalSeconds} />
-        <div
-          className="mt-1 flex items-center justify-center gap-1 text-[12px] font-medium text-white/80 min-w-0"
-          dir="auto"
-        >
-          <span className="truncate">You &amp; {peerName}</span>
+        <div className="mt-1 flex items-center justify-center gap-1 text-[12px] font-medium text-white/80 min-w-0">
+          <span className="truncate">
+            {isAr ? (
+              <>
+                أنت و <bdi dir="auto">{peerName}</bdi>
+              </>
+            ) : (
+              <>
+                You &amp; <bdi dir="auto">{peerName}</bdi>
+              </>
+            )}
+          </span>
           <VerifiedBadge watcherId={peerWatcherId} username={peerName} size="xs" />
           <span className="text-white/30">·</span>
           <span className="text-accent-soft/90 shrink-0">{milestone.label}</span>
@@ -337,7 +368,7 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
           playSoundCue("duoHighFive");
         }}
         className="w-full mt-2 rounded-xl py-1 hover:bg-white/[0.03] transition-colors cursor-pointer"
-        title="Tap to high-five!"
+        title={isAr ? "اضغط للتحية!" : "Tap to high-five!"}
       >
         <DuoGreetingStage
           leftAvatarId={myAvatarId}
@@ -360,10 +391,12 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
           >
             <AppChevronIcon
               size={10}
-              direction="right"
-              className={`transition-transform duration-250 ease-[var(--spring-fluid)] ${statsOpen ? "rotate-90" : ""}`}
+              direction={isAr ? "left" : "right"}
+              className={`transition-transform duration-250 ease-[var(--spring-fluid)] ${
+                statsOpen ? (isAr ? "-rotate-90" : "rotate-90") : ""
+              }`}
             />
-            <span>Stats</span>
+            <span>{isAr ? "الإحصائيات" : "Stats"}</span>
           </button>
 
           <span className="h-3 w-px bg-white/[0.12]" aria-hidden="true" />
@@ -375,7 +408,15 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
             className="ep-glass-accent-pill ep-press h-7 px-3.5 rounded-full text-[11.5px] font-medium text-white inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <AppWatchTogetherIcon size={12} className="text-accent-soft shrink-0" />
-            <span>{sharedJustNow ? "Shared!" : "Share moment"}</span>
+            <span>
+              {sharedJustNow
+                ? isAr
+                  ? "تمت المشاركة!"
+                  : "Shared!"
+                : isAr
+                  ? "مشاركة اللحظة"
+                  : "Share moment"}
+            </span>
           </button>
         </div>
 
@@ -386,7 +427,17 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
                 {record.sessionsCount}
               </span>
               <span className="text-[10.5px] text-white/45 mt-0.5">
-                {record.sessionsCount === 1 ? "night" : "nights"}
+                {isAr
+                  ? record.sessionsCount === 1
+                    ? "سهرة"
+                    : record.sessionsCount === 2
+                      ? "سهرتان"
+                      : record.sessionsCount <= 10
+                        ? "سهرات"
+                        : "سهرة"
+                  : record.sessionsCount === 1
+                    ? "night"
+                    : "nights"}
               </span>
             </div>
             <div className="flex flex-col items-center">
@@ -394,16 +445,33 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
                 {record.recentTitleKeys.length}
               </span>
               <span className="text-[10.5px] text-white/45 mt-0.5">
-                {record.recentTitleKeys.length === 1 ? "title" : "titles"}
+                {isAr
+                  ? record.recentTitleKeys.length === 1
+                    ? "عمل"
+                    : record.recentTitleKeys.length === 2
+                      ? "عملان"
+                      : record.recentTitleKeys.length <= 10
+                        ? "أعمال"
+                        : "عمل"
+                  : record.recentTitleKeys.length === 1
+                    ? "title"
+                    : "titles"}
               </span>
             </div>
             <div className="flex flex-col items-center">
-              <span className="font-display text-[15px] font-semibold text-white/95 leading-tight num">
+              <span
+                dir={record.longestSessionSeconds >= 60 ? "ltr" : dir}
+                className="font-display text-[15px] font-semibold text-white/95 leading-tight num"
+              >
                 {record.longestSessionSeconds >= 60
                   ? formatWatchTogetherDuration(record.longestSessionSeconds)
-                  : "<1m"}
+                  : isAr
+                    ? "<1د"
+                    : "<1m"}
               </span>
-              <span className="text-[10.5px] text-white/45 mt-0.5">longest</span>
+              <span className="text-[10.5px] text-white/45 mt-0.5">
+                {isAr ? "الأطول" : "longest"}
+              </span>
             </div>
           </div>
         </AnimatedCollapse>

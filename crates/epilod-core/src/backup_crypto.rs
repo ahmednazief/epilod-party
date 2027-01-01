@@ -34,7 +34,13 @@ pub struct KdfParamsDto {
     pub p: u32,
 }
 
-fn derive_key(passphrase: &str, salt: &[u8; 16], m_kib: u32, t: u32, p: u32) -> Result<[u8; 32], String> {
+fn derive_key(
+    passphrase: &str,
+    salt: &[u8; 16],
+    m_kib: u32,
+    t: u32,
+    p: u32,
+) -> Result<[u8; 32], String> {
     if passphrase.is_empty() {
         return Err("Backup passphrase cannot be empty.".to_string());
     }
@@ -67,9 +73,20 @@ pub fn encrypt_backup_json(
     getrandom::getrandom(&mut nonce_bytes)
         .map_err(|_| "OS CSPRNG failed for backup nonce.".to_string())?;
 
-    let key_bytes = derive_key(passphrase, &salt, ARGON2_M_COST_KIB, ARGON2_T_COST, ARGON2_P_COST)?;
+    let key_bytes = derive_key(
+        passphrase,
+        &salt,
+        ARGON2_M_COST_KIB,
+        ARGON2_T_COST,
+        ARGON2_P_COST,
+    )?;
     let cipher = ChaCha20Poly1305::new(Key::from_slice(&key_bytes));
-    let aad = build_aad(ENCRYPTED_BACKUP_FORMAT, ENCRYPTED_BACKUP_SCHEMA, app_version, created_at);
+    let aad = build_aad(
+        ENCRYPTED_BACKUP_FORMAT,
+        ENCRYPTED_BACKUP_SCHEMA,
+        app_version,
+        created_at,
+    );
     let ciphertext = cipher
         .encrypt(
             Nonce::from_slice(&nonce_bytes),
@@ -250,7 +267,10 @@ fn scan_json_value_end(bytes: &[u8], start: usize) -> Option<usize> {
 }
 
 /// Finds `(entry_start, val_start, val_end, entry_end)` byte offsets for a top-level JSON object key.
-fn find_top_level_field_bounds(json: &str, target_key: &str) -> Option<(usize, usize, usize, usize)> {
+fn find_top_level_field_bounds(
+    json: &str,
+    target_key: &str,
+) -> Option<(usize, usize, usize, usize)> {
     let bytes = json.as_bytes();
     let mut i = 0;
     while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -307,7 +327,8 @@ pub fn insert_top_level_json_field_raw(
     if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
         return Err("Expected JSON object.".to_string());
     }
-    let key_json = serde_json::to_string(key).map_err(|_| "Failed to encode JSON key.".to_string())?;
+    let key_json =
+        serde_json::to_string(key).map_err(|_| "Failed to encode JSON key.".to_string())?;
     let inner = trimmed[1..trimmed.len() - 1].trim_end();
     if inner.is_empty() {
         Ok(format!("{{{key_json}:{raw_value}}}"))
@@ -349,7 +370,10 @@ pub fn remove_top_level_json_field(json: &str, target_key: &str) -> Result<Strin
     Ok(out)
 }
 
-pub fn validate_backup_checksum(plain_envelope_json: &str, expected_checksum: &str) -> Result<(), String> {
+pub fn validate_backup_checksum(
+    plain_envelope_json: &str,
+    expected_checksum: &str,
+) -> Result<(), String> {
     let data_raw = extract_top_level_json_field_raw(plain_envelope_json, "data")
         .ok_or_else(|| "Backup is missing data payload.".to_string())?;
     let compact_data = compact_json_preserve_order(data_raw);
@@ -360,7 +384,9 @@ pub fn validate_backup_checksum(plain_envelope_json: &str, expected_checksum: &s
     Ok(())
 }
 
-pub fn validate_decrypted_backup_envelope(plain_envelope_json: &str) -> Result<serde_json::Value, String> {
+pub fn validate_decrypted_backup_envelope(
+    plain_envelope_json: &str,
+) -> Result<serde_json::Value, String> {
     let val: serde_json::Value = serde_json::from_str(plain_envelope_json)
         .map_err(|_| "Invalid decrypted backup JSON.".to_string())?;
     let obj = val
@@ -443,10 +469,15 @@ mod tests {
         assert!(decrypt_backup_json(&tampered_ct, "correct-horse-battery").is_err());
 
         // Valid encrypted envelope with invalid inner JSON decrypts but fails JSON parse before any commit
-        let bad_inner_enc =
-            encrypt_backup_json("{not-valid-json", "correct-horse-battery", "0.3.2", 1700000000001)
-                .expect("encrypt bad inner");
-        let dec_bad = decrypt_backup_json(&bad_inner_enc, "correct-horse-battery").expect("decrypt");
+        let bad_inner_enc = encrypt_backup_json(
+            "{not-valid-json",
+            "correct-horse-battery",
+            "0.3.2",
+            1700000000001,
+        )
+        .expect("encrypt bad inner");
+        let dec_bad =
+            decrypt_backup_json(&bad_inner_enc, "correct-horse-battery").expect("decrypt");
         assert!(validate_decrypted_backup_envelope(&dec_bad).is_err());
 
         // Valid encrypted envelope with valid structure & non-alphabetical keys + UTF-16 chars + valid FNV-1a checksum
@@ -464,18 +495,24 @@ mod tests {
         let valid_enc =
             encrypt_backup_json(&with_vault, "correct-horse-battery", "0.3.2", 1700000000002)
                 .expect("encrypt valid");
-        let dec_valid = decrypt_backup_json(&valid_enc, "correct-horse-battery").expect("decrypt valid");
+        let dec_valid =
+            decrypt_backup_json(&valid_enc, "correct-horse-battery").expect("decrypt valid");
         assert!(validate_decrypted_backup_envelope(&dec_valid).is_ok());
-        let stripped = remove_top_level_json_field(&dec_valid, "vaultIdentity").expect("strip vault");
+        let stripped =
+            remove_top_level_json_field(&dec_valid, "vaultIdentity").expect("strip vault");
         assert_eq!(stripped, valid_plain);
 
         // Valid AEAD envelope with incorrect FNV-1a checksum MUST be rejected before any commit
         let bad_chk_plain = format!(
             r#"{{"format":"epilod-backup","schema":1,"appVersion":"0.3.2","createdAt":1700000000003,"checksum":"00000000","data":{data_raw}}}"#
         );
-        let bad_chk_enc =
-            encrypt_backup_json(&bad_chk_plain, "correct-horse-battery", "0.3.2", 1700000000003)
-                .expect("encrypt bad chk");
+        let bad_chk_enc = encrypt_backup_json(
+            &bad_chk_plain,
+            "correct-horse-battery",
+            "0.3.2",
+            1700000000003,
+        )
+        .expect("encrypt bad chk");
         let dec_bad_chk =
             decrypt_backup_json(&bad_chk_enc, "correct-horse-battery").expect("decrypt bad chk");
         let err = validate_decrypted_backup_envelope(&dec_bad_chk).unwrap_err();

@@ -18,7 +18,7 @@ import {
   setCachedCleanFreezeFrame,
 } from "./freezeFrameLifecycle.ts";
 import { localToRoomSecs, roomToLocalSecs } from "./sourceAlignment.ts";
-import { resolveRatingWindowStart } from "./ratingWindow.ts";
+import { resolveRatingWindow, resolveRatingWindowStart } from "./ratingWindow.ts";
 
 test("MEDIA-02: failed/rate-limited seek never desynchronizes accepted clientSeekSeq", () => {
   resetClientSeekSeqForTest();
@@ -404,7 +404,7 @@ test("RatingOverlay window aligns with outro start and episode fallback window",
   });
   assert.equal(withOutro, 1199);
 
-  // 2. Fallback on 22m episode (1320s): Math.min(40, Math.round(1320 * 0.035)) = 40s tail -> 1280s
+  // 2. Fallback on 22m episode (1320s): Math.min(40, Math.round(1320 * 0.03)) = 40s tail -> 1280s
   const ep22m = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
@@ -420,11 +420,52 @@ test("RatingOverlay window aligns with outro start and episode fallback window",
   });
   assert.equal(ep45m, 2660);
 
-  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.018) = 130s tail -> 7070s
+  // 4. Fallback on 2h movie (7200s): Math.round(7200 * 0.02) = 144s tail -> 7056s
   const movie2h = resolveRatingWindowStart({
     detectedOutro: null,
     chapters: [],
     durationSecs: 7200,
   });
-  assert.equal(movie2h, 7070);
+  assert.equal(movie2h, 7056);
+
+  // 4b. Confidence metadata + peer outro hint priority
+  assert.deepEqual(
+    resolveRatingWindow({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+    }),
+    { startSecs: 7056, source: "fallback", confirmed: false },
+  );
+  assert.deepEqual(
+    resolveRatingWindow({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+      peerOutroStartSecs: 6850,
+    }),
+    { startSecs: 6849, source: "peer-outro", confirmed: true },
+  );
+
+  // 5. Named movie credits chapter ("End Titles" / Arabic "النهاية")
+  const namedMovie = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [
+      { title: "The End of the Beginning", time: 900 },
+      { title: "End Titles", time: 6500 },
+    ],
+    durationSecs: 7200,
+  });
+  assert.equal(namedMovie, 6499);
+
+  // 6. Unnamed final movie chapter (~8m credits before end)
+  const unnamedMovie = resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [
+      { title: "Chapter 1", time: 0 },
+      { title: "", time: 6720 },
+    ],
+    durationSecs: 7200,
+  });
+  assert.equal(unnamedMovie, 6719);
 });

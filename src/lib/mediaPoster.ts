@@ -48,27 +48,38 @@ function buildCacheKey(cleanQuery: string, kind: PosterMediaKind): string {
   return `${kind}:${cleanQuery.toLowerCase()}`;
 }
 
+let memoryPosterCache: Record<string, CachedPosterRecord> | null = null;
+
 function loadCache(): Record<string, CachedPosterRecord> {
+  if (memoryPosterCache !== null) return memoryPosterCache;
   if (typeof localStorage === "undefined") return {};
   try {
     const raw = localStorage.getItem(POSTER_CACHE_KEY);
-    if (!raw) return {};
+    if (!raw) {
+      memoryPosterCache = {};
+      return memoryPosterCache;
+    }
     const parsed = JSON.parse(raw) as unknown;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, CachedPosterRecord>)
-      : {};
+    memoryPosterCache =
+      parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, CachedPosterRecord>)
+        : {};
+    return memoryPosterCache;
   } catch {
-    return {};
+    memoryPosterCache = {};
+    return memoryPosterCache;
   }
 }
 
 function saveCache(cache: Record<string, CachedPosterRecord>): void {
+  const entries = Object.entries(cache)
+    .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+    .slice(0, MAX_CACHE_ENTRIES);
+  const trimmed = Object.fromEntries(entries);
+  memoryPosterCache = trimmed;
   if (typeof localStorage === "undefined") return;
   try {
-    const entries = Object.entries(cache)
-      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
-      .slice(0, MAX_CACHE_ENTRIES);
-    localStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
+    localStorage.setItem(POSTER_CACHE_KEY, JSON.stringify(trimmed));
   } catch {
     // Ignore storage quota errors
   }
@@ -90,29 +101,79 @@ export function getCachedMediaPoster(
 
 const POSTER_FETCH_TIMEOUT_MS = 8_000;
 
-async function fetchWithTimeout(url: string, timeoutMs = POSTER_FETCH_TIMEOUT_MS): Promise<Response> {
+export interface TvMazeSharedSearchHit {
+  score?: number;
+  show?: {
+    id?: number;
+    name?: string;
+    weight?: number;
+    rating?: { average?: number | null };
+    image?: { medium?: string; original?: string };
+  };
+}
+
+const TVMAZE_SEARCH_CACHE_TTL_MS = 5 * 60_000;
+const TVMAZE_SEARCH_CACHE_MAX = 50;
+const tvMazeSearchResultCache = new Map<string, { at: number; hits: TvMazeSharedSearchHit[] }>();
+const tvMazeSearchInFlight = new Map<string, Promise<TvMazeSharedSearchHit[]>>();
+
+export async function searchTvMazeShows(
+  cleanQuery: string,
+  signal?: AbortSignal,
+): Promise<TvMazeSharedSearchHit[]> {
+  const key = cleanQuery.trim().toLowerCase();
+  if (!key) return [];
+  const cached = tvMazeSearchResultCache.get(key);
+  if (cached && Date.now() - cached.at < TVMAZE_SEARCH_CACHE_TTL_MS) {
+    return cached.hits;
+  }
+  const existing = tvMazeSearchInFlight.get(key);
+  if (existing && !signal) {
+    return existing;
+  }
+  const req = (async () => {
+    const url = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanQuery)}`;
+    const res = await fetchWithTimeout(url, POSTER_FETCH_TIMEOUT_MS, signal);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const hits = (await res.json()) as TvMazeSharedSearchHit[];
+    const safeHits = Array.isArray(hits) ? hits : [];
+    tvMazeSearchResultCache.set(key, { at: Date.now(), hits: safeHits });
+    if (tvMazeSearchResultCache.size > TVMAZE_SEARCH_CACHE_MAX) {
+      const oldestKey = tvMazeSearchResultCache.keys().next().value;
+      if (oldestKey !== undefined) tvMazeSearchResultCache.delete(oldestKey);
+    }
+    return safeHits;
+  })();
+  if (!signal) {
+    tvMazeSearchInFlight.set(key, req);
+    try {
+      return await req;
+    } finally {
+      tvMazeSearchInFlight.delete(key);
+    }
+  }
+  return req;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = POSTER_FETCH_TIMEOUT_MS,
+  signal?: AbortSignal,
+): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onParentAbort = () => controller.abort();
+  signal?.addEventListener("abort", onParentAbort, { once: true });
   try {
     return await fetch(url, { signal: controller.signal });
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onParentAbort);
   }
 }
 
 async function fetchTvMazeSeriesPoster(cleanQuery: string): Promise<string | null> {
-  const url = `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(cleanQuery)}`;
-  const res = await fetchWithTimeout(url);
-  if (!res.ok) return null;
-
-  const hits = (await res.json()) as Array<{
-    score?: number;
-    show?: {
-      name?: string;
-      weight?: number;
-      image?: { medium?: string; original?: string };
-    };
-  }>;
+  const hits = await searchTvMazeShows(cleanQuery).catch(() => null);
   if (!Array.isArray(hits) || hits.length === 0) return null;
 
   const targetNorm = normalizeForMatch(cleanQuery);

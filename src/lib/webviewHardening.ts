@@ -1,3 +1,5 @@
+import { getLocale } from "./localeSafe.ts";
+
 /**
  * Unified display-name and friend-handle codepoint limit so visible names
  * always match their `Name#1234` handle without splitting emoji surrogate pairs.
@@ -39,7 +41,10 @@ export function sanitizeStoredUsername(raw: string): string {
   return Array.from(clean).slice(0, LEGACY_STORED_USERNAME_LIMIT).join("");
 }
 
-export function resolveDisplayNameLabel(username: string, fallback = "Set name"): string {
+export function resolveDisplayNameLabel(
+  username: string,
+  fallback = getLocale() === "ar" ? "اكتب اسمك" : "Set name",
+): string {
   return sanitizeUsername(username) || fallback;
 }
 
@@ -109,9 +114,13 @@ export interface EndpointValidation {
 }
 
 export function validateServerEndpointInput(raw: string): EndpointValidation {
+  const isAr = getLocale() === "ar";
   const clean = sanitizeCustomServerEndpoint(raw);
   if (!clean) {
-    return { ok: false, reason: "Server address cannot be empty." };
+    return {
+      ok: false,
+      reason: isAr ? "لا يمكن ترك عنوان الخادم فارغاً." : "Server address cannot be empty.",
+    };
   }
 
   const wsMatch = /^(wss?):\/\/(.+)$/i.exec(clean);
@@ -119,7 +128,12 @@ export function validateServerEndpointInput(raw: string): EndpointValidation {
     const scheme = wsMatch[1].toLowerCase();
     const rest = wsMatch[2].replace(/\/+$/, "");
     if (!rest || /\s/.test(rest) || rest.includes("@")) {
-      return { ok: false, reason: "Server hostname contains invalid characters." };
+      return {
+        ok: false,
+        reason: isAr
+          ? "اسم مضيف الخادم يحتوي على أحرف غير صالحة."
+          : "Server hostname contains invalid characters.",
+      };
     }
     const lastColon = rest.lastIndexOf(":");
     let host = rest;
@@ -128,19 +142,39 @@ export function validateServerEndpointInput(raw: string): EndpointValidation {
       host = rest.slice(0, lastColon);
       const portStr = rest.slice(lastColon + 1);
       if (!/^\d+$/.test(portStr)) {
-        return { ok: false, reason: "Server port must be a valid number (1–65535)." };
+        return {
+          ok: false,
+          reason: isAr
+            ? "يجب أن يكون منفذ الخادم رقماً صالحاً (1–65535)."
+            : "Server port must be a valid number (1–65535).",
+        };
       }
       const port = Number.parseInt(portStr, 10);
       if (port < 1 || port > 65535) {
-        return { ok: false, reason: "Server port must be between 1 and 65535." };
+        return {
+          ok: false,
+          reason: isAr
+            ? "يجب أن يكون منفذ الخادم بين 1 و65535."
+            : "Server port must be between 1 and 65535.",
+        };
       }
       portSuffix = `:${port}`;
     }
     if (!host || !/^[A-Za-z0-9.-]+$/.test(host) || host.startsWith(".") || host.endsWith(".")) {
-      return { ok: false, reason: "Server hostname contains invalid characters." };
+      return {
+        ok: false,
+        reason: isAr
+          ? "اسم مضيف الخادم يحتوي على أحرف غير صالحة."
+          : "Server hostname contains invalid characters.",
+      };
     }
     if (scheme === "ws" && host.toLowerCase() !== "localhost" && host !== "127.0.0.1") {
-      return { ok: false, reason: "Cloud endpoints must use wss:// (TLS)." };
+      return {
+        ok: false,
+        reason: isAr
+          ? "يجب أن تستخدم الخوادم السحابية بروتوكول wss:// الآمن (TLS)."
+          : "Cloud endpoints must use wss:// (TLS).",
+      };
     }
     return { ok: true, endpoint: `${scheme}://${host}${portSuffix}` };
   }
@@ -153,17 +187,32 @@ export function validateServerEndpointInput(raw: string): EndpointValidation {
     host = clean.slice(0, lastColon);
     const portStr = clean.slice(lastColon + 1);
     if (!/^\d+$/.test(portStr)) {
-      return { ok: false, reason: "Server port must be a valid number (1–65535)." };
+      return {
+        ok: false,
+        reason: isAr
+          ? "يجب أن يكون منفذ الخادم رقماً صالحاً (1–65535)."
+          : "Server port must be a valid number (1–65535).",
+      };
     }
     port = Number.parseInt(portStr, 10);
     if (port < 1 || port > 65535) {
-      return { ok: false, reason: "Server port must be between 1 and 65535." };
+      return {
+        ok: false,
+        reason: isAr
+          ? "يجب أن يكون منفذ الخادم بين 1 و65535."
+          : "Server port must be between 1 and 65535.",
+      };
     }
   }
 
   host = host.replace(/^\[|\]$/g, "");
   if (!host || /[\s@/\\?#]/.test(host)) {
-    return { ok: false, reason: "Server hostname contains invalid characters." };
+    return {
+      ok: false,
+      reason: isAr
+        ? "اسم مضيف الخادم يحتوي على أحرف غير صالحة."
+        : "Server hostname contains invalid characters.",
+    };
   }
 
   const formattedHost = host.includes(":") ? `[${host}]` : host;

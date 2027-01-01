@@ -1,4 +1,5 @@
 import { formatUserError } from "./errors";
+import { getLocale } from "../i18n";
 import { playSoundCue } from "./soundEffects";
 import { resolvePeerVoiceOverride } from "./voicePeerOverrides";
 import {
@@ -146,11 +147,26 @@ export function getActiveVoiceSpeakerNames(
   return names;
 }
 
+let voiceSessionQueue: Promise<unknown> = Promise.resolve();
+
+function serializeVoiceAction<T>(fn: () => Promise<T>): Promise<T> {
+  const run = voiceSessionQueue.then(fn, fn);
+  voiceSessionQueue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 /**
  * Joins room voice chat cleanly with device pre-check, Bluetooth safeguard,
  * and atomic startMuted handoff to the Rust audio backend.
  */
-export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<JoinVoiceOutcome> {
+export function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<JoinVoiceOutcome> {
+  return serializeVoiceAction(() => joinVoiceSessionInner(options));
+}
+
+async function joinVoiceSessionInner(options: JoinVoiceOptions = {}): Promise<JoinVoiceOutcome> {
   const store = useVoiceStore.getState();
   if (!store.voiceEnabled || store.joining || store.joined) {
     return "ignored";
@@ -182,6 +198,8 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
 
     await voiceSetConfig(beforeJoin.toConfigDto());
     beforeJoin.syncAllPeerVolumesToBackend();
+    // Clear stale errors BEFORE voiceJoin so any immediate device error emitted during open is preserved.
+    useVoiceStore.setState({ streamError: null });
     await voiceJoin(listenOnly);
     const afterJoin = useVoiceStore.getState();
     if (!afterJoin.joining || !afterJoin.voiceEnabled || !useAppStore.getState().roomCode) {
@@ -193,6 +211,12 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
       muted: listenOnly,
       deafened: false,
       preDeafenMuted: listenOnly,
+      micTestActive: false,
+      bluetoothHfpDropped: false,
+      speakerLeakDetected: false,
+      localGateOpen: false,
+      localSpeaking: false,
+      speakingPeers: [],
     });
     useVoiceStore.getState().setJoined(true);
     playSoundCue("voiceJoined", { moviePlaying: isMovieActivelyPlaying() });
@@ -201,13 +225,25 @@ export async function joinVoiceSession(options: JoinVoiceOptions = {}): Promise<
     useVoiceStore.getState().setJoining(false);
     useNotificationStore
       .getState()
-      .push("error", formatUserError(err, "Could not start voice chat."));
+      .push(
+        "error",
+        formatUserError(
+          err,
+          getLocale() === "ar"
+            ? "تعذر بدء المحادثة الصوتية."
+            : "Could not start voice chat.",
+        ),
+      );
     return "failed";
   }
 }
 
 /** Leaves the active room voice call and restores player/toast state cleanly. */
-export async function leaveVoiceSession(): Promise<void> {
+export function leaveVoiceSession(): Promise<void> {
+  return serializeVoiceAction(leaveVoiceSessionInner);
+}
+
+async function leaveVoiceSessionInner(): Promise<void> {
   const store = useVoiceStore.getState();
   if (!store.joined && !store.joining) return;
   store.setJoining(false);
@@ -218,6 +254,13 @@ export async function leaveVoiceSession(): Promise<void> {
     deafened: false,
     preDeafenMuted: false,
     pttActive: false,
+    streamStatus: "idle",
+    streamError: null,
+    bluetoothHfpDropped: false,
+    speakerLeakDetected: false,
+    localGateOpen: false,
+    localSpeaking: false,
+    speakingPeers: [],
   });
   useNotificationStore.getState().dismissByTag(VOICE_HEALTH_NOTE_TAG);
   useNotificationStore.getState().dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);

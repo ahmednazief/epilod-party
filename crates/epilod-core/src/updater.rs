@@ -79,6 +79,10 @@ pub struct PatchPackageManifest {
     pub signature: Option<String>,
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReleaseManifest {
@@ -98,6 +102,12 @@ pub struct ReleaseManifest {
     pub signature: Option<String>,
     #[serde(default)]
     pub patch: Option<PatchPackageManifest>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub mandatory: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_required_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mandatory_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1145,6 +1155,9 @@ mod tests {
             file_name: Some("Epilod.Party.Setup.exe".into()),
             signature: None,
             patch: None,
+            mandatory: false,
+            min_required_version: None,
+            mandatory_reason: None,
         };
         let msg = manifest_signing_message(&manifest);
         let (pubkey, sig) = ed25519_sign(&seed, &msg);
@@ -1287,6 +1300,9 @@ mod tests {
             file_name: Some("Epilod.Party.Setup.exe".into()),
             signature: None,
             patch: None,
+            mandatory: false,
+            min_required_version: None,
+            mandatory_reason: None,
         };
 
         let main_msg = manifest_signing_message(&manifest);

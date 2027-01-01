@@ -6,6 +6,7 @@ import {
   type EmojiCategory,
 } from "../../lib/reactions";
 import { useAppStore } from "../../store/useAppStore";
+import { useI18n } from "../../i18n";
 import { AppCloseIcon, AppSearchIcon } from "./AppIcons";
 import { SegmentedTabs } from "./SegmentedTabs";
 
@@ -28,16 +29,33 @@ export interface EmojiPickerTrayProps {
  */
 export const EmojiPickerTray = memo(function EmojiPickerTray({
   onSelectEmoji,
-  categoryAriaLabel = "Emoji category",
+  categoryAriaLabel,
   searchInputId,
   searchInputName,
   gridMaxHeightClass = "max-h-48",
 }: EmojiPickerTrayProps) {
+  const { dir, locale } = useI18n();
+  const isAr = locale === "ar";
+  const resolvedCategoryAriaLabel = categoryAriaLabel ?? (isAr ? "فئة الإيموجي" : "Emoji category");
   const recentEmojis = useAppStore((s) => s.recentEmojis);
   const reactionPresets = useAppStore((s) => s.reactionPresets);
 
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<"all" | EmojiCategory>("all");
+
+  const localizedCategoryTabs = useMemo(() => {
+    const arLabels: Record<string, string> = {
+      all: "الكل",
+      faces: "وجوه",
+      hype: "حماس",
+      cinema: "سينما",
+      hands: "إشارات",
+    };
+    return EMOJI_CATEGORY_TABS.map((tab) => ({
+      ...tab,
+      label: isAr ? (arLabels[tab.value] ?? tab.label) : tab.label,
+    }));
+  }, [isAr]);
 
   const filteredItems = useMemo(() => {
     const q = query.trim();
@@ -48,7 +66,7 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
       for (const e of recentEmojis) {
         if (!seen.has(e)) {
           seen.add(e);
-          merged.push({ emoji: e, name: "Recent" });
+          merged.push({ emoji: e, name: isAr ? "الأخيرة" : "Recent" });
         }
       }
       for (const emoji of reactionPresets) {
@@ -66,7 +84,7 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
       return merged;
     }
     return catalogHits.map((item) => ({ emoji: item.emoji, name: item.name }));
-  }, [category, query, recentEmojis, reactionPresets]);
+  }, [category, query, recentEmojis, reactionPresets, isAr]);
 
   const customEmoji = useMemo(() => {
     const trimmed = query.trim();
@@ -75,7 +93,7 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
   }, [query, filteredItems]);
 
   return (
-    <div className="space-y-2">
+    <div dir={dir} className="space-y-2">
       <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/25">
         <AppSearchIcon size={12} className="text-muted shrink-0" />
         <input
@@ -85,14 +103,14 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
           dir="auto"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search emoji (e.g. gun, مسدس, fire)…"
+          placeholder={isAr ? "ابحث عن إيموجي…" : "Search emoji…"}
           className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
         />
         {query && (
           <button
             type="button"
             onClick={() => setQuery("")}
-            aria-label="Clear emoji search"
+            aria-label={isAr ? "مسح البحث" : "Clear emoji search"}
             className="text-muted hover:text-white cursor-pointer"
           >
             <AppCloseIcon size={11} />
@@ -100,11 +118,11 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
         )}
       </div>
       <SegmentedTabs
-        ariaLabel={categoryAriaLabel}
+        ariaLabel={resolvedCategoryAriaLabel}
         size="xs"
         fullWidth
         value={category}
-        items={EMOJI_CATEGORY_TABS}
+        items={localizedCategoryTabs}
         onChange={setCategory}
       />
       {customEmoji && (
@@ -113,11 +131,11 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
           onClick={() => onSelectEmoji(customEmoji)}
           className="ep-glass-primary-pill ep-press w-full h-8 px-3 rounded-full flex items-center justify-between text-[11.5px] font-medium text-white cursor-pointer"
         >
-          <span>Insert custom emoji</span>
+          <span>{isAr ? "إدراج إيموجي مخصص" : "Insert custom emoji"}</span>
           <span className="text-base leading-none">{customEmoji}</span>
         </button>
       )}
-      <div className={`ep-menu-scroll ep-chat-feed-mask ${gridMaxHeightClass} overflow-y-auto overflow-x-hidden pr-0.5 py-0.5`}>
+      <div className={`ep-menu-scroll ep-chat-feed-mask ${gridMaxHeightClass} overflow-y-auto overflow-x-hidden pe-0.5 py-0.5`}>
         {filteredItems.length > 0 ? (
           <div className="grid grid-cols-8 gap-1">
             {filteredItems.map((item) => (
@@ -135,7 +153,9 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
           </div>
         ) : (
           <div className="py-4 text-center text-[11px] text-muted">
-            No matching emojis — paste any emoji above (Win + .)
+            {isAr
+              ? <>لا توجد نتائج — الصق أي إيموجي مباشرة (<span dir="ltr" className="inline-block">Win + .</span>)</>
+              : "No matching emojis — paste any emoji above (Win + .)"}
           </div>
         )}
       </div>

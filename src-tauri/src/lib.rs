@@ -6,25 +6,43 @@ pub mod job_object;
 
 #[cfg(windows)]
 pub mod cloud_sync;
+pub mod discord_rpc;
 #[cfg(windows)]
 pub mod intro;
 #[cfg(windows)]
 pub mod media_library;
 #[cfg(windows)]
 pub mod mpv;
+pub mod oauth;
 #[cfg(windows)]
 pub mod p2p;
 #[cfg(windows)]
+pub mod power;
+#[cfg(windows)]
 pub mod presence;
-pub mod oauth;
+#[cfg(windows)]
+pub mod screenshot;
 #[cfg(windows)]
 pub mod sparse_align;
 pub mod storage;
+#[cfg(all(test, windows))]
+mod stream_e2e;
+#[cfg(windows)]
+pub mod stream_host;
+#[cfg(windows)]
+pub mod stream_shaders;
+#[cfg(all(test, windows))]
+mod stream_soak;
+#[cfg(windows)]
+pub mod stream_subtitles;
+#[cfg(windows)]
+pub mod stream_viewer;
 #[cfg(windows)]
 pub mod subtitles;
 #[cfg(windows)]
 pub mod syncplay;
 pub mod thumbnails;
+pub mod tray;
 #[cfg(windows)]
 pub mod turn;
 #[cfg(windows)]
@@ -216,8 +234,9 @@ mod windows_app {
     use crate::syncplay::{LocalFileMeta, SyncCommand, SyncController};
     use epilod_core::logging::{LogLevel, LogsSnapshot, RingLogger};
     use epilod_core::mpv_ipc::{
-        loadfile_cmd, set_aid_cmd, set_aspect_mode_cmds, set_audio_delay_cmd,
-        set_dialogue_boost_cmd, set_loop_cmd, set_mute_cmd, set_pause_cmd,
+        loadfile_cmd, reset_p2p_stream_mpv_props_cmds, set_aid_cmd, set_aspect_mode_cmds,
+        set_audio_delay_cmd, set_dialogue_boost_cmd, set_loop_cmd, set_mute_cmd,
+        set_p2p_cinema_restore_cmds, set_p2p_stream_mpv_props_cmds, set_pause_cmd,
         set_secondary_sub_delay_cmd, set_secondary_sub_pos_cmd, set_secondary_sub_track_cmd,
         set_sid_cmd, set_speed_cmd, set_sub_delay_cmd, set_sub_style_cmds_with_bold,
         set_video_margin_left_cmd, set_video_margin_right_cmd, set_volume_cmd, show_osd_text_cmd,
@@ -227,7 +246,6 @@ mod windows_app {
         sanitize_chat_id, sanitize_shared_subtitle_ext, sanitize_shared_subtitle_name,
         MAX_SHARED_SUBTITLE_BYTES,
     };
-    use epilod_core::room_code::BACKUP_ENDPOINT;
     use epilod_core::subtitle_sync::{
         contains_arabic, decode_subtitle_bytes_with_hint, fix_rtl_subtitles, SubtitleEncodingHint,
     };
@@ -282,6 +300,28 @@ mod windows_app {
         pub network_policy: Arc<NetworkSharePolicy>,
         pub updater: Arc<crate::updater::UpdaterState>,
         pub oauth: Arc<crate::oauth::OAuthLoopbackState>,
+        pub discord_rpc: Arc<crate::discord_rpc::DiscordRpcManager>,
+        pub minimize_to_tray: Arc<AtomicBool>,
+        pub force_quit: Arc<AtomicBool>,
+        pub start_maximized: Arc<AtomicBool>,
+        pub tray: crate::tray::TrayState,
+        pub stream_host: Arc<crate::stream_host::StreamHostController>,
+        pub stream_viewer: Arc<crate::stream_viewer::StreamViewerController>,
+    }
+
+    fn reset_p2p_stream_props(mpv: &MpvController) {
+        let first_req = mpv.next_request_id();
+        for _ in 0..5 {
+            let _ = mpv.next_request_id();
+        }
+        for cmd in reset_p2p_stream_mpv_props_cmds(first_req) {
+            let _ = mpv.send_command(cmd);
+        }
+        let restore_req = mpv.next_request_id();
+        let _ = mpv.next_request_id();
+        for cmd in set_p2p_cinema_restore_cmds(restore_req, false) {
+            let _ = mpv.send_command(cmd);
+        }
     }
 
     fn log_backend(state: &AppState, level: LogLevel, target: &str, code: Option<&str>, msg: &str) {
@@ -407,6 +447,8 @@ mod windows_app {
         state.autosync.cancel();
         state.intro_detect.cancel();
         let _load_guard = state.mpv.acquire_load_lock().await;
+        state.stream_viewer.stop().await;
+        reset_p2p_stream_props(&state.mpv);
         let req = state.mpv.next_request_id();
         let gen = state
             .mpv
@@ -449,9 +491,61 @@ mod windows_app {
     ) -> Result<u64, String> {
         let valid_url =
             epilod_core::validation::validate_stream_url(&url).map_err(|e| e.to_string())?;
+        // DEF-025: Resolve stream host and block private/loopback/CGNAT/link-local IPs
+        {
+            let after_scheme = valid_url
+                .split_once("://")
+                .map(|(_, rest)| rest)
+                .unwrap_or("");
+            let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+            let host_port = authority.rsplit('@').next().unwrap_or("");
+            let default_port: u16 =
+                if valid_url.starts_with("https://") || valid_url.starts_with("wss://") {
+                    443
+                } else {
+                    80
+                };
+            let (host, port) = if host_port.starts_with('[') {
+                if let Some(end) = host_port.find(']') {
+                    let h = &host_port[1..end];
+                    let p = host_port[end + 1..]
+                        .strip_prefix(':')
+                        .and_then(|s| s.parse::<u16>().ok())
+                        .unwrap_or(default_port);
+                    (h.to_string(), p)
+                } else {
+                    return Err("Invalid stream URL host.".to_string());
+                }
+            } else if let Some((h, p_str)) = host_port.rsplit_once(':') {
+                let p = p_str.parse::<u16>().unwrap_or(default_port);
+                (h.to_string(), p)
+            } else {
+                (host_port.to_string(), default_port)
+            };
+            if host.is_empty() {
+                return Err("Invalid stream URL host.".to_string());
+            }
+            let addrs: Vec<std::net::SocketAddr> = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::net::lookup_host((host.as_str(), port)),
+            )
+            .await
+            .map_err(|_| "Timed out resolving stream host.".to_string())?
+            .map_err(|e| format!("Failed resolving stream host: {e}"))?
+            .collect();
+            if addrs.is_empty()
+                || addrs
+                    .iter()
+                    .any(|a| crate::dm_extras::is_private_or_disallowed_ip(a.ip()))
+            {
+                return Err("Blocked stream URL resolving to a non-public IP address.".to_string());
+            }
+        }
         state.autosync.cancel();
         state.intro_detect.cancel();
         let _load_guard = state.mpv.acquire_load_lock().await;
+        state.stream_viewer.stop().await;
+        reset_p2p_stream_props(&state.mpv);
         let req = state.mpv.next_request_id();
         let gen = state
             .mpv
@@ -484,21 +578,601 @@ mod windows_app {
 
     #[tauri::command]
     async fn mpv_seek(
+        app: AppHandle,
         state: State<'_, AppState>,
         seconds: f64,
         preview: Option<bool>,
         client_seek_seq: Option<u64>,
     ) -> Result<(), String> {
         check_rate(&state, "mpv_transport", 40, Duration::from_secs(2))?;
+        if state.stream_viewer.is_p2p_viewer() && !state.stream_viewer.is_buffered(seconds).await {
+            if preview.unwrap_or(false) {
+                state.mpv.note_client_seek_seq(client_seek_seq);
+                return Ok(());
+            }
+            let target_secs = seconds.max(0.0);
+            state.mpv.note_client_seek_seq(client_seek_seq);
+            state.stream_viewer.set_playhead_secs(target_secs).await;
+            state.stream_viewer.notify_urgent_seek(target_secs);
+            let load_id = state.mpv.current_load_identity();
+            let _ = state.mpv.apply_sync_pause_for_identity(&app, true, load_id);
+            let _ = app.emit(
+                "stream://big-seek-start",
+                serde_json::json!({ "targetSecs": target_secs }),
+            );
+            return Ok(());
+        }
         state
             .mpv
             .dispatch_seek(seconds, preview.unwrap_or(false), client_seek_seq)
     }
 
     #[tauri::command]
+    async fn mpv_load_p2p_stream(
+        state: State<'_, AppState>,
+        session_id: String,
+        epoch: u16,
+        start_secs: f64,
+        is_epoch_reload: bool,
+        frontend_gen: Option<u64>,
+    ) -> Result<u64, String> {
+        check_rate(&state, "p2p_stream_load", 16, Duration::from_secs(4))?;
+        let Some((port, token, _cur_url, epoch_start_secs)) =
+            state.stream_viewer.active_session_info(&session_id).await
+        else {
+            return Err("No matching active P2P stream viewer session.".to_string());
+        };
+        let url = format!("http://127.0.0.1:{port}/{epoch}/stream.m3u8");
+        let safe_start = epilod_core::fmp4::safe_mpv_epoch_start_secs(start_secs, epoch_start_secs);
+        state.stream_viewer.set_playhead_secs(safe_start).await;
+        if is_epoch_reload {
+            state.stream_viewer.cancel_stale_long_polls().await;
+        }
+
+        state.autosync.cancel();
+        state.intro_detect.cancel();
+        let _load_guard = state.mpv.acquire_load_lock().await;
+        let first_req = state.mpv.next_request_id();
+        for _ in 0..5 {
+            let _ = state.mpv.next_request_id();
+        }
+        // Set mpv v0.42.0 stream options under `_load_guard`. Do NOT reset `start` immediately
+        // after async `loadfile`; it resets on `mpv_load`, `mpv_load_stream_url`, or `mpv_stop`.
+        for cmd in set_p2p_stream_mpv_props_cmds(first_req, &token, safe_start) {
+            let _ = state.mpv.send_command(cmd);
+        }
+        if !is_epoch_reload {
+            let pause_req = state.mpv.next_request_id();
+            let _ = state.mpv.send_command(set_pause_cmd(pause_req, true));
+        }
+
+        let req = state.mpv.next_request_id();
+        let gen = state
+            .mpv
+            .prepare_for_load_with_req_and_frontend_gen(Some(req), frontend_gen);
+        state.mpv.seed_snapshot_position(safe_start);
+        if !is_epoch_reload {
+            state.mpv.set_media_loaded(false);
+        }
+        if let Err(e) = state.mpv.send_command(loadfile_cmd(req, &url)) {
+            state.mpv.cancel_pending_load_req(req);
+            if !is_epoch_reload {
+                state.mpv.set_media_loaded(false);
+            }
+            state.mpv.clear_loading_flag();
+            return Err(e);
+        }
+        if !is_epoch_reload {
+            state.sync.set_local_media_path(None);
+        }
+        Ok(gen)
+    }
+
+    #[tauri::command]
+    async fn stream_probe_encoders(
+        app: AppHandle,
+        state: State<'_, AppState>,
+    ) -> Result<crate::stream_host::EncoderProbeResult, String> {
+        check_rate(&state, "p2p_stream_probe_enc", 8, Duration::from_secs(10))?;
+        let ffmpeg = crate::mpv::process::resolve_ffmpeg_exe(&app)
+            .ok_or_else(|| "ffmpeg.exe not found in bundled resources.".to_string())?;
+        Ok(crate::stream_host::probe_encoders_cached(&ffmpeg).await)
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct LocalLoopbackStreamInfo {
+        session_id: String,
+        epoch: u16,
+        port: u16,
+    }
+
+    #[tauri::command]
+    async fn stream_local_loopback_start(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        file_path: String,
+        target_kbps: u32,
+        max_height: u32,
+        audio_ff_index: Option<u32>,
+    ) -> Result<LocalLoopbackStreamInfo, String> {
+        check_rate(&state, "p2p_stream_loopback", 8, Duration::from_secs(10))?;
+        let opts = state.network_policy.options();
+        let valid_path = tokio::task::spawn_blocking(move || {
+            validate_existing_local_file_with_options(&file_path, opts).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("Failed validating stream source path: {e}"))??;
+        let ffmpeg = crate::mpv::process::resolve_ffmpeg_exe(&app)
+            .ok_or_else(|| "ffmpeg.exe not found in bundled resources.".to_string())?;
+        let (session_id, epoch, port, _url) = state
+            .stream_host
+            .start_local_loopback(
+                ffmpeg,
+                valid_path,
+                target_kbps,
+                max_height,
+                audio_ff_index,
+                Arc::clone(&state.stream_viewer),
+            )
+            .await?;
+        Ok(LocalLoopbackStreamInfo {
+            session_id,
+            epoch,
+            port,
+        })
+    }
+
+    #[tauri::command]
+    async fn stream_local_loopback_seek(
+        state: State<'_, AppState>,
+        target_secs: f64,
+    ) -> Result<(u16, f64), String> {
+        check_rate(
+            &state,
+            "p2p_stream_loopback_seek",
+            12,
+            Duration::from_secs(5),
+        )?;
+        state
+            .stream_host
+            .seek_local_loopback(target_secs, Arc::clone(&state.stream_viewer))
+            .await
+    }
+
+    #[tauri::command]
+    async fn stream_local_loopback_stop(state: State<'_, AppState>) -> Result<(), String> {
+        check_rate(
+            &state,
+            "p2p_stream_loopback_stop",
+            12,
+            Duration::from_secs(5),
+        )?;
+        state.stream_host.stop().await;
+        state.stream_viewer.stop().await;
+        reset_p2p_stream_props(&state.mpv);
+        Ok(())
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StreamHostStartDto {
+        session_id: String,
+        mode: String,
+        duration_secs: Option<f64>,
+        seg_duration_ms: u32,
+        has_hdr: bool,
+        epoch: u16,
+        port: u16,
+        url: String,
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_host_start(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        file_path: String,
+        target_kbps: Option<u32>,
+        max_height: Option<u32>,
+        audio_ff_index: Option<u32>,
+        replace: Option<bool>,
+        start_secs: Option<f64>,
+    ) -> Result<StreamHostStartDto, String> {
+        check_rate(&state, "p2p_stream_host_start", 16, Duration::from_secs(10))?;
+        let validated =
+            validate_existing_local_file_with_options(&file_path, state.network_policy.options())
+                .map_err(|e| e.to_string())?;
+        let media_name = validated
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Stream")
+            .to_string();
+        let ffmpeg_exe = crate::mpv::process::resolve_ffmpeg_exe(&app)
+            .ok_or_else(|| "ffmpeg.exe not found in application resources".to_string())?;
+        let bitrate = target_kbps.unwrap_or(750).clamp(64, 8_000);
+        let max_h = max_height.unwrap_or(720).clamp(240, 1080);
+        let resolved_start = start_secs
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or_else(|| state.mpv.snapshot().position.max(0.0));
+        // Production P2P host watches its own local file, so pass `viewer = None` (zero redundant 120 MiB buffer).
+        state.stream_host.set_app_handle(app.clone());
+        let (session_id, mode, duration_secs, seg_duration_ms, has_hdr, epoch, port, url) = state
+            .stream_host
+            .start_p2p_stream(
+                ffmpeg_exe,
+                validated,
+                bitrate,
+                max_h,
+                audio_ff_index,
+                resolved_start,
+                None,
+            )
+            .await?;
+        let (start_seg_idx, aligned_start_secs) =
+            match state.stream_host.active_aligned_start().await {
+                Some((idx, secs)) => (Some(idx), Some(secs)),
+                None => (None, None),
+            };
+        let info = epilod_core::cloud_sync::CloudStreamInfo {
+            session_id: session_id.clone(),
+            host_username: String::new(),
+            mode: mode.clone(),
+            media_name,
+            duration_secs,
+            seg_duration_ms: Some(seg_duration_ms),
+            size_hash: None,
+            bitrate_kbps: Some(bitrate),
+            has_hdr,
+            start_seg_idx,
+            aligned_start_secs,
+        };
+        state.sync.stream_start(info, replace.unwrap_or(false));
+        Ok(StreamHostStartDto {
+            session_id,
+            mode,
+            duration_secs,
+            seg_duration_ms,
+            has_hdr,
+            epoch,
+            port,
+            url,
+        })
+    }
+
+    #[tauri::command]
+    async fn stream_host_stop(state: State<'_, AppState>) -> Result<(), String> {
+        check_rate(&state, "p2p_stream_host_stop", 16, Duration::from_secs(10))?;
+        if let Some(sid) = state.stream_host.active_session_id().await {
+            state.sync.stream_stop(sid);
+        }
+        state.stream_host.stop().await;
+        if state.stream_viewer.is_p2p_viewer() {
+            state.stream_viewer.stop().await;
+            reset_p2p_stream_props(&state.mpv);
+        }
+        Ok(())
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StreamViewerJoinDto {
+        session_id: String,
+        port: u16,
+        url: String,
+        epoch: u16,
+        start_secs: f64,
+    }
+
+    #[tauri::command]
+    #[allow(clippy::too_many_arguments)]
+    async fn stream_viewer_join(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        session_id: String,
+        host_username: String,
+        media_name: String,
+        duration_secs: Option<f64>,
+        seg_duration_ms: Option<u32>,
+        start_secs: Option<f64>,
+        start_seg_idx: Option<u32>,
+        aligned_start_secs: Option<f64>,
+    ) -> Result<StreamViewerJoinDto, String> {
+        check_rate(
+            &state,
+            "p2p_stream_viewer_join",
+            12,
+            Duration::from_secs(10),
+        )?;
+        let clean_sid = session_id.trim().to_ascii_lowercase();
+        if clean_sid.len() < 16 || !clean_sid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("Invalid stream session ID".to_string());
+        }
+        let aligned_start = match (start_seg_idx, aligned_start_secs) {
+            (None, None) => None,
+            (Some(idx), Some(secs)) if secs.is_finite() && secs >= 0.0 => Some((idx, secs)),
+            (Some(_), Some(_)) => return Err("Invalid aligned_start_secs".to_string()),
+            _ => return Err("Partial stream alignment metadata".to_string()),
+        };
+        let (port, _token, url, epoch, settled_start_secs) = if aligned_start.is_some() {
+            state
+                .stream_viewer
+                .start_p2p_viewer_aligned(
+                    clean_sid.clone(),
+                    host_username,
+                    duration_secs,
+                    seg_duration_ms,
+                    Some(app),
+                    start_secs,
+                    aligned_start,
+                )
+                .await?
+        } else {
+            state
+                .stream_viewer
+                .start_p2p_viewer(
+                    clean_sid.clone(),
+                    host_username,
+                    duration_secs,
+                    seg_duration_ms,
+                    Some(app),
+                    start_secs,
+                )
+                .await?
+        };
+        state.sync.reset_for_new_file();
+        state.sync.set_local_file(Some(LocalFileMeta {
+            name: media_name,
+            size_bytes: None,
+            duration_secs: duration_secs.unwrap_or(0.0).max(0.0),
+            hash_identity: false,
+            is_stream_viewer: true,
+        }));
+        Ok(StreamViewerJoinDto {
+            session_id: clean_sid,
+            port,
+            url,
+            epoch,
+            start_secs: settled_start_secs,
+        })
+    }
+
+    #[tauri::command]
+    async fn stream_viewer_leave(state: State<'_, AppState>) -> Result<(), String> {
+        check_rate(
+            &state,
+            "p2p_stream_viewer_leave",
+            16,
+            Duration::from_secs(10),
+        )?;
+        state.stream_viewer.stop().await;
+        state.sync.set_local_file(None);
+        reset_p2p_stream_props(&state.mpv);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn stream_request_from_host(state: State<'_, AppState>) -> Result<(), String> {
+        check_rate(&state, "p2p_stream_req", 1, Duration::from_secs(30))?;
+        state.sync.stream_request();
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn stream_set_data_mode(state: State<'_, AppState>, mode: String) -> Result<(), String> {
+        check_rate(&state, "p2p_stream_data_mode", 24, Duration::from_secs(10))?;
+        let parsed = epilod_core::p2p_stream::SwarmDataMode::from_wire(&mode);
+        state.stream_host.set_data_mode_and_adapt(parsed).await;
+        state.stream_viewer.set_data_mode(parsed);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn stream_set_quality_priority(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        check_rate(
+            &state,
+            "p2p_stream_quality_priority",
+            24,
+            Duration::from_secs(10),
+        )?;
+        state.stream_host.set_quality_priority(enabled);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn stream_get_swarm_stats(
+        state: State<'_, AppState>,
+    ) -> Result<crate::stream_host::StreamSwarmStatsDto, String> {
+        if state.stream_host.is_hosting() {
+            Ok(state.stream_host.swarm_stats_snapshot())
+        } else {
+            Ok(state.stream_viewer.swarm_stats_snapshot().await)
+        }
+    }
+
+    #[tauri::command]
+    async fn stream_probe_upload(
+        state: State<'_, AppState>,
+        data_saver: Option<bool>,
+    ) -> Result<crate::stream_host::StreamUploadProbeDto, String> {
+        check_rate(
+            &state,
+            "p2p_stream_probe_upload",
+            16,
+            Duration::from_secs(10),
+        )?;
+        Ok(state
+            .stream_host
+            .probe_upload(data_saver.unwrap_or(false))
+            .await)
+    }
+
+    #[tauri::command]
+    fn mpv_set_stream_cinema_restore(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let first_req = state.mpv.next_request_id();
+        for _ in 0..(if enabled { 2 } else { 1 }) {
+            let _ = state.mpv.next_request_id();
+        }
+        for cmd in set_p2p_cinema_restore_cmds(first_req, enabled) {
+            state.mpv.send_command(cmd)?;
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn mpv_set_stream_shaders(
+        state: State<'_, AppState>,
+        cas_fsr: bool,
+        anime4k: bool,
+    ) -> Result<Vec<String>, String> {
+        check_rate(&state, "p2p_stream_shaders", 20, Duration::from_secs(4))?;
+        let paths = crate::stream_shaders::ensure_stream_shader_paths(cas_fsr, anime4k)?;
+        let req = state.mpv.next_request_id();
+        state
+            .mpv
+            .send_command(epilod_core::mpv_ipc::set_glsl_shaders_cmd(req, &paths))?;
+        Ok(paths)
+    }
+
+    #[tauri::command]
+    async fn mpv_set_hwdec(state: State<'_, AppState>, mode: String) -> Result<(), String> {
+        check_rate(&state, "p2p_stream_hwdec", 20, Duration::from_secs(4))?;
+        let safe_mode = match mode.as_str() {
+            "auto" | "auto-safe" | "d3d11va" | "no" => mode.as_str(),
+            _ => return Err("Unsupported hwdec mode.".to_string()),
+        };
+        let req = state.mpv.next_request_id();
+        state
+            .mpv
+            .send_command(epilod_core::mpv_ipc::set_hwdec_cmd(req, safe_mode))
+    }
+
+    #[tauri::command]
+    async fn stream_viewer_set_audio_only(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        check_rate(&state, "p2p_stream_audio_only", 12, Duration::from_secs(10))?;
+        state.stream_viewer.set_audio_only_mode(enabled).await
+    }
+
+    #[tauri::command]
+    async fn stream_viewer_request_quality(
+        state: State<'_, AppState>,
+        target_kbps: u16,
+        max_height: u16,
+    ) -> Result<(), String> {
+        check_rate(
+            &state,
+            "p2p_stream_quality_req",
+            12,
+            Duration::from_secs(10),
+        )?;
+        state
+            .stream_viewer
+            .request_quality(target_kbps, max_height)
+            .await
+    }
+
+    #[tauri::command]
+    async fn stream_host_set_quality(
+        state: State<'_, AppState>,
+        target_kbps: u32,
+        max_height: u32,
+    ) -> Result<bool, String> {
+        check_rate(
+            &state,
+            "p2p_stream_host_quality",
+            12,
+            Duration::from_secs(10),
+        )?;
+        state
+            .stream_host
+            .set_manual_quality(target_kbps, max_height)
+            .await
+    }
+
+    #[tauri::command]
+    async fn stream_host_set_audio_only_branch(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<bool, String> {
+        check_rate(
+            &state,
+            "p2p_stream_audio_branch",
+            12,
+            Duration::from_secs(10),
+        )?;
+        state.stream_host.set_audio_only_branch(enabled, None).await
+    }
+
+    #[tauri::command]
+    async fn stream_extract_embedded_subtitles(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        file_path: String,
+    ) -> Result<Vec<crate::stream_subtitles::ExtractedSubtitleDto>, String> {
+        check_rate(&state, "p2p_stream_subs", 8, Duration::from_secs(15))?;
+        let opts = state.network_policy.options();
+        let valid_path = tokio::task::spawn_blocking(move || {
+            validate_existing_local_file_with_options(&file_path, opts).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("Failed validating subtitle source path: {e}"))??;
+        let ffmpeg = crate::mpv::process::resolve_ffmpeg_exe(&app)
+            .ok_or_else(|| "ffmpeg.exe not found in bundled resources.".to_string())?;
+        let out_dir = crate::stream_shaders::stream_cache_dir().join("subs");
+        Ok(
+            crate::stream_subtitles::extract_embedded_text_subtitles(
+                &ffmpeg,
+                &valid_path,
+                &out_dir,
+            )
+            .await,
+        )
+    }
+
+    #[tauri::command]
+    async fn stream_prewarm_next(
+        app: AppHandle,
+        state: State<'_, AppState>,
+        file_path: String,
+        target_kbps: Option<u32>,
+    ) -> Result<crate::stream_host::StreamPrewarmDto, String> {
+        check_rate(&state, "p2p_stream_prewarm", 8, Duration::from_secs(15))?;
+        let opts = state.network_policy.options();
+        let valid_path = tokio::task::spawn_blocking(move || {
+            validate_existing_local_file_with_options(&file_path, opts).map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| format!("Failed validating pre-warm source path: {e}"))??;
+        let ffmpeg = crate::mpv::process::resolve_ffmpeg_exe(&app)
+            .ok_or_else(|| "ffmpeg.exe not found in bundled resources.".to_string())?;
+        let kbps = target_kbps.unwrap_or(750).clamp(120, 8_000);
+        Ok(state
+            .stream_host
+            .prewarm_next_episode(ffmpeg, valid_path, kbps)
+            .await)
+    }
+
+    #[tauri::command]
     async fn mpv_stop(state: State<'_, AppState>) -> Result<(), String> {
         state.autosync.cancel();
         state.intro_detect.cancel();
+        if let Some(sid) = state.stream_host.active_session_id().await {
+            state.sync.stream_stop(sid);
+            state.stream_host.stop().await;
+        }
+        let _load_guard = state.mpv.acquire_load_lock().await;
+        state.stream_viewer.stop().await;
+        reset_p2p_stream_props(&state.mpv);
+        drop(_load_guard);
         state.mpv.stop_and_clear().await;
         Ok(())
     }
@@ -1048,6 +1722,13 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn network_is_metered() -> bool {
+        tokio::task::spawn_blocking(crate::power::is_connection_metered_blocking)
+            .await
+            .unwrap_or(false)
+    }
+
+    #[tauri::command]
     async fn window_drag_from_maximized(window: WebviewWindow) -> Result<(), String> {
         use std::sync::mpsc;
         use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -1216,6 +1897,52 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn sync_set_room_lock(state: State<'_, AppState>, locked: bool) -> Result<(), String> {
+        check_rate(&state, "sync_admin", 12, Duration::from_secs(5))?;
+        state.sync.set_room_lock(locked).await
+    }
+
+    #[tauri::command]
+    async fn sync_kick_peer(state: State<'_, AppState>, username: String) -> Result<(), String> {
+        check_rate(&state, "sync_admin", 10, Duration::from_secs(10))?;
+        let trimmed = username.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            return Err("Invalid participant username.".to_string());
+        }
+        state.sync.kick_peer(trimmed.to_string()).await
+    }
+
+    #[tauri::command]
+    async fn sync_host_mute_peer(
+        state: State<'_, AppState>,
+        username: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_admin", 12, Duration::from_secs(5))?;
+        let trimmed = username.trim();
+        if trimmed.is_empty() || trimmed.len() > 64 {
+            return Err("Invalid participant username.".to_string());
+        }
+        state.sync.host_mute_peer(trimmed.to_string()).await
+    }
+
+    #[tauri::command]
+    async fn sync_push_sub_delay(
+        state: State<'_, AppState>,
+        delay_secs: f64,
+        file_key: String,
+        sub_file_name: String,
+        from_magic_sync: bool,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_sub_delay", 6, Duration::from_secs(15))?;
+        let clean_key: String = file_key.trim().chars().take(128).collect();
+        let clean_sub: String = sub_file_name.trim().chars().take(160).collect();
+        state
+            .sync
+            .push_sub_delay(delay_secs, clean_key, clean_sub, from_magic_sync)
+            .await
+    }
+
+    #[tauri::command]
     async fn set_global_shortcuts_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
         use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
 
@@ -1281,7 +2008,8 @@ mod windows_app {
 
     #[tauri::command]
     async fn sync_disconnect(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-        state.voice.leave_voice();
+        let voice = Arc::clone(&state.voice);
+        let _ = tokio::task::spawn_blocking(move || voice.leave_voice()).await;
         state.sync.disconnect().await;
         let _ = app.emit(
             "sync://status",
@@ -1298,62 +2026,6 @@ mod windows_app {
                 "adminUsernames": [],
             }),
         );
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    #[tauri::command]
-    async fn sync_switch_backup(
-        app: AppHandle,
-        state: State<'_, AppState>,
-        username: String,
-        room_code: String,
-        literal_room: Option<bool>,
-        password: Option<String>,
-        host_only: Option<bool>,
-        target_endpoint: Option<String>,
-    ) -> Result<(), String> {
-        let clean_user = sanitize_username(&username).map_err(|e| e.to_string())?;
-        let chosen_endpoint = match target_endpoint
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(raw) => {
-                epilod_core::validation::validate_endpoint(raw).map_err(|e| e.to_string())?
-            }
-            None => BACKUP_ENDPOINT.to_string(),
-        };
-        {
-            let mut rg = state
-                .rate_guard
-                .lock()
-                .map_err(|_| "Rate guard poisoned".to_string())?;
-            if !check_sync_connect_allowed(
-                &mut rg,
-                &chosen_endpoint,
-                &room_code,
-                true,
-                Instant::now(),
-            ) {
-                return Err("Too many backup switch attempts.".to_string());
-            }
-        }
-        let _ = state
-            .sync
-            .connect(
-                app,
-                Arc::clone(&state.mpv),
-                chosen_endpoint,
-                clean_user,
-                room_code,
-                literal_room.unwrap_or(false),
-                password,
-                host_only.unwrap_or(false),
-                false,
-                state.network_policy.options(),
-            )
-            .await?;
         Ok(())
     }
 
@@ -1402,6 +2074,7 @@ mod windows_app {
             size_bytes: resolved_size,
             duration_secs,
             hash_identity: hash_identity.unwrap_or(false),
+            is_stream_viewer: false,
         }));
         Ok(())
     }
@@ -1513,12 +2186,33 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn sync_send_outro_hint(
+        state: State<'_, AppState>,
+        key: String,
+        start_secs: f32,
+        end_secs: Option<f32>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_outro_hint", 12, Duration::from_secs(10))?;
+        if !start_secs.is_finite() || !(0.0..=86_400.0).contains(&start_secs) {
+            return Err("Invalid outro start time.".to_string());
+        }
+        let clean_end = end_secs
+            .filter(|v| v.is_finite() && (0.0..=86_400.0).contains(v))
+            .unwrap_or(0.0);
+        let clean_key = epilod_core::p2p::sanitize_rating_key(&key)
+            .ok_or_else(|| "Invalid rating key.".to_string())?;
+        state.sync.send_outro_hint(clean_key, start_secs, clean_end);
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn sync_send_poll_create(
         state: State<'_, AppState>,
         id: String,
         question: String,
         options: Vec<String>,
         ttl_secs: Option<u16>,
+        allow_add_options: Option<bool>,
     ) -> Result<(), String> {
         check_rate(&state, "sync_poll_create", 6, Duration::from_secs(15))?;
         let encoded =
@@ -1527,6 +2221,7 @@ mod windows_app {
                 question,
                 options,
                 ttl_secs: ttl_secs.unwrap_or(30),
+                allow_add_options: allow_add_options.unwrap_or(false),
             })
             .ok_or_else(|| "Invalid poll parameters.".to_string())?;
         state
@@ -1547,9 +2242,145 @@ mod windows_app {
             option_idx,
         })
         .ok_or_else(|| "Invalid poll vote.".to_string())?;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
         state
             .sync
-            .send_chat(format!("pv-{poll_id}"), encoded, String::new(), None);
+            .send_chat(format!("pv-{poll_id}-{uniq}"), encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_poll_add_option(
+        state: State<'_, AppState>,
+        poll_id: String,
+        text: String,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_poll_add_option", 8, Duration::from_secs(15))?;
+        let encoded =
+            epilod_core::p2p::encode_epo_poll_add_option(&epilod_core::p2p::PollAddOptionPacket {
+                poll_id: poll_id.clone(),
+                text,
+            })
+            .ok_or_else(|| "Invalid poll option.".to_string())?;
+        let uniq = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        state
+            .sync
+            .send_chat(format!("po-{poll_id}-{uniq}"), encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_set_party_speed(state: State<'_, AppState>, speed: f64) -> Result<(), String> {
+        check_rate(&state, "sync_set_party_speed", 12, Duration::from_secs(5))?;
+        if !speed.is_finite() {
+            return Err("Invalid playback speed.".to_string());
+        }
+        state.sync.set_party_speed(speed.clamp(0.5, 2.0));
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_spot_ping(state: State<'_, AppState>, x: f32, y: f32) -> Result<(), String> {
+        check_rate(&state, "sync_send_spot_ping", 8, Duration::from_secs(4))?;
+        if !x.is_finite()
+            || !y.is_finite()
+            || !(0.0..=1.0).contains(&x)
+            || !(0.0..=1.0).contains(&y)
+        {
+            return Err("Invalid spot ping coordinates.".to_string());
+        }
+        let x_mil = (x * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        let y_mil = (y * 1000.0).round().clamp(0.0, 1000.0) as u16;
+        state.sync.send_spot_ping(x_mil, y_mil);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_party_brb(
+        state: State<'_, AppState>,
+        active: bool,
+        duration_secs: u16,
+        countdown_secs: Option<u8>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_send_party_brb", 6, Duration::from_secs(10))?;
+        let encoded = epilod_core::p2p::encode_epb_brb(&epilod_core::p2p::BrbPacket {
+            active,
+            duration_secs,
+            countdown_secs: countdown_secs.unwrap_or(3),
+        })
+        .ok_or_else(|| "Invalid BRB packet.".to_string())?;
+        let id = format!(
+            "brb-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        state.sync.send_chat(id, encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_timeline_highlight(
+        state: State<'_, AppState>,
+        position_secs: f64,
+        label: String,
+        id: Option<String>,
+    ) -> Result<(), String> {
+        check_rate(&state, "sync_send_highlight", 8, Duration::from_secs(10))?;
+        if !position_secs.is_finite() || position_secs < 0.0 {
+            return Err("Invalid highlight position.".to_string());
+        }
+        let hl_id = id.unwrap_or_else(|| {
+            format!(
+                "hl{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            )
+        });
+        let encoded = epilod_core::p2p::encode_eph_highlight(&epilod_core::p2p::HighlightPacket {
+            id: hl_id.clone(),
+            position_secs,
+            label,
+        })
+        .ok_or_else(|| "Invalid highlight payload.".to_string())?;
+        let msg_id = format!("hl-{hl_id}");
+        state.sync.send_chat(msg_id, encoded, String::new(), None);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn sync_send_room_voice_note(
+        state: State<'_, AppState>,
+        id: String,
+        avatar_id: String,
+        duration_ms: u32,
+        data_b64: String,
+        waveform: Vec<u8>,
+    ) -> Result<(), String> {
+        check_rate(
+            &state,
+            "sync_send_room_voice_note",
+            4,
+            Duration::from_secs(15),
+        )?;
+        if duration_ms == 0 || duration_ms > 22_000 {
+            return Err("Voice note duration must be 1–20s.".to_string());
+        }
+        if data_b64.is_empty() || data_b64.len() > 64 * 1024 {
+            return Err("Voice note payload exceeds limit.".to_string());
+        }
+        state
+            .sync
+            .send_room_voice_note(id, avatar_id, duration_ms, data_b64, waveform);
         Ok(())
     }
 
@@ -1668,6 +2499,21 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn backup_decrypt_envelope_readonly(
+        encrypted_json: String,
+        passphrase: String,
+    ) -> Result<String, String> {
+        tokio::task::spawn_blocking(move || {
+            let plain =
+                epilod_core::backup_crypto::decrypt_backup_json(&encrypted_json, &passphrase)?;
+            epilod_core::backup_crypto::validate_decrypted_backup_envelope(&plain)?;
+            epilod_core::backup_crypto::remove_top_level_json_field(&plain, "vaultIdentity")
+        })
+        .await
+        .map_err(|_| "Backup validation task failed.".to_string())?
+    }
+
+    #[tauri::command]
     async fn backup_decrypt_envelope(
         encrypted_json: String,
         passphrase: String,
@@ -1692,6 +2538,102 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn discord_rpc_update(
+        state: State<'_, AppState>,
+        payload: Option<crate::discord_rpc::DiscordPresencePayload>,
+    ) -> Result<crate::discord_rpc::DiscordRpcStatus, String> {
+        let rpc = Arc::clone(&state.discord_rpc);
+        tokio::task::spawn_blocking(move || rpc.update(payload))
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_clear(state: State<'_, AppState>) -> Result<(), String> {
+        let rpc = Arc::clone(&state.discord_rpc);
+        tokio::task::spawn_blocking(move || rpc.clear())
+            .await
+            .map_err(|e| e.to_string())
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_status(
+        state: State<'_, AppState>,
+    ) -> Result<crate::discord_rpc::DiscordRpcStatus, String> {
+        Ok(state.discord_rpc.status())
+    }
+
+    #[tauri::command]
+    async fn discord_rpc_set_app_id(
+        state: State<'_, AppState>,
+        app_id: String,
+    ) -> Result<(), String> {
+        let trimmed = app_id.trim();
+        if trimmed.len() > 32
+            || (!trimmed.is_empty() && !trimmed.chars().all(|c| c.is_ascii_digit()))
+        {
+            return Err("Invalid Discord Application ID.".to_string());
+        }
+        state.discord_rpc.set_app_id(trimmed.to_string());
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn set_minimize_to_tray(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+        state.minimize_to_tray.store(enabled, Ordering::Release);
+        Ok(())
+    }
+
+    #[tauri::command]
+    fn reveal_main_window(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+        if let Some(win) = app.get_webview_window("main") {
+            let want_max = state.start_maximized.swap(false, Ordering::AcqRel);
+            if want_max {
+                let _ = win.maximize();
+            }
+            if !win.is_visible().unwrap_or(false) {
+                let _ = win.show();
+            }
+            let _ = win.set_focus();
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn tray_set_locale(
+        state: State<'_, AppState>,
+        labels: crate::tray::TrayLocaleLabels,
+    ) -> Result<(), String> {
+        state.tray.set_labels(&labels);
+        Ok(())
+    }
+
+    #[tauri::command]
+    async fn set_media_keys_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
+        use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut};
+        let keys = [
+            Shortcut::new(None, Code::MediaPlayPause),
+            Shortcut::new(None, Code::MediaTrackNext),
+            Shortcut::new(None, Code::MediaTrackPrevious),
+        ];
+        if enabled {
+            for sc in keys {
+                if !app.global_shortcut().is_registered(sc) {
+                    // Best-effort: never fail if another media app currently owns a key
+                    let _ = app.global_shortcut().register(sc);
+                }
+            }
+        } else {
+            for sc in keys {
+                if app.global_shortcut().is_registered(sc) {
+                    let _ = app.global_shortcut().unregister(sc);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn oauth_start_loopback(
         state: State<'_, AppState>,
         provider: Option<String>,
@@ -1713,15 +2655,60 @@ mod windows_app {
     }
 
     #[tauri::command]
-    fn presence_get_exportable_vault_identity() -> Result<Option<crate::presence::VaultWatcherIdentity>, String> {
-        Ok(crate::presence::export_dpapi_identity_for_cloud())
+    async fn presence_sign_payload(
+        payload: String,
+    ) -> Result<crate::presence::SignedPayloadDto, String> {
+        tokio::task::spawn_blocking(move || crate::presence::sign_domain_payload(&payload))
+            .await
+            .map_err(|e| format!("Failed signing payload: {e}"))?
     }
 
     #[tauri::command]
-    fn presence_restore_vault_identity(
-        vault: crate::presence::VaultWatcherIdentity,
+    async fn presence_export_encrypted_cloud_vault(
+        passphrase: String,
+        app_version: String,
+    ) -> Result<crate::presence::CloudVaultExportDto, String> {
+        tokio::task::spawn_blocking(move || {
+            crate::presence::export_encrypted_cloud_vault(&passphrase, &app_version)
+        })
+        .await
+        .map_err(|e| format!("Failed exporting encrypted cloud vault: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn presence_validate_encrypted_cloud_vault(
+        encrypted_vault_json: String,
+        passphrase: String,
     ) -> Result<crate::presence::PublicIdentityDto, String> {
-        crate::presence::restore_dpapi_identity_from_backup(vault)
+        tokio::task::spawn_blocking(move || {
+            crate::presence::validate_encrypted_cloud_vault(&encrypted_vault_json, &passphrase)
+        })
+        .await
+        .map_err(|e| format!("Failed validating encrypted cloud vault: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn presence_restore_encrypted_cloud_vault(
+        encrypted_vault_json: String,
+        passphrase: String,
+    ) -> Result<crate::presence::PublicIdentityDto, String> {
+        tokio::task::spawn_blocking(move || {
+            crate::presence::restore_encrypted_cloud_vault(&encrypted_vault_json, &passphrase)
+        })
+        .await
+        .map_err(|e| format!("Failed restoring encrypted cloud vault: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn presence_rollback_vault_restore() -> Result<bool, String> {
+        tokio::task::spawn_blocking(crate::presence::rollback_vault_restore)
+            .await
+            .map_err(|e| format!("Failed rolling back vault restore: {e}"))?
+    }
+
+    #[tauri::command]
+    fn presence_commit_vault_restore() {
+        crate::presence::commit_vault_restore();
     }
 
     #[tauri::command]
@@ -1739,10 +2726,23 @@ mod windows_app {
         in_room: bool,
         invisible: Option<bool>,
         media_label: Option<String>,
+        availability: Option<String>,
+        custom_status: Option<String>,
         muted: bool,
         dm_muted: Option<bool>,
     ) -> Result<(), String> {
         let clean_av = epilod_core::p2p::sanitize_avatar_id(avatar_id.as_deref().unwrap_or(""));
+        let clean_availability = match availability.as_deref().map(str::trim) {
+            Some("dnd") => "dnd".to_string(),
+            Some("idle") => "idle".to_string(),
+            _ => "online".to_string(),
+        };
+        let clean_custom_status: String = custom_status
+            .unwrap_or_default()
+            .trim()
+            .chars()
+            .take(48)
+            .collect();
         state.presence.configure(
             &app,
             endpoint,
@@ -1755,6 +2755,8 @@ mod windows_app {
             in_room,
             invisible.unwrap_or(false),
             media_label.unwrap_or_default(),
+            clean_availability,
+            clean_custom_status,
             muted,
             dm_muted.unwrap_or(false),
         );
@@ -1797,16 +2799,27 @@ mod windows_app {
         in_room: bool,
         invisible: Option<bool>,
         media_label: Option<String>,
+        availability: Option<String>,
+        custom_status: Option<String>,
         username: Option<String>,
         avatar_id: Option<String>,
         muted: bool,
         dm_muted: Option<bool>,
     ) -> Result<(), String> {
         let clean_av = avatar_id.map(|a| epilod_core::p2p::sanitize_avatar_id(&a));
+        let clean_availability = availability.map(|raw| match raw.trim() {
+            "dnd" => "dnd".to_string(),
+            "idle" => "idle".to_string(),
+            _ => "online".to_string(),
+        });
+        let clean_custom_status =
+            custom_status.map(|raw| raw.trim().chars().take(48).collect::<String>());
         state.presence.set_state(
             in_room,
             invisible,
             media_label,
+            clean_availability,
+            clean_custom_status,
             username,
             clean_av,
             muted,
@@ -2273,6 +3286,26 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn capture_app_window_screenshot(
+        window: tauri::WebviewWindow,
+    ) -> Result<crate::screenshot::CapturedWindowScreenshot, String> {
+        let hwnd = window
+            .hwnd()
+            .map_err(|e| format!("Failed to get window handle: {e}"))?
+            .0 as isize;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::screenshot::capture_hwnd_png_data_url(hwnd)
+        })
+        .await
+        .map_err(|e| format!("Screenshot task failed: {e}"))?
+    }
+
+    #[tauri::command]
+    async fn get_recent_breadcrumbs() -> Vec<crate::error_report::ErrorBreadcrumb> {
+        crate::error_report::ErrorReporter::global().recent_breadcrumbs()
+    }
+
+    #[tauri::command]
     async fn update_get_status(
         state: State<'_, AppState>,
     ) -> Result<crate::updater::AppUpdateStatusDto, String> {
@@ -2414,7 +3447,8 @@ mod windows_app {
         state: State<'_, AppState>,
         config: VoiceConfigDto,
     ) -> Result<(), String> {
-        state.voice.set_config(app, config);
+        let voice = Arc::clone(&state.voice);
+        let _ = tokio::task::spawn_blocking(move || voice.set_config(app, config)).await;
         Ok(())
     }
 
@@ -2433,12 +3467,18 @@ mod windows_app {
         state: State<'_, AppState>,
         start_muted: Option<bool>,
     ) -> Result<(), String> {
-        state.voice.join_voice(app, start_muted)
+        let res = state.voice.join_voice(app, start_muted);
+        if res.is_ok() {
+            state.stream_host.set_voice_active(true);
+        }
+        res
     }
 
     #[tauri::command]
     async fn voice_leave(state: State<'_, AppState>) -> Result<(), String> {
-        state.voice.leave_voice();
+        state.stream_host.set_voice_active(false);
+        let voice = Arc::clone(&state.voice);
+        let _ = tokio::task::spawn_blocking(move || voice.leave_voice()).await;
         Ok(())
     }
 
@@ -2477,7 +3517,8 @@ mod windows_app {
 
     #[tauri::command]
     async fn voice_stop_mic_monitor(state: State<'_, AppState>) -> Result<(), String> {
-        state.voice.stop_mic_monitor();
+        let voice = Arc::clone(&state.voice);
+        let _ = tokio::task::spawn_blocking(move || voice.stop_mic_monitor()).await;
         Ok(())
     }
 
@@ -2657,13 +3698,6 @@ mod windows_app {
     }
 
     #[tauri::command]
-    async fn get_resume_thumbnail(key: String) -> Result<Option<String>, String> {
-        tokio::task::spawn_blocking(move || crate::thumbnails::read_resume_thumbnail_data_url(&key))
-            .await
-            .map_err(|e| format!("Failed reading resume thumbnail: {e}"))
-    }
-
-    #[tauri::command]
     async fn delete_resume_thumbnail(key: String) -> Result<(), String> {
         tokio::task::spawn_blocking(move || crate::thumbnails::delete_resume_thumbnail_file(&key))
             .await
@@ -2759,25 +3793,12 @@ mod windows_app {
         if bytes.len() > MAX_IMAGE_SAVE_BYTES {
             return Err("Image exceeds maximum 20 MB save limit.".to_string());
         }
-        let clean = epilod_core::validation::validate_local_path_syntax(&path)
-            .map_err(|e| e.to_string())?;
         tokio::task::spawn_blocking(move || {
-            let p = std::path::Path::new(&clean);
-            let ext = p
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
-                return Err("Unsupported image file extension.".to_string());
-            }
-            if let Some(parent) = p.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed creating target folder: {e}"))?;
-                }
-            }
-            std::fs::write(p, &bytes).map_err(|e| format!("Failed writing image file: {e}"))
+            crate::storage::save_validated_file(
+                &path,
+                &["png", "jpg", "jpeg", "webp", "gif"],
+                &bytes,
+            )
         })
         .await
         .map_err(|e| format!("Save image task failed: {e}"))?
@@ -2933,11 +3954,17 @@ mod windows_app {
         created_at_ms: u64,
     ) -> Result<(), String> {
         tokio::task::spawn_blocking(move || {
-            let Some(root) = crate::storage::userdata_root_dir() else {
+            let Some(root) = crate::storage::local_epilod_root_dir() else {
                 return Ok(());
             };
-            let dir = root.join("dm_media_cache");
-            crate::dm_extras::put_dm_media_cache_in(&dir, &media_id, &mime, &data_b64, created_at_ms)
+            let dir = root.join("cache").join("dm_media");
+            crate::dm_extras::put_dm_media_cache_in(
+                &dir,
+                &media_id,
+                &mime,
+                &data_b64,
+                created_at_ms,
+            )
         })
         .await
         .map_err(|e| format!("DM media cache put failed: {e}"))?
@@ -2948,7 +3975,7 @@ mod windows_app {
         media_id: String,
     ) -> Result<crate::dm_extras::CachedMediaResult, String> {
         tokio::task::spawn_blocking(move || {
-            let Some(root) = crate::storage::userdata_root_dir() else {
+            let Some(root) = crate::storage::local_epilod_root_dir() else {
                 return Ok(crate::dm_extras::CachedMediaResult {
                     found: false,
                     expired: true,
@@ -2956,7 +3983,7 @@ mod windows_app {
                     data_b64: String::new(),
                 });
             };
-            let dir = root.join("dm_media_cache");
+            let dir = root.join("cache").join("dm_media");
             crate::dm_extras::get_dm_media_cache_in(&dir, &media_id)
         })
         .await
@@ -3247,6 +4274,49 @@ mod windows_app {
                 crate::thumbnails::get_thumb_cache_cap_bytes(),
             );
         }
+        if let Some(local_root) = crate::storage::local_epilod_root_dir() {
+            let dm_media_dir = local_root.join("cache").join("dm_media");
+            let now_ms = now
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let _ = crate::dm_extras::prune_dm_media_cache_in(&dm_media_dir, now_ms);
+        }
+        if let Some(userdata_root) = crate::storage::userdata_root_dir() {
+            let legacy_dm_media = userdata_root.join("dm_media_cache");
+            if legacy_dm_media.is_dir() {
+                let _ = std::fs::remove_dir_all(&legacy_dm_media);
+            }
+        }
+        if let Some(roaming_app) = std::env::var_os("APPDATA").map(PathBuf::from) {
+            let cap_root = roaming_app.join("com.epilod.party").join("voice-captures");
+            if let Ok(entries) = std::fs::read_dir(&cap_root) {
+                let mut dirs: Vec<(PathBuf, SystemTime)> = entries
+                    .flatten()
+                    .filter_map(|e| {
+                        let p = e.path();
+                        if !p.is_dir() {
+                            return None;
+                        }
+                        let mt = e
+                            .metadata()
+                            .and_then(|m| m.modified())
+                            .unwrap_or(SystemTime::UNIX_EPOCH);
+                        Some((p, mt))
+                    })
+                    .collect();
+                dirs.sort_by_key(|b| std::cmp::Reverse(b.1));
+                for (idx, (p, mt)) in dirs.into_iter().enumerate() {
+                    let too_old = now
+                        .duration_since(mt)
+                        .ok()
+                        .is_some_and(|age| age > seven_days);
+                    if idx >= 3 || too_old {
+                        let _ = std::fs::remove_dir_all(p);
+                    }
+                }
+            }
+        }
         if let Some(local_app) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             let subs_dir = local_app.join("EpilodParty").join("cache").join("subs");
             if let Ok(entries) = std::fs::read_dir(&subs_dir) {
@@ -3294,7 +4364,8 @@ mod windows_app {
     }
 
     #[tauri::command]
-    fn read_clipboard_text() -> Result<String, String> {
+    fn read_clipboard_text(state: State<'_, AppState>) -> Result<String, String> {
+        check_rate(&state, "read_clipboard_text", 20, Duration::from_secs(5))?;
         use windows_sys::Win32::System::DataExchange::{
             CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
         };
@@ -3439,9 +4510,17 @@ mod windows_app {
         sync.set_trusted_friends(presence.trusted_friends_map());
         let voice_for_destroy = Arc::clone(&voice);
         let sync_for_destroy = Arc::clone(&sync);
+        let mpv_for_destroy = Arc::clone(&mpv);
 
         let media_library = Arc::new(MediaLibraryState::default());
         let media_library_for_setup = Arc::clone(&media_library);
+
+        let stream_host = Arc::new(crate::stream_host::StreamHostController::new());
+        let stream_viewer = Arc::new(crate::stream_viewer::StreamViewerController::new());
+        stream_host.attach_logger(Arc::clone(&logger));
+        stream_viewer.attach_logger(Arc::clone(&logger));
+        let stream_host_managed = Arc::clone(&stream_host);
+        let stream_viewer_managed = Arc::clone(&stream_viewer);
 
         let app_state = AppState {
             mpv,
@@ -3459,6 +4538,13 @@ mod windows_app {
             network_policy: Arc::new(NetworkSharePolicy::new(false)),
             updater: Arc::new(crate::updater::UpdaterState::new()),
             oauth: Arc::new(crate::oauth::OAuthLoopbackState::new()),
+            discord_rpc: Arc::new(crate::discord_rpc::DiscordRpcManager::new()),
+            minimize_to_tray: Arc::new(AtomicBool::new(false)),
+            force_quit: Arc::new(AtomicBool::new(false)),
+            start_maximized: Arc::new(AtomicBool::new(false)),
+            tray: crate::tray::TrayState::default(),
+            stream_host,
+            stream_viewer,
         };
 
         tauri::Builder::default()
@@ -3475,16 +4561,41 @@ mod windows_app {
                         if event.state() != ShortcutState::Pressed {
                             return;
                         }
-                        let action = match shortcut.key {
-                            Code::Space => "toggle-play",
-                            Code::ArrowLeft => "seek-back",
-                            Code::ArrowRight => "seek-forward",
-                            _ => return,
+                        match shortcut.key {
+                            Code::Space => {
+                                let _ = app.emit("app://global-shortcut", "toggle-play");
+                            }
+                            Code::ArrowLeft => {
+                                let _ = app.emit("app://global-shortcut", "seek-back");
+                            }
+                            Code::ArrowRight => {
+                                let _ = app.emit("app://global-shortcut", "seek-forward");
+                            }
+                            Code::MediaPlayPause => {
+                                let _ = app.emit(
+                                    "app://media-key",
+                                    serde_json::json!({ "action": "play-pause" }),
+                                );
+                            }
+                            Code::MediaTrackNext => {
+                                let _ = app.emit(
+                                    "app://media-key",
+                                    serde_json::json!({ "action": "next" }),
+                                );
+                            }
+                            Code::MediaTrackPrevious => {
+                                let _ = app.emit(
+                                    "app://media-key",
+                                    serde_json::json!({ "action": "previous" }),
+                                );
+                            }
+                            _ => {}
                         };
-                        let _ = app.emit("app://global-shortcut", action);
                     })
                     .build(),
             )
+            .manage(stream_host_managed)
+            .manage(stream_viewer_managed)
             .manage(app_state)
             .on_window_event(move |window, event| {
                 if window.label() != "main" {
@@ -3507,34 +4618,80 @@ mod windows_app {
                             let _ = window.emit("window://restored", ());
                         }
                     }
-                    tauri::WindowEvent::Focused(true) => {
-                        if let Ok(fs) = window.is_fullscreen() {
-                            if let Some(changed) = transitions_for_event.on_fullscreen_sample(fs) {
-                                let _ = window.emit(
-                                    "window://fullscreen",
-                                    serde_json::json!({ "fullscreen": changed }),
-                                );
+                    tauri::WindowEvent::Focused(focused) => {
+                        let _ = window
+                            .emit("window://focus", serde_json::json!({ "focused": *focused }));
+                        if *focused {
+                            if let Ok(fs) = window.is_fullscreen() {
+                                if let Some(changed) =
+                                    transitions_for_event.on_fullscreen_sample(fs)
+                                {
+                                    let _ = window.emit(
+                                        "window://fullscreen",
+                                        serde_json::json!({ "fullscreen": changed }),
+                                    );
+                                }
                             }
                         }
                     }
-                    tauri::WindowEvent::CloseRequested { .. } => {
-                        if let Some(toast_win) =
-                            window.app_handle().get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        if let Some(state) = window.try_state::<AppState>() {
+                            if state.minimize_to_tray.load(Ordering::Acquire)
+                                && !state.force_quit.load(Ordering::Acquire)
+                            {
+                                api.prevent_close();
+                                let _ = window.hide();
+                                return;
+                            }
+                        }
+                        let is_fs = window.is_fullscreen().unwrap_or(false);
+                        if !is_fs {
+                            if let (Ok(sz), Ok(maximized), Ok(minimized)) = (
+                                window.outer_size(),
+                                window.is_maximized(),
+                                window.is_minimized(),
+                            ) {
+                                let pos = window.outer_position().ok();
+                                let prev = crate::storage::load_window_bounds();
+                                if let Some(bounds) = crate::storage::merge_window_bounds_on_close(
+                                    prev,
+                                    crate::storage::WindowBounds {
+                                        width: sz.width,
+                                        height: sz.height,
+                                        x: pos.map(|p| p.x),
+                                        y: pos.map(|p| p.y),
+                                        maximized,
+                                    },
+                                    minimized,
+                                ) {
+                                    let _ = crate::storage::save_window_bounds(bounds);
+                                }
+                            }
+                        }
+                        if let Some(toast_win) = window
+                            .app_handle()
+                            .get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
                         {
                             let _ = toast_win.destroy();
                         }
                     }
                     tauri::WindowEvent::Destroyed => {
-                        if let Some(toast_win) =
-                            window.app_handle().get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
+                        if let Some(toast_win) = window
+                            .app_handle()
+                            .get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
                         {
                             let _ = toast_win.destroy();
                         }
                         watchdog_stop_for_event.store(true, Ordering::Release);
                         voice_for_destroy.shutdown();
+                        if let Some(state) = window.app_handle().try_state::<AppState>() {
+                            state.discord_rpc.shutdown();
+                        }
                         crate::error_report::ErrorReporter::global().persist_queue_bounded();
                         let sync_shutdown = Arc::clone(&sync_for_destroy);
+                        let mpv_shutdown = Arc::clone(&mpv_for_destroy);
                         tauri::async_runtime::spawn(async move {
+                            mpv_shutdown.stop_and_clear().await;
                             sync_shutdown.disconnect().await;
                         });
                     }
@@ -3542,6 +4699,9 @@ mod windows_app {
                 }
             })
             .setup(move |app| {
+                if let Some(state) = app.try_state::<AppState>() {
+                    let _ = crate::tray::setup_tray(app, &state.tray);
+                }
                 if let Some(win) = app.get_webview_window("main") {
                     let url_str = win.url().map(|u| u.to_string()).unwrap_or_default();
                     if !url_str.is_empty()
@@ -3552,7 +4712,60 @@ mod windows_app {
                     }
                     let _ = win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
                     crate::webview_permissions::attach_permission_handler(&win);
+                    if let Some(saved_bounds) = crate::storage::load_window_bounds() {
+                        let target_mon = win
+                            .available_monitors()
+                            .ok()
+                            .and_then(|mons| {
+                                let (sx, sy) = (saved_bounds.x?, saved_bounds.y?);
+                                mons.into_iter().find(|m| {
+                                    let wa = m.work_area();
+                                    sx >= wa.position.x
+                                        && sx < wa.position.x + wa.size.width as i32
+                                        && sy >= wa.position.y
+                                        && sy < wa.position.y + wa.size.height as i32
+                                })
+                            })
+                            .or_else(|| {
+                                win.current_monitor()
+                                    .ok()
+                                    .flatten()
+                                    .or_else(|| win.primary_monitor().ok().flatten())
+                            });
+                        if let Some(mon) = target_mon {
+                            let wa = mon.work_area();
+                            let clamped = crate::storage::clamp_window_bounds(
+                                saved_bounds,
+                                wa.position.x,
+                                wa.position.y,
+                                wa.size.width,
+                                wa.size.height,
+                            );
+                            let _ = win
+                                .set_size(tauri::PhysicalSize::new(clamped.width, clamped.height));
+                            if let (Some(x), Some(y)) = (clamped.x, clamped.y) {
+                                let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+                            }
+                            if clamped.maximized {
+                                if let Some(state) = app.try_state::<AppState>() {
+                                    state.start_maximized.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                    }
                 }
+                crate::power::spawn_power_resume_listener(app.handle().clone(), |app_handle| {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        state.presence.wake_reconnect();
+                        state.voice.on_system_resume();
+                        let sync = Arc::clone(&state.sync);
+                        let mpv = Arc::clone(&state.mpv);
+                        let handle = app_handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = sync.reconnect(handle, mpv).await;
+                        });
+                    }
+                });
 
                 // Safety fallback: never leave the user with an invisible window if the WebView fails to signal readiness.
                 let app_for_reveal = app.handle().clone();
@@ -3560,6 +4773,11 @@ mod windows_app {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                     if let Some(win) = app_for_reveal.get_webview_window("main") {
                         if !win.is_visible().unwrap_or(true) {
+                            if let Some(state) = app_for_reveal.try_state::<AppState>() {
+                                if state.start_maximized.swap(false, Ordering::AcqRel) {
+                                    let _ = win.maximize();
+                                }
+                            }
                             let _ = win.show();
                             let _ = win.set_focus();
                         }
@@ -3659,6 +4877,29 @@ mod windows_app {
                 mpv_capture_freeze_frame,
                 mpv_load,
                 mpv_load_stream_url,
+                mpv_load_p2p_stream,
+                stream_probe_encoders,
+                stream_local_loopback_start,
+                stream_local_loopback_seek,
+                stream_local_loopback_stop,
+                stream_host_start,
+                stream_host_stop,
+                stream_viewer_join,
+                stream_viewer_leave,
+                stream_request_from_host,
+                stream_set_data_mode,
+                stream_set_quality_priority,
+                stream_get_swarm_stats,
+                stream_probe_upload,
+                mpv_set_stream_shaders,
+                mpv_set_stream_cinema_restore,
+                mpv_set_hwdec,
+                stream_viewer_set_audio_only,
+                stream_viewer_request_quality,
+                stream_host_set_quality,
+                stream_host_set_audio_only_branch,
+                stream_extract_embedded_subtitles,
+                stream_prewarm_next,
                 mpv_set_pause,
                 mpv_seek,
                 mpv_stop,
@@ -3691,6 +4932,7 @@ mod windows_app {
                 intro_cancel_detect,
                 window_set_fullscreen,
                 window_is_fullscreen,
+                network_is_metered,
                 window_drag_from_maximized,
                 set_allow_network_shares,
                 sync_connect,
@@ -3698,8 +4940,11 @@ mod windows_app {
                 sync_reconnect,
                 sync_force_resync,
                 sync_set_room_admin,
+                sync_set_room_lock,
+                sync_kick_peer,
+                sync_host_mute_peer,
+                sync_push_sub_delay,
                 sync_disconnect,
-                sync_switch_backup,
                 sync_set_file,
                 sync_set_ready,
                 sync_user_play,
@@ -3713,19 +4958,39 @@ mod windows_app {
                 sync_run_p2p_auto_align,
                 sync_send_reaction,
                 sync_send_rating_vote,
+                sync_send_outro_hint,
                 sync_send_poll_create,
                 sync_send_poll_vote,
+                sync_send_poll_add_option,
+                sync_set_party_speed,
+                sync_send_spot_ping,
+                sync_send_party_brb,
+                sync_send_timeline_highlight,
+                sync_send_room_voice_note,
                 sync_send_avatar_presence,
                 sync_send_watcher_card,
                 identity_get_or_create,
                 identity_rotate_friend_tag,
                 backup_encrypt_envelope,
                 backup_decrypt_envelope,
+                backup_decrypt_envelope_readonly,
                 oauth_start_loopback,
+                discord_rpc_update,
+                discord_rpc_clear,
+                discord_rpc_status,
+                discord_rpc_set_app_id,
+                set_minimize_to_tray,
+                reveal_main_window,
+                tray_set_locale,
+                set_media_keys_enabled,
                 oauth_await_loopback_callback,
                 oauth_open_url,
-                presence_get_exportable_vault_identity,
-                presence_restore_vault_identity,
+                presence_sign_payload,
+                presence_export_encrypted_cloud_vault,
+                presence_validate_encrypted_cloud_vault,
+                presence_restore_encrypted_cloud_vault,
+                presence_rollback_vault_restore,
+                presence_commit_vault_restore,
                 presence_configure,
                 presence_reconnect,
                 presence_set_notification_prefs,
@@ -3757,7 +5022,6 @@ mod windows_app {
                 cancel_seekbar_thumbnails,
                 clear_thumbnail_cache,
                 capture_resume_thumbnail,
-                get_resume_thumbnail,
                 delete_resume_thumbnail,
                 storage_read_all_domains,
                 storage_write_domain,
@@ -3813,9 +5077,26 @@ mod windows_app {
                 voice_stop_diagnostic_capture,
                 read_clipboard_text,
                 resolve_webview_permission,
+                capture_app_window_screenshot,
+                get_recent_breadcrumbs,
             ])
-            .run(tauri::generate_context!())
-            .expect("error while running Epilod Party");
+            .build(tauri::generate_context!())
+            .expect("error while building Epilod Party")
+            .run(|app_handle, event| {
+                if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                    if let Some(state) = app_handle.try_state::<AppState>() {
+                        let host = Arc::clone(&state.stream_host);
+                        let viewer = Arc::clone(&state.stream_viewer);
+                        tauri::async_runtime::block_on(async move {
+                            let _ = tokio::time::timeout(Duration::from_millis(800), async move {
+                                host.stop().await;
+                                viewer.stop().await;
+                            })
+                            .await;
+                        });
+                    }
+                }
+            });
     }
 }
 

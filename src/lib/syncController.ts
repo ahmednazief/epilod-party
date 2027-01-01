@@ -1,3 +1,4 @@
+import { getLocale } from "../i18n";
 import type {
   ControlNoticePayload,
   Participant,
@@ -168,7 +169,13 @@ export function getControllerLockState(
 }
 
 export function formatControllerLockReason(lock: ControllerLockState): string {
+  const isAr = getLocale() === "ar";
   const host = lock.hostUsername?.trim();
+  if (isAr) {
+    return host
+      ? `التحكم في التشغيل متاح فقط لـ ${host} والمشرفين.`
+      : "التحكم في التشغيل للمضيف فقط.";
+  }
   return host
     ? `Only ${host} (and admins) can control playback.`
     : "Playback is restricted to the room host.";
@@ -178,58 +185,81 @@ export function formatControlNoticeMessage(
   notice: ControlNoticePayload,
   roomControl?: Pick<RoomControlState, "hostControlActive" | "localIsHost" | "localIsAdmin">,
 ): { level: "info" | "warn" | "success"; text: string; feedback?: string } | null {
-  const actor = notice.actor?.trim() || "The host";
+  const isAr = getLocale() === "ar";
+  const actor = notice.actor?.trim() || (isAr ? "المضيف" : "The host");
   switch (notice.kind) {
     case "hostEnabled":
       return {
         level: "info",
-        text: `Host-only playback control enabled by ${actor}.`,
+        text: isAr
+          ? `فعّل ${actor} وضع التحكم للمضيف فقط.`
+          : `Host-only playback control enabled by ${actor}.`,
       };
     case "hostReleased":
       return {
         level: "info",
-        text: `${actor} opened playback control to everyone.`,
-        feedback: "Controls unlocked",
+        text: isAr
+          ? `أتاح ${actor} التحكم في التشغيل للجميع.`
+          : `${actor} opened playback control to everyone.`,
+        feedback: isAr ? "تم فتح التحكم للجميع" : "Controls unlocked",
       };
     case "adminGranted":
       return {
         level: "success",
-        text: `${actor} gave you admin control — you can play, pause, and seek.`,
-        feedback: "Admin control granted",
+        text: isAr
+          ? `منحك ${actor} صلاحية المشرف — يمكنك الآن التشغيل والإيقاف والتقديم.`
+          : `${actor} gave you admin control — you can play, pause, and seek.`,
+        feedback: isAr ? "أصبحت مشرفاً" : "Admin control granted",
       };
     case "adminRevoked":
       return {
         level: "warn",
-        text: `${actor} removed your admin control.`,
-        feedback: "Admin removed",
+        text: isAr
+          ? `أزال ${actor} صلاحية المشرف منك.`
+          : `${actor} removed your admin control.`,
+        feedback: isAr ? "تمت إزالة الإشراف" : "Admin removed",
       };
     case "hostAbsentUnlocked":
       return {
         level: "info",
-        text: "Room host left — playback controls unlocked.",
-        feedback: "Controls unlocked",
+        text: isAr
+          ? "غادر المضيف — تم فتح التحكم في التشغيل للجميع."
+          : "Room host left — playback controls unlocked.",
+        feedback: isAr ? "تم فتح التحكم للجميع" : "Controls unlocked",
       };
     case "hostReconnected":
       return {
         level: "info",
-        text: `${actor} reconnected as room host.`,
+        text: isAr
+          ? `عاد ${actor} للاتصال كمضيف للغرفة.`
+          : `${actor} reconnected as room host.`,
       };
     case "guestBlocked":
       if (roomControl?.hostControlActive && !roomControl.localIsHost && !roomControl.localIsAdmin) {
         return {
           level: "warn",
-          text: `Only ${actor} (room host) can control playback.`,
+          text: isAr
+            ? `التحكم في التشغيل متاح فقط للمضيف (${actor}).`
+            : `Only ${actor} (room host) can control playback.`,
         };
       }
       return {
         level: "warn",
-        text: `Blocked playback change from ${actor} (host-only room).`,
+        text: isAr
+          ? `تم منع تعديل التشغيل من ${actor} (الغرفة للمضيف فقط).`
+          : `Blocked playback change from ${actor} (host-only room).`,
       };
   }
 }
 
 export function formatControllerOverrideNotice(setBy: string): string {
+  const isAr = getLocale() === "ar";
   const actor = setBy.trim();
+  if (isAr) {
+    return actor
+      ? `غيّر المضيف (${actor}) توقيت التشغيل.`
+      : "حدّث المضيف توقيت التشغيل.";
+  }
   return actor
     ? `Room controller (${actor}) updated playback position.`
     : "Playback updated by room controller.";

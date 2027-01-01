@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getLocale } from "../lib/localeSafe";
 import { isDesktop } from "../lib/bridge";
 import {
   analyzePartyFileMismatch,
@@ -18,6 +19,7 @@ import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRecentRoomsStore } from "../store/useRecentRoomsStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 
 const localMatchCache = new Map<string, LocalMatchCandidate[]>();
@@ -122,6 +124,7 @@ export function usePartyFileMismatch(): {
 
   const playlistItems = usePlaylistStore((s) => s.items);
   const playlistIndex = usePlaylistStore((s) => s.currentIndex);
+  const streamRole = useStreamStore((s) => s.role);
 
   const syncConnected = syncStatus.state === "connected";
   const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
@@ -134,20 +137,23 @@ export function usePartyFileMismatch(): {
 
   const rawMismatch = useMemo(
     () =>
-      analyzePartyFileMismatch({
-        syncConnected,
-        participants,
-        localUsername: effectiveUsername,
-        localLoaded: loaded,
-        localFileName: selectedFileName,
-        localLoading,
-        hasPlayerError: Boolean(playerError),
-        aligned,
-        scaleCalibrated,
-        playlistItems,
-        currentPlaylistIndex: playlistIndex,
-      }),
+      streamRole === "viewer"
+        ? null
+        : analyzePartyFileMismatch({
+            syncConnected,
+            participants,
+            localUsername: effectiveUsername,
+            localLoaded: loaded,
+            localFileName: selectedFileName,
+            localLoading,
+            hasPlayerError: Boolean(playerError),
+            aligned,
+            scaleCalibrated,
+            playlistItems,
+            currentPlaylistIndex: playlistIndex,
+          }),
     [
+      streamRole,
       syncConnected,
       participants,
       effectiveUsername,
@@ -183,9 +189,9 @@ export function usePartyFileMismatch(): {
       partyAutoOpenMedia === "auto" &&
       (rawMismatch?.kind === "notOpenOnPc" || rawMismatch?.kind === "differentFile");
     const delayMs = fastAutoOpen
-      ? 80
+      ? 40
       : rawMismatch?.kind === "notOpenOnPc"
-        ? 80
+        ? 40
         : loaded && !hasDuration
           ? 750
           : 300;
@@ -225,23 +231,30 @@ export function usePartyFileMismatch(): {
         offsetSecs: timelineOffsetSecs,
         scale: timelineScale,
       };
+      const isAr = getLocale() === "ar";
       const nextScale = settledMismatch.suggestedFpsScale;
-      const label = settledMismatch.suggestedFpsLabel ?? "calibrated";
+      const label = settledMismatch.suggestedFpsLabel ?? (isAr ? "تلقائي" : "calibrated");
+      const autoMatchMsg = isAr
+        ? `تمت مطابقة الإطارات تلقائياً (\u2066${label}\u2069)`
+        : `Auto-matched FPS (${label})`;
       markMismatchSigAutoFixed(sig);
       void applyTimelineTransform(
         { offsetSecs: prevTransform.offsetSecs, scale: nextScale },
-        `Auto-matched FPS (${label})`,
+        autoMatchMsg,
       );
       useNotificationStore.getState().push(
         "info",
-        `Auto-matched FPS (${label})`,
+        autoMatchMsg,
         7500,
         `autofix:${sig}`,
         {
-          label: "Undo",
+          label: isAr ? "تراجع" : "Undo",
           onClick: () => {
             markMismatchSigUndone(sig);
-            void applyTimelineTransform(prevTransform, "Reverted auto-fix");
+            void applyTimelineTransform(
+              prevTransform,
+              isAr ? "تم التراجع عن التصحيح التلقائي" : "Reverted auto-fix",
+            );
           },
         },
       );
@@ -333,7 +346,7 @@ export function usePartyFileMismatch(): {
     }
 
     setSearchingLocalMatches(true);
-    const searchDebounceMs = isNotOpenOnPc || partyAutoOpenMedia === "auto" ? 60 : 450;
+    const searchDebounceMs = isNotOpenOnPc || partyAutoOpenMedia === "auto" ? 0 : 450;
     const timer = window.setTimeout(() => {
       void fetchDeduplicatedLocalMatches(
         cacheKey,

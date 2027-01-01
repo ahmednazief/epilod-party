@@ -1,0 +1,2 @@
+=== MAIN TSC (exit 0) ===
+=== INSTALLER TSC (exit 0) ===

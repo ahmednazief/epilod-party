@@ -70,11 +70,14 @@ function makeLocalMatch(fileName: string): LocalMatchCandidate {
   return {
     path: `C:/Media/${fileName}`,
     fileName,
+    folderLabel: "Media",
     sizeBytes: 1_000_000_000,
     durationSecs: 5400,
     durationDeltaSecs: 0,
     score: 100,
-    exactNameMatch: true,
+    titleSimilarity: 1,
+    confidence: "high",
+    reason: "Exact filename match",
     isCloudPlaceholder: false,
   };
 }

@@ -1,3 +1,5 @@
+import { getLocale } from "./localeSafe.ts";
+
 export interface TimelineTransform {
   offsetSecs: number;
   scale: number;
@@ -176,8 +178,10 @@ export function fitTwoPointAlignment(
     return null;
   }
 
+  const isAr = getLocale() === "ar";
+  const normalLabel = isAr ? "عادي (1×)" : "Normal (1×)";
   const candidates: Array<{ scale: number; tol: number; label: string }> = [
-    { scale: 1.0, tol: 0.0012, label: "Normal (1×)" },
+    { scale: 1.0, tol: 0.0012, label: normalLabel },
     { scale: NTSC_FILM / 25, tol: 0.002, label: "25 → 23.976 fps" },
     { scale: 25 / NTSC_FILM, tol: 0.002, label: "23.976 → 25 fps" },
     { scale: 24 / 25, tol: 0.002, label: "25 → 24 fps" },
@@ -187,7 +191,7 @@ export function fitTwoPointAlignment(
   ];
 
   let snappedScale = 1.0;
-  let snappedLabel = "Normal (1×)";
+  let snappedLabel = normalLabel;
   let bestDist = Number.POSITIVE_INFINITY;
   for (const cand of candidates) {
     const dist = Math.abs(rawScale - cand.scale);

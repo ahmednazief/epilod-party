@@ -446,7 +446,9 @@ export function ingestDiagReports(sql, reports, nowMs = Date.now(), maxStored = 
       sql.exec("DELETE FROM error_reports WHERE error_id = ?", String(v.error_id));
     }
   }
-  reconcilePrunedIncidents(sql, affectedAfterPrune);
+  if (affectedAfterPrune.size > 0) {
+    reconcilePrunedIncidents(sql, affectedAfterPrune);
+  }
 
   return { ok: true, accepted, deduplicated, incidents: Array.from(touchedIncidents) };
 }

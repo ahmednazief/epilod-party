@@ -12,6 +12,7 @@ pub enum ComponentId {
     Core,
     Mpv,
     Fonts,
+    Weights,
     Syncplay,
 }
 
@@ -536,11 +537,7 @@ fn is_unsafe_system_or_root_path(normalized: &str) -> bool {
     }
 
     // Reject installing directly into bare AppData\Local without an app subfolder
-    if lower.ends_with(r"\appdata\local") || lower.ends_with(r"\appdata\roaming") {
-        return true;
-    }
-
-    false
+    lower.ends_with(r"\appdata\local") || lower.ends_with(r"\appdata\roaming")
 }
 
 /// Validates syntactic safety of an install directory string (allows `%LocalAppData%\...` placeholders).

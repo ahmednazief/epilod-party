@@ -1,4 +1,5 @@
 import { getFileDisplayName } from "./fileDrop";
+import { getLocale } from "../i18n";
 import type { LocalMatchCandidate } from "./localLibrary";
 import {
   formatDisplayMediaTitle,
@@ -106,7 +107,11 @@ export function formatReadableMediaName(rawName: string | null | undefined): Rea
   }
   const baseName = getFileDisplayName(clean);
   if (isHashedFileName(baseName)) {
-    return { label: "Private video", isPrivate: true, badge: null };
+    return {
+      label: getLocale() === "ar" ? "فيديو خاص" : "Private video",
+      isPrivate: true,
+      badge: null,
+    };
   }
   const code = parseEpisodeCode(baseName);
   const badge = code ? formatEpisodeBadge(code) : null;
@@ -127,21 +132,33 @@ export function formatReadableMediaName(rawName: string | null | undefined): Rea
 }
 
 export function formatDurationDelta(deltaSecs: number): string {
+  const isAr = getLocale() === "ar";
   const abs = Math.max(1, Math.round(Math.abs(deltaSecs)));
   if (abs < 60) {
-    return `${abs}s`;
+    return isAr ? `${abs} ث` : `${abs}s`;
   }
   if (abs < 3600) {
     const mins = Math.floor(abs / 60);
     const secs = abs % 60;
+    if (isAr) {
+      return secs > 0 ? `${mins} د ${secs} ث` : `${mins} د`;
+    }
     return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
   }
   const hours = Math.floor(abs / 3600);
   const mins = Math.floor((abs % 3600) / 60);
+  if (isAr) {
+    return mins > 0 ? `${hours} س ${mins} د` : `${hours} س`;
+  }
   return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 }
 
+function isolateBidi(text: string): string {
+  return `\u2068${text}\u2069`;
+}
+
 function formatNameList(usernames: readonly string[]): string {
+  const isAr = getLocale() === "ar";
   const clean: string[] = [];
   const seen = new Set<string>();
   for (const raw of usernames) {
@@ -152,12 +169,22 @@ function formatNameList(usernames: readonly string[]): string {
     seen.add(key);
     clean.push(trimmed);
   }
-  if (clean.length === 0) return "A friend";
-  if (clean.length === 1) return clean[0];
-  if (clean.length === 2) return `${clean[0]} and ${clean[1]}`;
-  if (clean.length === 3) return `${clean[0]}, ${clean[1]}, and ${clean[2]}`;
+  if (clean.length === 0) return isAr ? "صديق" : "A friend";
+  if (clean.length === 1) return isAr ? isolateBidi(clean[0]) : clean[0];
+  if (clean.length === 2) {
+    return isAr
+      ? `${isolateBidi(clean[0])} و${isolateBidi(clean[1])}`
+      : `${clean[0]} and ${clean[1]}`;
+  }
+  if (clean.length === 3) {
+    return isAr
+      ? `${isolateBidi(clean[0])} و${isolateBidi(clean[1])} و${isolateBidi(clean[2])}`
+      : `${clean[0]}, ${clean[1]}, and ${clean[2]}`;
+  }
   const remaining = clean.length - 2;
-  return `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
+  return isAr
+    ? `${isolateBidi(clean[0])} و${isolateBidi(clean[1])} و${remaining === 1 ? "آخر" : remaining === 2 ? "آخران" : `${remaining} آخرين`}`
+    : `${clean[0]}, ${clean[1]}, and ${remaining} ${remaining === 1 ? "other" : "others"}`;
 }
 
 function findPlaylistMatch(
@@ -253,6 +280,7 @@ export function analyzePartyFileMismatch(
     return null;
   }
 
+  const isAr = getLocale() === "ar";
   if (!localHasFile) {
     const primary =
       remotePeersWithFile.find((p) => p.isHost) ??
@@ -273,12 +301,20 @@ export function analyzePartyFileMismatch(
     let message: string;
     if (remotePeersWithFile.length === 1) {
       message = primaryInfo.isPrivate
-        ? `${primary.username} has a video open that isn't open on your PC.`
-        : `${primary.username} opened “${primaryInfo.label}”, which isn't open on your PC.`;
+        ? (isAr
+          ? `لدى ${isolateBidi(primary.username)} فيديو مفتوح ليس مفتوحاً على جهازك.`
+          : `${primary.username} has a video open that isn't open on your PC.`)
+        : (isAr
+          ? `فتح ${isolateBidi(primary.username)} «${isolateBidi(primaryInfo.label)}»، وهو غير مفتوح على جهازك.`
+          : `${primary.username} opened “${primaryInfo.label}”, which isn't open on your PC.`);
     } else if (allShareSameTitle) {
-      message = `${namesLabel} have “${primaryInfo.label}” open, which isn't open on your PC.`;
+      message = isAr
+        ? `لدى ${namesLabel} «${isolateBidi(primaryInfo.label)}» مفتوح، وهو غير مفتوح على جهازك.`
+        : `${namesLabel} have “${primaryInfo.label}” open, which isn't open on your PC.`;
     } else {
-      message = `${namesLabel} have videos open that aren't open on your PC.`;
+      message = isAr
+        ? `لدى ${namesLabel} فيديوهات مفتوحة ليست مفتوحة على جهازك.`
+        : `${namesLabel} have videos open that aren't open on your PC.`;
     }
 
     const peerSig = remotePeersWithFile
@@ -289,7 +325,7 @@ export function analyzePartyFileMismatch(
     return {
       kind: "notOpenOnPc",
       signature: `notOpen|${peerSig}`,
-      title: "Video not open on your PC",
+      title: isAr ? "الفيديو غير مفتوح على جهازك" : "Video not open on your PC",
       message,
       deltaBadge: null,
       localChip: null,
@@ -333,13 +369,19 @@ export function analyzePartyFileMismatch(
 
   if (isDifferentMedia) {
     kind = "differentFile";
-    title = "Different video open";
+    title = isAr ? "ملف فيديو مختلف" : "Different video open";
     if (mismatched.length === 1) {
       message = primaryInfo.isPrivate
-        ? `You have “${localInfo.label}” open on your PC, which doesn't match ${primary.username}'s video.`
-        : `You have “${localInfo.label}” open on your PC, while ${primary.username} opened “${primaryInfo.label}”.`;
+        ? (isAr
+          ? `لديك «${isolateBidi(localInfo.label)}» مفتوح على جهازك، وهو لا يطابق فيديو ${isolateBidi(primary.username)}.`
+          : `You have “${localInfo.label}” open on your PC, which doesn't match ${primary.username}'s video.`)
+        : (isAr
+          ? `لديك «${isolateBidi(localInfo.label)}» مفتوح على جهازك، بينما فتح ${isolateBidi(primary.username)} «${isolateBidi(primaryInfo.label)}».`
+          : `You have “${localInfo.label}” open on your PC, while ${primary.username} opened “${primaryInfo.label}”.`);
     } else {
-      message = `${formatNameList(mismatchedNames)} opened a different video than your “${localInfo.label}”.`;
+      message = isAr
+        ? `${formatNameList(mismatchedNames)} فتحوا فيديو مختلفاً عن «${isolateBidi(localInfo.label)}».`
+        : `${formatNameList(mismatchedNames)} opened a different video than your “${localInfo.label}”.`;
     }
   } else {
     const rawDelta = primary.durationDeltaSecs;
@@ -352,17 +394,29 @@ export function analyzePartyFileMismatch(
 
     if (primary.sourceRelation === "fpsMismatch") {
       kind = "fpsMismatch";
-      title = "Different frame rate or speed";
-      const fpsHint = primary.suggestedFpsLabel ? ` (${primary.suggestedFpsLabel})` : "";
+      title = isAr ? "معدل إطارات (FPS) أو سرعة مختلفة" : "Different frame rate or speed";
+      const fpsHint = primary.suggestedFpsLabel
+        ? isAr
+          ? ` (${isolateBidi(primary.suggestedFpsLabel)})`
+          : ` (${primary.suggestedFpsLabel})`
+        : "";
       message = deltaText
-        ? `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy${fpsHint} — playback may drift.`
-        : `Your “${localInfo.label}” uses a different frame rate${fpsHint} than ${primary.username}'s copy.`;
+        ? (isAr
+          ? `نسختك «${isolateBidi(localInfo.label)}» تختلف بمقدار ${deltaText} عن نسخة ${isolateBidi(primary.username)}${fpsHint} — قد يختلف التوقيت تدريجياً أثناء المشاهدة.`
+          : `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy${fpsHint} — playback may drift.`)
+        : (isAr
+          ? `نسختك «${isolateBidi(localInfo.label)}» بمعدل إطارات مختلف${fpsHint} عن نسخة ${isolateBidi(primary.username)}.`
+          : `Your “${localInfo.label}” uses a different frame rate${fpsHint} than ${primary.username}'s copy.`);
     } else {
       kind = "durationMismatch";
-      title = "Different cut or video length";
+      title = isAr ? "نسخة مختلفة أو فرق في مدة الفيديو" : "Different cut or video length";
       message = deltaText
-        ? `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy — scenes may not line up.`
-        : `Your “${localInfo.label}” has a different length than ${primary.username}'s copy.`;
+        ? (isAr
+          ? `نسختك «${isolateBidi(localInfo.label)}» تختلف بمقدار ${deltaText} عن نسخة ${isolateBidi(primary.username)} — قد لا تتطابق المشاهد.`
+          : `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy — scenes may not line up.`)
+        : (isAr
+          ? `نسختك «${isolateBidi(localInfo.label)}» مدتها مختلفة عن نسخة ${isolateBidi(primary.username)}.`
+          : `Your “${localInfo.label}” has a different length than ${primary.username}'s copy.`);
     }
   }
 
@@ -390,10 +444,10 @@ export function analyzePartyFileMismatch(
     deltaBadge,
     localChip: localInfo.label || localBase,
     localChipTitle: localBase,
-    peerChip: primaryInfo.isPrivate ? "Private video" : primaryInfo.label,
+    peerChip: primaryInfo.isPrivate ? (isAr ? "فيديو خاص" : "Private video") : primaryInfo.label,
     peerChipOwner: primary.username,
     peerChipTitle: primaryInfo.isPrivate
-      ? "Title hidden by privacy setting"
+      ? (isAr ? "العنوان مخفي حسب إعدادات الخصوصية" : "Title hidden by privacy setting")
       : primary.fileName
         ? getFileDisplayName(primary.fileName)
         : null,
@@ -424,63 +478,68 @@ export function formatParticipantMatchBadge(
     scaleCalibrated?: boolean;
   },
 ): ParticipantMatchBadge {
+  const isAr = getLocale() === "ar";
   const peerHasFile = Boolean(participant.fileName?.trim());
   const aligned = Boolean(options.aligned);
   const scaleCalibrated = Boolean(options.scaleCalibrated);
 
   if (options.isSelf) {
     if (!options.localHasFile) {
-      return { text: "No video open", className: "text-muted", isMismatch: false };
+      return { text: isAr ? "لا يوجد فيديو مفتوح" : "No video open", className: "text-muted", isMismatch: false };
     }
-    return { text: "Video loaded", className: "text-secondary", isMismatch: false };
+    return { text: isAr ? "الفيديو مفتوح" : "Video loaded", className: "text-secondary", isMismatch: false };
   }
 
   if (!peerHasFile) {
-    return { text: "Picking a video…", className: "text-muted", isMismatch: false };
+    return { text: isAr ? "يختار فيديو…" : "Picking a video…", className: "text-muted", isMismatch: false };
   }
 
   if (!options.localHasFile) {
-    return { text: "Not open on your PC", className: "text-warn", isMismatch: true };
+    return { text: isAr ? "غير مفتوح على جهازك" : "Not open on your PC", className: "text-warn", isMismatch: true };
   }
 
   switch (participant.fileMatch) {
     case "matched":
-      return { text: "Same video", className: "text-secondary", isMismatch: false };
+      return { text: isAr ? "نفس الفيديو" : "Same video", className: "text-secondary", isMismatch: false };
     case "sameLengthDifferentEncode":
       if (aligned) {
-        return { text: "Aligned", className: "text-ok", isMismatch: false };
+        return { text: isAr ? "متزامن" : "Aligned", className: "text-ok", isMismatch: false };
       }
-      return { text: "Different format", className: "text-secondary", isMismatch: false };
+      return { text: isAr ? "صيغة مختلفة" : "Different format", className: "text-secondary", isMismatch: false };
     case "durationMismatch":
       if (participant.sourceRelation === "fpsMismatch") {
         if (scaleCalibrated) {
-          return { text: "FPS matched", className: "text-ok", isMismatch: false };
+          return { text: isAr ? "تمت مطابقة FPS" : "FPS matched", className: "text-ok", isMismatch: false };
         }
         return {
-          text: participant.suggestedFpsLabel || "FPS differs",
+          text: participant.suggestedFpsLabel || (isAr ? "فرق في الإطارات (FPS)" : "FPS differs"),
           className: "text-warn",
           isMismatch: true,
         };
       }
       if (participant.sourceRelation === "differentCut") {
         if (aligned) {
-          return { text: "Aligned", className: "text-ok", isMismatch: false };
+          return { text: isAr ? "متزامن" : "Aligned", className: "text-ok", isMismatch: false };
         }
         const delta = participant.durationDeltaSecs;
         const deltaStr =
           typeof delta === "number" && Number.isFinite(delta)
             ? ` (${formatSignedOffset(delta)})`
             : "";
-        return { text: `Source differs${deltaStr}`, className: "text-warn", isMismatch: true };
+        return {
+          text: isAr ? `نسخة مختلفة${deltaStr}` : `Source differs${deltaStr}`,
+          className: "text-warn",
+          isMismatch: true,
+        };
       }
       if (participant.sourceRelation === "differentMedia") {
-        return { text: "Different video", className: "text-bad", isMismatch: true };
+        return { text: isAr ? "فيديو مختلف" : "Different video", className: "text-bad", isMismatch: true };
       }
-      return { text: "Length differs", className: "text-bad", isMismatch: true };
+      return { text: isAr ? "فرق في المدة" : "Length differs", className: "text-bad", isMismatch: true };
     case "differentFile":
-      return { text: "Different video", className: "text-warn", isMismatch: true };
+      return { text: isAr ? "فيديو مختلف" : "Different video", className: "text-warn", isMismatch: true };
     default:
-      return { text: "Checking video…", className: "text-muted", isMismatch: false };
+      return { text: isAr ? "جارٍ فحص الفيديو…" : "Checking video…", className: "text-muted", isMismatch: false };
   }
 }
 
@@ -673,7 +732,10 @@ export function resolveAutoOpenPartyMedia(
     remotePeersMatchingTarget.find((p) => p.isAdmin) ??
     remotePeersMatchingTarget.find((p) => p.isController) ??
     remotePeersMatchingTarget[0];
-  const leaderUsername = leaderPeer?.username ?? input.mismatch.peerChipOwner ?? "party";
+  const leaderUsername =
+    leaderPeer?.username ??
+    input.mismatch.peerChipOwner ??
+    (getLocale() === "ar" ? "الغرفة" : "party");
 
   if (input.mismatch.matchedPlaylistItem) {
     if (input.loadInFlight) {
@@ -690,7 +752,8 @@ export function resolveAutoOpenPartyMedia(
     };
   }
 
-  const usableLocalMatch = input.localMatches.find((c) => !c.isCloudPlaceholder) ?? null;
+  const usableLocalMatch =
+    input.localMatches.find((c) => !c.isCloudPlaceholder && c.confidence === "high") ?? null;
   if (usableLocalMatch) {
     if (input.loadInFlight) {
       return { action: "waiting", suppressBanner: true };

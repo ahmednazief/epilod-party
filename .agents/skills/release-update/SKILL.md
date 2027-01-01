@@ -122,6 +122,24 @@ What this executes automatically:
    - Fetches `https://github.com/ahmednazief/epilod-party/releases/latest/download/epilod-update-manifest.json` and verifies version & SHA-256.
    - Sends HTTP `HEAD` to both `downloadUrl` and `patch.downloadUrl` and confirms HTTP `200` + matching `Content-Length`.
 
+### Partial Update (`CoreUpdate`) Compatibility & Safety Rules
+
+Follow these hard rules on **every** release so in-app partial updates never break older installed versions:
+
+1. **Never emit new `.epkg` `ComponentId` wire variants:**
+   - Existing installed updaters (`src-tauri/src/updater.rs`) call `read_manifest()` on **both** `Epilod.Party.Setup.exe` and `Epilod.Party.CoreUpdate.exe` before launching either binary.
+   - Only the 4 legacy wire IDs are allowed in generated `.epkg` manifests: `core`, `mpv`, `fonts`, `syncplay`.
+   - ONNX weights (`resources/weights/*.epcw`) are classified under `ComponentId::Fonts` so `CoreUpdate.exe --components core` excludes them (~11 MB patch size) while remaining 100% readable by older updaters.
+   - Enforced automatically by `classify_component_only_emits_legacy_compatible_wire_ids` (`epilod-installer-core` unit test) and by `build-installer.ps1` / `publish-release.ps1`.
+2. **Reset `patchMinVersion` whenever ANY non-Core asset changes:**
+   - `publish-release.ps1` automatically inspects `git diff <last-tag>..HEAD` and resets `patchMinVersion` to `<TargetVersion>` (forcing older installs to download full `Setup.exe`, ~63 MB) if any of these paths changed:
+     - `crates/epilod-core/weights/`
+     - `scripts/mpv.lock`, `scripts/fetch-mpv.ps1`, `scripts/pack_onnx_weights.py`
+     - `third_party_notices.md`, `scripts/syncplay/`, `src-tauri/resources/`
+   - For Core-only releases (Rust/React/CSS changes), `publish-release.ps1` inherits the previous `patch.minSupportedVersion` (currently `0.4.4`), so `v0.4.4+` installs automatically receive the ~11 MB `CoreUpdate.exe` quick patch.
+3. **Never leave an overwritten release stuck in `Draft`:**
+   - When `-OverwriteRelease` is used (without `-Draft`), `publish-release.ps1` passes `--draft=false --latest` to `gh release edit` so `/releases/latest/download/epilod-update-manifest.json` always updates immediately.
+
 ### Useful Flags for Edge Cases
 
 - `-PatchMinVersion <semver>`: Override the auto-detected minimum version eligible for `CoreUpdate`.

@@ -271,7 +271,11 @@ fn is_patch_eligible_with_dir(release: &ReleaseManifest, install_dir: Option<&Pa
         return false;
     }
 
-    let has_ffmpeg = dir.join("resources").join("mpv").join("ffmpeg.exe").is_file()
+    let has_ffmpeg = dir
+        .join("resources")
+        .join("mpv")
+        .join("ffmpeg.exe")
+        .is_file()
         || dir.join("ffmpeg.exe").is_file();
     if !has_ffmpeg {
         return false;
@@ -289,6 +293,16 @@ fn is_patch_eligible_with_dir(release: &ReleaseManifest, install_dir: Option<&Pa
     ];
     for font in required_fonts {
         if !fonts_dir.join(font).is_file() {
+            return false;
+        }
+    }
+
+    let weights_dir = dir.join("resources").join("weights");
+    if !weights_dir.is_dir() {
+        return false;
+    }
+    for weight in epilod_core::dpdfnet_onnx::REQUIRED_WEIGHT_FILES {
+        if !weights_dir.join(weight).is_file() {
             return false;
         }
     }
@@ -420,7 +434,12 @@ fn find_verified_cached_update(
     let trusted_pubkey = EMBEDDED_UPDATE_PUBKEY_HEX;
     #[cfg(test)]
     let trusted_pubkey = None;
-    find_verified_cached_update_with_pubkey(cache_dir, fallback_release, deep_verify, trusted_pubkey)
+    find_verified_cached_update_with_pubkey(
+        cache_dir,
+        fallback_release,
+        deep_verify,
+        trusted_pubkey,
+    )
 }
 
 fn find_verified_cached_update_with_pubkey(
@@ -496,12 +515,8 @@ where
                 }
             };
             let ok = if deep_verify {
-                verify_downloaded_installer(
-                    &exe_path,
-                    effective.size_bytes,
-                    &effective.sha256,
-                )
-                .is_ok()
+                verify_downloaded_installer(&exe_path, effective.size_bytes, &effective.sha256)
+                    .is_ok()
                     && verify_sfx_payload_matches(&exe_path, &effective.version).is_ok()
             } else {
                 fs::metadata(&exe_path)
@@ -539,7 +554,13 @@ where
                     .is_ok()
                     && verify_sfx_payload_matches(&exe_path, &release.version).is_ok()
                 {
-                    let _ = write_ready_metadata_atomic(cache_dir, release, &exe_path, unix_now(), false);
+                    let _ = write_ready_metadata_atomic(
+                        cache_dir,
+                        release,
+                        &exe_path,
+                        unix_now(),
+                        false,
+                    );
                     return Some((release.clone(), exe_path, sig_verified));
                 }
             }
@@ -918,15 +939,8 @@ async fn download_update_inner(
     sig_verified: bool,
 ) -> Result<AppUpdateStatusDto, String> {
     if is_patch_eligible(release) {
-        match download_package_inner(
-            app,
-            cancel_flag,
-            cancel_notify,
-            release,
-            sig_verified,
-            true,
-        )
-        .await
+        match download_package_inner(app, cancel_flag, cancel_notify, release, sig_verified, true)
+            .await
         {
             Ok(status) => return Ok(status),
             Err(err) => {
@@ -2627,6 +2641,9 @@ mod tests {
             file_name: Some("Epilod Party Setup.exe".to_string()),
             signature: None,
             patch: None,
+            mandatory: false,
+            min_required_version: None,
+            mandatory_reason: None,
         };
         (exe_path, manifest)
     }
@@ -2704,8 +2721,10 @@ mod tests {
     fn make_valid_baseline_dir(root: &Path) {
         let mpv_dir = root.join("resources").join("mpv");
         let fonts_dir = root.join("resources").join("fonts");
+        let weights_dir = root.join("resources").join("weights");
         fs::create_dir_all(&mpv_dir).unwrap();
         fs::create_dir_all(&fonts_dir).unwrap();
+        fs::create_dir_all(&weights_dir).unwrap();
         fs::write(root.join("Epilod Party.exe"), b"exe").unwrap();
         fs::write(mpv_dir.join("mpv.exe"), b"mpv").unwrap();
         fs::write(mpv_dir.join("ffmpeg.exe"), b"ffmpeg").unwrap();
@@ -2716,6 +2735,9 @@ mod tests {
             "NotoSansArabic-Bold.ttf",
         ] {
             fs::write(fonts_dir.join(font), b"font").unwrap();
+        }
+        for weight in epilod_core::dpdfnet_onnx::REQUIRED_WEIGHT_FILES {
+            fs::write(weights_dir.join(weight), b"epcw").unwrap();
         }
         let receipt = epilod_installer_core::receipt::InstallReceipt {
             schema_version: 1,
@@ -2760,11 +2782,15 @@ mod tests {
                 file_name: Some("Epilod.Party.CoreUpdate.exe".into()),
                 signature: None,
             }),
+            mandatory: false,
+            min_required_version: None,
+            mandatory_reason: None,
         }
     }
 
     #[test]
-    fn patch_eligibility_validates_complete_baseline_and_falls_back_on_missing_or_malformed_components() {
+    fn patch_eligibility_validates_complete_baseline_and_falls_back_on_missing_or_malformed_components(
+    ) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -2801,6 +2827,12 @@ mod tests {
         fs::remove_dir_all(fonts_file.join("resources").join("fonts")).unwrap();
         fs::write(fonts_file.join("resources").join("fonts"), b"not-a-dir").unwrap();
         assert!(!is_patch_eligible_with_dir(&release, Some(&fonts_file)));
+
+        // 5b. Missing required weights directory
+        let no_weights = base.join("no_weights");
+        make_valid_baseline_dir(&no_weights);
+        fs::remove_dir_all(no_weights.join("resources").join("weights")).unwrap();
+        assert!(!is_patch_eligible_with_dir(&release, Some(&no_weights)));
 
         // 6. Missing or malformed install receipt
         let bad_receipt = base.join("bad_receipt");
@@ -2870,13 +2902,8 @@ mod tests {
         write_ready_metadata_atomic(&cache_dir, &full_manifest, &patch_exe, 1_700_000_000, true)
             .unwrap();
 
-        let found = find_verified_cached_update_inner(
-            &cache_dir,
-            None,
-            true,
-            Some(&pubkey_hex),
-            |_| true,
-        );
+        let found =
+            find_verified_cached_update_inner(&cache_dir, None, true, Some(&pubkey_hex), |_| true);
         let (effective, resolved_exe, sig_verified) =
             found.expect("Signed cached CoreUpdate must verify cleanly with real Ed25519 pubkey");
         assert!(sig_verified);
@@ -2886,13 +2913,8 @@ mod tests {
         // Regression proof: storing the mutated manifest (the old v0.4.0 bug) MUST fail Ed25519 verification
         let mutated = effective_download_manifest(&full_manifest, true);
         write_ready_metadata_atomic(&cache_dir, &mutated, &patch_exe, 1_700_000_000, true).unwrap();
-        let rejected = find_verified_cached_update_inner(
-            &cache_dir,
-            None,
-            true,
-            Some(&pubkey_hex),
-            |_| true,
-        );
+        let rejected =
+            find_verified_cached_update_inner(&cache_dir, None, true, Some(&pubkey_hex), |_| true);
         assert!(
             rejected.is_none(),
             "Mutated manifest must fail Ed25519 signature verification"

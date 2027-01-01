@@ -20,7 +20,11 @@ pub const EP_CHAT_REACT_PREFIX: &str = "~EPCR:";
 pub const EP_CHAT_SEEN_PREFIX: &str = "~EPCS:";
 pub const EP_POLL_CREATE_PREFIX: &str = "~EPP:";
 pub const EP_POLL_VOTE_PREFIX: &str = "~EPQ:";
+pub const EP_POLL_ADD_OPTION_PREFIX: &str = "~EPO:";
+pub const MAX_POLL_OPTIONS: usize = 8;
 pub const EP_ROOM_NAME_PREFIX: &str = "~EPN:";
+pub const EP_BRB_PREFIX: &str = "~EPB:";
+pub const EP_HIGHLIGHT_PREFIX: &str = "~EPH:";
 pub const MAX_CHAT_IMAGE_BYTES: usize = 200 * 1024;
 pub const MAX_CHAT_IMAGE_CAPTION_CHARS: usize = 220;
 pub const MAX_CHAT_BEACON_CHARS: usize = 144;
@@ -883,18 +887,80 @@ pub fn decode_epv_rating(message: &str) -> Option<RatingVotePacket> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct RatingOutroHintPacket {
+    pub key: String,
+    pub start_secs: f32,
+    pub end_secs: f32,
+}
+
+pub fn encode_epv_outro_hint(packet: &RatingOutroHintPacket) -> Option<String> {
+    if !packet.start_secs.is_finite() || !(0.0..=86_400.0).contains(&packet.start_secs) {
+        return None;
+    }
+    if !packet.end_secs.is_finite() || !(0.0..=86_400.0).contains(&packet.end_secs) {
+        return None;
+    }
+    let key = sanitize_rating_key(&packet.key)?;
+    let key_bytes = key.as_bytes();
+    let start_tenths = (packet.start_secs * 10.0).round() as u32;
+    let end_tenths = (packet.end_secs * 10.0).round() as u32;
+    let mut raw = Vec::with_capacity(10 + key_bytes.len());
+    raw.push(5u8); // v5: outro timing hint (shares ~EPV: prefix for silent filtering)
+    raw.extend_from_slice(&start_tenths.to_be_bytes());
+    raw.extend_from_slice(&end_tenths.to_be_bytes());
+    raw.push(key_bytes.len() as u8);
+    raw.extend_from_slice(key_bytes);
+    let encoded = format!("{EP_RATING_CHAT_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_REACTION_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_epv_outro_hint(message: &str) -> Option<RatingOutroHintPacket> {
+    let payload = message.trim().strip_prefix(EP_RATING_CHAT_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 11 || bytes[0] != 5 {
+        return None;
+    }
+    let start_tenths = u32::from_be_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]);
+    let end_tenths = u32::from_be_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]);
+    if start_tenths > 864_000 || end_tenths > 864_000 {
+        return None;
+    }
+    let key_len = bytes[9] as usize;
+    if key_len == 0 || key_len > 48 || 10 + key_len != bytes.len() {
+        return None;
+    }
+    let key_raw = std::str::from_utf8(&bytes[10..]).ok()?;
+    let key = sanitize_rating_key(key_raw)?;
+    Some(RatingOutroHintPacket {
+        key,
+        start_secs: (start_tenths as f32) / 10.0,
+        end_secs: (end_tenths as f32) / 10.0,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollCreatePacket {
     pub id: String,
     pub question: String,
     pub options: Vec<String>,
     pub ttl_secs: u16,
+    pub allow_add_options: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PollVotePacket {
     pub poll_id: String,
-    pub option_idx: u8, // 0..4 for option vote, 255 for close early
+    pub option_idx: u8, // 0..MAX_POLL_OPTIONS for option vote, 255 for close early
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PollAddOptionPacket {
+    pub poll_id: String,
+    pub text: String,
 }
 
 pub fn sanitize_poll_id(raw: &str) -> Option<String> {
@@ -942,8 +1008,10 @@ pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
     if id_b.len() > 24 || q_b.len() > 240 {
         return None;
     }
-    let mut raw = Vec::with_capacity(16 + q_b.len());
-    raw.push(1u8); // version
+    let mut raw = Vec::with_capacity(17 + q_b.len());
+    // Emit v1 (no trailing flags byte) when allow_add_options is false for full backwards compatibility.
+    let version = if packet.allow_add_options { 2u8 } else { 1u8 };
+    raw.push(version);
     raw.extend_from_slice(&ttl.to_le_bytes());
     raw.push(id_b.len() as u8);
     raw.extend_from_slice(id_b);
@@ -958,6 +1026,9 @@ pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
         raw.push(ob.len() as u8);
         raw.extend_from_slice(ob);
     }
+    if packet.allow_add_options {
+        raw.push(0x01u8); // flags: bit 0 = allow_add_options
+    }
     let encoded = format!("{EP_POLL_CREATE_PREFIX}{}", encode_base64_url(&raw));
     if encoded.len() > MAX_CHAT_MESSAGE_CHARS {
         return None;
@@ -968,9 +1039,10 @@ pub fn encode_epp_poll_create(packet: &PollCreatePacket) -> Option<String> {
 pub fn decode_epp_poll_create(message: &str) -> Option<PollCreatePacket> {
     let payload = message.trim().strip_prefix(EP_POLL_CREATE_PREFIX)?;
     let bytes = decode_base64_url(payload)?;
-    if bytes.len() < 8 || bytes[0] != 1 {
+    if bytes.len() < 8 || (bytes[0] != 1 && bytes[0] != 2) {
         return None;
     }
+    let version = bytes[0];
     let ttl_secs = u16::from_le_bytes([bytes[1], bytes[2]]).clamp(10, 120);
     let mut pos = 3usize;
     let id_len = *bytes.get(pos)? as usize;
@@ -1003,20 +1075,31 @@ pub fn decode_epp_poll_create(message: &str) -> Option<PollCreatePacket> {
         options.push(opt);
         pos += ob_len;
     }
-    if pos != bytes.len() {
-        return None;
-    }
+    let allow_add_options = if version == 2 {
+        let flags = *bytes.get(pos)?;
+        pos += 1;
+        if pos != bytes.len() {
+            return None;
+        }
+        (flags & 0x01) != 0
+    } else {
+        if pos != bytes.len() {
+            return None;
+        }
+        false
+    };
     Some(PollCreatePacket {
         id,
         question,
         options,
         ttl_secs,
+        allow_add_options,
     })
 }
 
 pub fn encode_epq_poll_vote(packet: &PollVotePacket) -> Option<String> {
     let poll_id = sanitize_poll_id(&packet.poll_id)?;
-    if packet.option_idx >= 4 && packet.option_idx != 255 {
+    if packet.option_idx >= MAX_POLL_OPTIONS as u8 && packet.option_idx != 255 {
         return None;
     }
     let id_b = poll_id.as_bytes();
@@ -1039,7 +1122,7 @@ pub fn decode_epq_poll_vote(message: &str) -> Option<PollVotePacket> {
         return None;
     }
     let option_idx = bytes[1];
-    if option_idx >= 4 && option_idx != 255 {
+    if option_idx >= MAX_POLL_OPTIONS as u8 && option_idx != 255 {
         return None;
     }
     let id_len = bytes[2] as usize;
@@ -1050,6 +1133,148 @@ pub fn decode_epq_poll_vote(message: &str) -> Option<PollVotePacket> {
     Some(PollVotePacket {
         poll_id,
         option_idx,
+    })
+}
+
+pub fn encode_epo_poll_add_option(packet: &PollAddOptionPacket) -> Option<String> {
+    let poll_id = sanitize_poll_id(&packet.poll_id)?;
+    let text = sanitize_poll_text(&packet.text, 32)?;
+    let id_b = poll_id.as_bytes();
+    let text_b = text.as_bytes();
+    if id_b.len() > 24 || text_b.is_empty() || text_b.len() > 128 {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(3 + id_b.len() + text_b.len());
+    raw.push(1u8); // version
+    raw.push(id_b.len() as u8);
+    raw.extend_from_slice(id_b);
+    raw.push(text_b.len() as u8);
+    raw.extend_from_slice(text_b);
+    let encoded = format!("{EP_POLL_ADD_OPTION_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_MESSAGE_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_epo_poll_add_option(message: &str) -> Option<PollAddOptionPacket> {
+    let payload = message.trim().strip_prefix(EP_POLL_ADD_OPTION_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 4 || bytes[0] != 1 {
+        return None;
+    }
+    let mut pos = 1usize;
+    let id_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if id_len == 0 || id_len > 24 || pos + id_len > bytes.len() {
+        return None;
+    }
+    let poll_id = sanitize_poll_id(std::str::from_utf8(&bytes[pos..pos + id_len]).ok()?)?;
+    pos += id_len;
+    let text_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if text_len == 0 || text_len > 128 || pos + text_len != bytes.len() {
+        return None;
+    }
+    let text = sanitize_poll_text(std::str::from_utf8(&bytes[pos..pos + text_len]).ok()?, 32)?;
+    Some(PollAddOptionPacket { poll_id, text })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrbPacket {
+    pub active: bool,
+    pub duration_secs: u16,
+    pub countdown_secs: u8,
+}
+
+pub fn encode_epb_brb(packet: &BrbPacket) -> Option<String> {
+    let dur = packet.duration_secs.clamp(0, 1800);
+    let cd = packet.countdown_secs.min(10);
+    let mut raw = Vec::with_capacity(5);
+    raw.push(1u8);
+    raw.push(if packet.active { 1 } else { 0 });
+    raw.extend_from_slice(&dur.to_le_bytes());
+    raw.push(cd);
+    Some(format!("{EP_BRB_PREFIX}{}", encode_base64_url(&raw)))
+}
+
+pub fn decode_epb_brb(message: &str) -> Option<BrbPacket> {
+    let payload = message.trim().strip_prefix(EP_BRB_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() != 5 || bytes[0] != 1 {
+        return None;
+    }
+    Some(BrbPacket {
+        active: bytes[1] != 0,
+        duration_secs: u16::from_le_bytes([bytes[2], bytes[3]]).clamp(0, 1800),
+        countdown_secs: bytes[4].min(10),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightPacket {
+    pub id: String,
+    pub position_secs: f64,
+    pub label: String,
+}
+
+pub fn encode_eph_highlight(packet: &HighlightPacket) -> Option<String> {
+    let id = sanitize_poll_id(&packet.id)?;
+    if !packet.position_secs.is_finite() || packet.position_secs < 0.0 {
+        return None;
+    }
+    let pos_ms = (packet.position_secs * 1000.0)
+        .round()
+        .clamp(0.0, 86_400_000.0) as u32;
+    let label = sanitize_poll_text(&packet.label, 48).unwrap_or_default();
+    let id_b = id.as_bytes();
+    let lbl_b = label.as_bytes();
+    let mut raw = Vec::with_capacity(7 + id_b.len() + lbl_b.len());
+    raw.push(1u8);
+    raw.extend_from_slice(&pos_ms.to_le_bytes());
+    raw.push(id_b.len() as u8);
+    raw.extend_from_slice(id_b);
+    raw.push(lbl_b.len() as u8);
+    raw.extend_from_slice(lbl_b);
+    let encoded = format!("{EP_HIGHLIGHT_PREFIX}{}", encode_base64_url(&raw));
+    if encoded.len() > MAX_CHAT_REACTION_CHARS {
+        return None;
+    }
+    Some(encoded)
+}
+
+pub fn decode_eph_highlight(message: &str) -> Option<HighlightPacket> {
+    let payload = message.trim().strip_prefix(EP_HIGHLIGHT_PREFIX)?;
+    let bytes = decode_base64_url(payload)?;
+    if bytes.len() < 7 || bytes[0] != 1 {
+        return None;
+    }
+    let pos_ms = u32::from_le_bytes(bytes[1..5].try_into().ok()?);
+    let mut pos = 5usize;
+    let id_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if id_len == 0 || id_len > 24 || pos + id_len > bytes.len() {
+        return None;
+    }
+    let id = sanitize_poll_id(std::str::from_utf8(&bytes[pos..pos + id_len]).ok()?)?;
+    pos += id_len;
+    let lbl_len = *bytes.get(pos)? as usize;
+    pos += 1;
+    if lbl_len > 192 || pos + lbl_len != bytes.len() {
+        return None;
+    }
+    let label = if lbl_len == 0 {
+        String::new()
+    } else {
+        sanitize_poll_text(std::str::from_utf8(&bytes[pos..pos + lbl_len]).ok()?, 48)
+            .unwrap_or_default()
+    };
+    Some(HighlightPacket {
+        id,
+        position_secs: f64::from(pos_ms) / 1000.0,
+        label,
     })
 }
 
@@ -2114,9 +2339,7 @@ impl P2pWireFrame {
                 let flags = rest[8];
                 let len = u16::from_be_bytes([rest[9], rest[10]]) as usize;
                 let end_of_talk = (flags & VOICE_FLAG_END_OF_TALK) != 0;
-                if len > MAX_VOICE_OPUS_BYTES
-                    || (len == 0 && !end_of_talk)
-                    || rest.len() < 12 + len
+                if len > MAX_VOICE_OPUS_BYTES || (len == 0 && !end_of_talk) || rest.len() < 12 + len
                 {
                     return None;
                 }
@@ -2536,6 +2759,40 @@ impl P2pIdentity {
             .expect("non-contributory X25519 peer public key")
     }
 
+    /// Derives a directional `StreamCrypto` session cipher for zero-cost direct P2P streaming,
+    /// reusing this peer's X25519 shared secret (optionally mixed with `room_psk`).
+    pub fn try_establish_stream_with_psk(
+        &self,
+        peer_pubkey: [u8; 32],
+        peer_session_id: u32,
+        room_psk: Option<[u8; 32]>,
+    ) -> Option<crate::p2p_stream::StreamCrypto> {
+        let shared = self.secret.diffie_hellman(&PublicKey::from(peer_pubkey));
+        if !shared.was_contributory() {
+            return None;
+        }
+        let mut mixed = [0u8; 32];
+        let mut h = Sha256::new();
+        if let Some(psk) = room_psk.as_ref() {
+            h.update(b"epilod-stream-x25519-psk-v1:");
+            h.update(shared.as_bytes());
+            h.update(psk);
+        } else {
+            h.update(b"epilod-stream-x25519-v1:");
+            h.update(shared.as_bytes());
+        }
+        mixed.copy_from_slice(&h.finalize());
+        let local_sid = format!("{:08x}", self.session_id);
+        let remote_sid = format!("{:08x}", peer_session_id);
+        Some(crate::p2p_stream::StreamCrypto::derive(
+            &mixed,
+            &self.pubkey,
+            &peer_pubkey,
+            &local_sid,
+            &remote_sid,
+        ))
+    }
+
     pub fn try_establish_voice_e2e_auth_with_psk(
         &self,
         wire_room: &str,
@@ -2600,8 +2857,13 @@ impl P2pIdentity {
         peer_session_id: u32,
         room_psk: Option<[u8; 32]>,
     ) -> VoiceE2eOriginAuth {
-        self.try_establish_voice_e2e_auth_with_psk(wire_room, peer_pubkey, peer_session_id, room_psk)
-            .expect("non-contributory X25519 peer public key")
+        self.try_establish_voice_e2e_auth_with_psk(
+            wire_room,
+            peer_pubkey,
+            peer_session_id,
+            room_psk,
+        )
+        .expect("non-contributory X25519 peer public key")
     }
 }
 
@@ -2906,6 +3168,7 @@ pub struct ReliableChannel {
     outgoing: BTreeMap<u32, OutgoingMsg>,
     incoming: BTreeMap<u32, IncomingMsg>,
     completed_ids: VecDeque<u32>,
+    acked_ids: VecDeque<u32>,
 }
 
 impl ReliableChannel {
@@ -2915,6 +3178,7 @@ impl ReliableChannel {
             outgoing: BTreeMap::new(),
             incoming: BTreeMap::new(),
             completed_ids: VecDeque::new(),
+            acked_ids: VecDeque::new(),
         }
     }
 
@@ -3069,6 +3333,10 @@ impl ReliableChannel {
                     }
                     if msg.acked.iter().all(|&a| a) {
                         self.outgoing.remove(&msg_id);
+                        self.acked_ids.push_back(msg_id);
+                        while self.acked_ids.len() > 64 {
+                            self.acked_ids.pop_front();
+                        }
                     }
                 }
                 (Vec::new(), None)
@@ -3120,9 +3388,7 @@ impl ReliableChannel {
     pub fn mark_sent(&mut self, msg_id: u32, now_ms: u64) {
         if let Some(msg) = self.outgoing.get_mut(&msg_id) {
             let stamped = now_ms.max(1);
-            for ts in &mut msg.last_sent_ms {
-                *ts = stamped;
-            }
+            msg.last_sent_ms.fill(stamped);
         }
     }
 
@@ -3137,6 +3403,27 @@ impl ReliableChannel {
 
     pub fn is_pending(&self, msg_id: u32) -> bool {
         self.outgoing.contains_key(&msg_id)
+    }
+
+    pub fn is_acked(&self, msg_id: u32) -> bool {
+        self.acked_ids.contains(&msg_id)
+    }
+
+    pub fn unacked_frames_for_message(&self, msg_id: u32) -> Option<Vec<P2pWireFrame>> {
+        let msg = self.outgoing.get(&msg_id)?;
+        let total = msg.chunks.len() as u16;
+        let mut frames = Vec::new();
+        for (idx, chunk) in msg.chunks.iter().enumerate() {
+            if !msg.acked.get(idx).copied().unwrap_or(false) {
+                frames.push(P2pWireFrame::Chunk {
+                    msg_id: msg.msg_id,
+                    idx: idx as u16,
+                    total,
+                    data: chunk.clone(),
+                });
+            }
+        }
+        Some(frames)
     }
 }
 
@@ -3361,6 +3648,41 @@ mod tests {
     }
 
     #[test]
+    fn epv_outro_hint_roundtrip_and_validate() {
+        let hint = RatingOutroHintPacket {
+            key: "solo_leveling_s02e01_1a2b3c_48".to_string(),
+            start_secs: 1320.4,
+            end_secs: 1410.0,
+        };
+        let encoded = encode_epv_outro_hint(&hint).expect("encode outro hint");
+        assert!(encoded.starts_with(EP_RATING_CHAT_PREFIX));
+        assert!(decode_epv_rating(&encoded).is_none());
+        let decoded = decode_epv_outro_hint(&encoded).expect("decode outro hint");
+        assert_eq!(decoded.key, hint.key);
+        assert!((decoded.start_secs - hint.start_secs).abs() < 0.05);
+        assert!((decoded.end_secs - hint.end_secs).abs() < 0.05);
+
+        assert!(encode_epv_outro_hint(&RatingOutroHintPacket {
+            key: "k1".to_string(),
+            start_secs: -1.0,
+            end_secs: 10.0,
+        })
+        .is_none());
+        assert!(encode_epv_outro_hint(&RatingOutroHintPacket {
+            key: "k1".to_string(),
+            start_secs: 90_000.0,
+            end_secs: 10.0,
+        })
+        .is_none());
+        assert!(encode_epv_outro_hint(&RatingOutroHintPacket {
+            key: "".to_string(),
+            start_secs: 100.0,
+            end_secs: 120.0,
+        })
+        .is_none());
+    }
+
+    #[test]
     fn epp_poll_and_epq_vote_roundtrip_and_validate() {
         let poll = PollCreatePacket {
             id: "poll_123".to_string(),
@@ -3371,10 +3693,22 @@ mod tests {
                 "Arrival".to_string(),
             ],
             ttl_secs: 30,
+            allow_add_options: false,
         };
         let encoded = encode_epp_poll_create(&poll).expect("encode poll");
         assert!(encoded.starts_with(EP_POLL_CREATE_PREFIX));
         assert_eq!(decode_epp_poll_create(&encoded), Some(poll));
+
+        let poll_v2 = PollCreatePacket {
+            id: "poll_open".to_string(),
+            question: "Any suggestions?".to_string(),
+            options: vec!["Dune".to_string(), "Heat".to_string()],
+            ttl_secs: 60,
+            allow_add_options: true,
+        };
+        let encoded_v2 = encode_epp_poll_create(&poll_v2).expect("encode poll v2");
+        assert!(encoded_v2.starts_with(EP_POLL_CREATE_PREFIX));
+        assert_eq!(decode_epp_poll_create(&encoded_v2), Some(poll_v2));
 
         let vote = PollVotePacket {
             poll_id: "poll_123".to_string(),
@@ -3384,10 +3718,38 @@ mod tests {
         assert!(v_enc.starts_with(EP_POLL_VOTE_PREFIX));
         assert_eq!(decode_epq_poll_vote(&v_enc), Some(vote));
 
+        // Dynamic added options (indices 4..=7) and close sentinel (255) are valid.
+        let added_vote = PollVotePacket {
+            poll_id: "poll_open".to_string(),
+            option_idx: 7,
+        };
+        assert_eq!(
+            decode_epq_poll_vote(&encode_epq_poll_vote(&added_vote).expect("encode vote idx 7")),
+            Some(added_vote)
+        );
+        assert!(encode_epq_poll_vote(&PollVotePacket {
+            poll_id: "poll_open".to_string(),
+            option_idx: 255,
+        })
+        .is_some());
+
         // Reject out-of-range option index
         assert!(encode_epq_poll_vote(&PollVotePacket {
             poll_id: "poll_123".to_string(),
-            option_idx: 4,
+            option_idx: 8,
+        })
+        .is_none());
+
+        let add_opt = PollAddOptionPacket {
+            poll_id: "poll_open".to_string(),
+            text: "Inception".to_string(),
+        };
+        let add_enc = encode_epo_poll_add_option(&add_opt).expect("encode add option");
+        assert!(add_enc.starts_with(EP_POLL_ADD_OPTION_PREFIX));
+        assert_eq!(decode_epo_poll_add_option(&add_enc), Some(add_opt));
+        assert!(encode_epo_poll_add_option(&PollAddOptionPacket {
+            poll_id: "poll_open".to_string(),
+            text: "   ".to_string(),
         })
         .is_none());
     }
@@ -3822,7 +4184,10 @@ mod tests {
     #[test]
     fn epn_room_name_roundtrips_utf8_resets_and_rejects_invalid_packets() {
         let english = encode_epn_room_name("Movie Night");
-        assert_eq!(decode_epn_room_name(&english), Some("Movie Night".to_string()));
+        assert_eq!(
+            decode_epn_room_name(&english),
+            Some("Movie Night".to_string())
+        );
 
         let arabic_emoji = encode_epn_room_name("سهرة الجمعة 🍿");
         assert_eq!(
@@ -3845,6 +4210,51 @@ mod tests {
             decode_epn_room_name(&format!("~EPN:1:{}", "A".repeat(257))),
             None
         );
+    }
+
+    #[test]
+    fn epb_brb_roundtrips_and_rejects_invalid_packets() {
+        let active = encode_epb_brb(&BrbPacket {
+            active: true,
+            duration_secs: 180,
+            countdown_secs: 3,
+        })
+        .expect("encode active brb");
+        let decoded = decode_epb_brb(&active).expect("decode active brb");
+        assert!(decoded.active);
+        assert_eq!(decoded.duration_secs, 180);
+        assert_eq!(decoded.countdown_secs, 3);
+
+        let cleared = encode_epb_brb(&BrbPacket {
+            active: false,
+            duration_secs: 0,
+            countdown_secs: 0,
+        })
+        .expect("encode cleared brb");
+        let decoded_clear = decode_epb_brb(&cleared).expect("decode cleared brb");
+        assert!(!decoded_clear.active);
+        assert_eq!(decoded_clear.duration_secs, 0);
+        assert_eq!(decoded_clear.countdown_secs, 0);
+
+        assert_eq!(decode_epb_brb("~EPB:2:1:60:"), None);
+        assert_eq!(decode_epb_brb("~EPB:1:1:abc:"), None);
+    }
+
+    #[test]
+    fn eph_highlight_roundtrips_and_rejects_invalid_packets() {
+        let pkt = encode_eph_highlight(&HighlightPacket {
+            id: "id-42".to_string(),
+            position_secs: 1234.567,
+            label: "Plot twist! 😱".to_string(),
+        })
+        .expect("encode highlight");
+        let decoded = decode_eph_highlight(&pkt).expect("decode highlight");
+        assert!((decoded.position_secs - 1234.57).abs() < 0.02);
+        assert_eq!(decoded.label, "Plot twist! 😱");
+        assert_eq!(decoded.id, "id-42");
+
+        assert_eq!(decode_eph_highlight("~EPH:1:NaN::"), None);
+        assert_eq!(decode_eph_highlight("~EPH:1:-5.0::"), None);
     }
 
     #[test]
@@ -3930,7 +4340,8 @@ mod tests {
         .is_err());
 
         // Signature tampering rejected
-        let mut raw = decode_base64_url(encoded.strip_prefix(EP2_V2_BEACON_PREFIX).unwrap()).unwrap();
+        let mut raw =
+            decode_base64_url(encoded.strip_prefix(EP2_V2_BEACON_PREFIX).unwrap()).unwrap();
         let last = raw.len() - 1;
         raw[last] ^= 0x55;
         let tampered = format!("{EP2_V2_BEACON_PREFIX}{}", encode_base64_url(&raw));
@@ -4002,23 +4413,73 @@ mod tests {
         assert_eq!(decoded, frame);
 
         // 1. Legitimate relayed packet verifies
-        assert!(r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 10, 9600, VOICE_FLAG_RELAYED, &opus, &mac));
+        assert!(r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            10,
+            9600,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &mac
+        ));
 
         // 2. Replay of same (epoch, seq) rejected
-        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 10, 9600, VOICE_FLAG_RELAYED, &opus, &mac));
+        assert!(!r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            10,
+            9600,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &mac
+        ));
 
         // 3. Mallory's forged MAC for Victim rejected
         let forged_mac = m_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 11, 10560, 0, &opus);
-        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 11, 10560, VOICE_FLAG_RELAYED, &opus, &forged_mac));
+        assert!(!r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            11,
+            10560,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &forged_mac
+        ));
 
         // 4. Tampered opus rejected
         let mac12 = v_to_r.sign_outgoing("room-alpha", "victim", 42, 1, 12, 11520, 0, &opus);
         let mut bad_opus = opus.clone();
         bad_opus[0] ^= 0xFF;
-        assert!(!r_from_v.verify_and_accept("room-alpha", "victim", 42, 1, 12, 11520, VOICE_FLAG_RELAYED, &bad_opus, &mac12));
+        assert!(!r_from_v.verify_and_accept(
+            "room-alpha",
+            "victim",
+            42,
+            1,
+            12,
+            11520,
+            VOICE_FLAG_RELAYED,
+            &bad_opus,
+            &mac12
+        ));
 
         // 5. Cross-room replay rejected
-        assert!(!r_from_v.verify_and_accept("room-beta", "victim", 42, 1, 12, 11520, VOICE_FLAG_RELAYED, &opus, &mac12));
+        assert!(!r_from_v.verify_and_accept(
+            "room-beta",
+            "victim",
+            42,
+            1,
+            12,
+            11520,
+            VOICE_FLAG_RELAYED,
+            &opus,
+            &mac12
+        ));
     }
 
     #[test]
@@ -4052,10 +4513,30 @@ mod tests {
 
         // Rollback to epoch 2 AND arbitrary rollback to epoch 1 must both be rejected
         let mac_e2_stale = tx.sign_outgoing("room-epoch", "sender", 1, 2, 1, 2880, 0, &opus);
-        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 2, 1, 2880, 0, &opus, &mac_e2_stale));
+        assert!(!rx.verify_and_accept(
+            "room-epoch",
+            "sender",
+            1,
+            2,
+            1,
+            2880,
+            0,
+            &opus,
+            &mac_e2_stale
+        ));
 
         let mac_e1_replay = tx.sign_outgoing("room-epoch", "sender", 1, 1, 2, 3840, 0, &opus);
-        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 1, 2, 3840, 0, &opus, &mac_e1_replay));
+        assert!(!rx.verify_and_accept(
+            "room-epoch",
+            "sender",
+            1,
+            1,
+            2,
+            3840,
+            0,
+            &opus,
+            &mac_e1_replay
+        ));
 
         // Forward wraparound 255 -> 1 is still allowed
         let mac_e255 = tx.sign_outgoing("room-epoch", "sender", 1, 255, 1, 4800, 0, &opus);
@@ -4071,7 +4552,17 @@ mod tests {
 
         // After wrapping to 1, jumping back to 255 is rejected
         let mac_back_255 = tx.sign_outgoing("room-epoch", "sender", 1, 255, 2, 6720, 0, &opus);
-        assert!(!rx.verify_and_accept("room-epoch", "sender", 1, 255, 2, 6720, 0, &opus, &mac_back_255));
+        assert!(!rx.verify_and_accept(
+            "room-epoch",
+            "sender",
+            1,
+            255,
+            2,
+            6720,
+            0,
+            &opus,
+            &mac_back_255
+        ));
     }
 
     #[test]
@@ -4081,15 +4572,16 @@ mod tests {
         let mut order_one = [0u8; 32];
         order_one[0] = 1;
         let low_order_eight: [u8; 32] = [
-            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae,
-            0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f, 0xc4, 0x6a,
-            0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd,
-            0x86, 0x62, 0x05, 0x16, 0x5f, 0x49, 0xb8, 0x00,
+            0xe0, 0xeb, 0x7a, 0x7c, 0x3b, 0x41, 0xb8, 0xae, 0x16, 0x56, 0xe3, 0xfa, 0xf1, 0x9f,
+            0xc4, 0x6a, 0xda, 0x09, 0x8d, 0xeb, 0x9c, 0x32, 0xb1, 0xfd, 0x86, 0x62, 0x05, 0x16,
+            0x5f, 0x49, 0xb8, 0x00,
         ];
 
         for bad_pk in [all_zero, order_one, low_order_eight] {
             assert!(local.try_establish_with_psk(bad_pk, 7, None).is_none());
-            assert!(local.try_establish_voice_with_psk(bad_pk, 7, None).is_none());
+            assert!(local
+                .try_establish_voice_with_psk(bad_pk, 7, None)
+                .is_none());
             assert!(local
                 .try_establish_voice_e2e_auth_with_psk("room", bad_pk, 7, None)
                 .is_none());
@@ -4140,14 +4632,10 @@ mod tests {
         assert!(!dec.deafened);
 
         // Wrong room, wrong sender, wrong key, expired timestamp must all fail
-        assert!(decode_and_verify_ep2_voice_state(
-            &msg,
-            "other-room",
-            "alice",
-            now_ms,
-            Some(&pk),
-        )
-        .is_err());
+        assert!(
+            decode_and_verify_ep2_voice_state(&msg, "other-room", "alice", now_ms, Some(&pk),)
+                .is_err()
+        );
         assert!(decode_and_verify_ep2_voice_state(
             &msg,
             "party-room-1",
@@ -4174,5 +4662,32 @@ mod tests {
             Some(&pk),
         )
         .is_err());
+    }
+
+    #[test]
+    fn reliable_channel_distinguishes_acked_from_evicted_messages() {
+        let mut sender = ReliableChannel::new();
+        let mut receiver = ReliableChannel::new();
+
+        let (acked_id, frames) = sender.enqueue_message(b"hello sync").unwrap();
+        assert!(sender.is_pending(acked_id));
+        assert!(!sender.is_acked(acked_id));
+        for frame in frames {
+            let (acks, _) = receiver.handle_frame(frame);
+            for ack in acks {
+                sender.handle_frame(ack);
+            }
+        }
+        assert!(!sender.is_pending(acked_id));
+        assert!(sender.is_acked(acked_id));
+
+        // Evict an unacked message by pushing 25 unacked messages (> 24 cap)
+        let (first_unacked_id, _) = sender.enqueue_message(b"evict-me").unwrap();
+        for i in 0..24 {
+            let msg = format!("fill-{i}");
+            assert!(sender.enqueue_message(msg.as_bytes()).is_some());
+        }
+        assert!(!sender.is_pending(first_unacked_id));
+        assert!(!sender.is_acked(first_unacked_id));
     }
 }

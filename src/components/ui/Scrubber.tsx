@@ -18,7 +18,9 @@ interface ScrubberProps {
   onChange: (val: number, meta?: ScrubberChangeMeta) => void;
   onCommit?: (val: number) => void;
   highlightRange?: { start: number; end: number } | null;
+  bufferedRatio?: number;
   hotspots?: Array<{ secs: number; total: number; topEmoji: string }>;
+  timelineHighlights?: Array<{ id: string; positionSecs: number; label: string; username: string }>;
   alwaysShowThumb?: boolean;
   className?: string;
 }
@@ -43,7 +45,9 @@ export function Scrubber({
   onChange,
   onCommit,
   highlightRange = null,
+  bufferedRatio = 0,
   hotspots,
+  timelineHighlights,
   alwaysShowThumb = false,
   className = "",
 }: ScrubberProps) {
@@ -181,6 +185,7 @@ export function Scrubber({
   return (
     <div
       ref={trackRef}
+      dir="ltr"
       role="slider"
       tabIndex={disabled ? -1 : 0}
       aria-label={ariaLabel}
@@ -227,7 +232,6 @@ export function Scrubber({
           </div>
         ) : (
           <div
-            data-glass-region="true"
             className={`anim-pop-in ep-glass-pill pointer-events-none absolute z-30 -translate-x-1/2 px-2.5 py-0.5 text-[11px] font-medium num text-primary rounded-full whitespace-nowrap ${
               tooltipPlacement === "bottom" ? "top-7" : "-top-8"
             }`}
@@ -258,6 +262,15 @@ export function Scrubber({
             alwaysShowThumb ? "left-[11px] right-[11px]" : "left-[7px] right-[7px]"
           }`}
         >
+          {bufferedRatio > 0 && (
+            <div
+              aria-hidden="true"
+              className="absolute inset-y-0 left-0 right-0 bg-accent-bright/25 origin-left transition-[transform,opacity] duration-500 ease-[var(--ease-glass)] will-change-transform pointer-events-none"
+              style={{
+                transform: `scaleX(${clamp(bufferedRatio, 0, 1)})`,
+              }}
+            />
+          )}
           <div
             className="ep-scrubber-fill absolute inset-y-0 left-0 right-0 will-change-transform"
             style={{
@@ -294,6 +307,31 @@ export function Scrubber({
             );
           })}
       </div>
+      {timelineHighlights && timelineHighlights.length > 0 && max > min && (
+        <div className="pointer-events-none absolute inset-0 z-10">
+          {timelineHighlights.map((hl) => {
+            const pct = clamp(((hl.positionSecs - min) / (max - min)) * 100, 1, 99);
+            return (
+              <button
+                key={hl.id}
+                type="button"
+                title={`${hl.label} · ${hl.username}`}
+                aria-label={`Jump to ${hl.label}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onChange(hl.positionSecs, { phase: "commit" });
+                  onCommit?.(hl.positionSecs);
+                }}
+                className="pointer-events-auto absolute top-1/2 -translate-y-[calc(100%+3px)] -translate-x-1/2 text-[10px] leading-none text-amber-300 hover:text-amber-100 hover:scale-125 transition-transform drop-shadow-[0_0_6px_rgba(251,191,36,0.9)] cursor-pointer"
+                style={{ left: `${pct}%` }}
+              >
+                ★
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div
         className="pointer-events-none absolute inset-y-0 -inset-x-2 overflow-x-clip"
       >

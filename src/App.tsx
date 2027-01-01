@@ -1,10 +1,10 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { HomeScreen } from "./components/HomeScreen";
 import { FriendsHomeDock } from "./components/FriendsDrawer";
 import { NotificationStrip } from "./components/ui/NotificationStrip";
 import { SocialToastStack } from "./components/ui/SocialToastStack";
-import { QuickSwitcherModal } from "./components/ui/QuickSwitcherModal";
 import { WebviewPermissionModal } from "./components/ui/WebviewPermissionModal";
 import { AppLiquidGlassDefs } from "./components/ui/AppIcons";
 
@@ -23,13 +23,21 @@ function lazyWithRetry<T extends ComponentType<any>>(
 
 const loadWatchRoom = () =>
   import("./components/WatchRoom").then((m) => ({ default: m.WatchRoom }));
+const loadSettingsModal = () =>
+  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal }));
 
 const WatchRoom = lazyWithRetry(loadWatchRoom);
-const SettingsModal = lazyWithRetry(() =>
-  import("./components/SettingsModal").then((m) => ({ default: m.SettingsModal })),
+const SettingsModal = lazyWithRetry(loadSettingsModal);
+const ShortcutsModal = lazyWithRetry(() =>
+  import("./components/ShortcutsModal").then((m) => ({ default: m.ShortcutsModal })),
 );
-import { ShortcutsModal } from "./components/ShortcutsModal";
-import { isDesktop } from "./lib/bridge";
+const QuickSwitcherModal = lazyWithRetry(() =>
+  import("./components/ui/QuickSwitcherModal").then((m) => ({ default: m.QuickSwitcherModal })),
+);
+const MyRatingsModal = lazyWithRetry(() =>
+  import("./components/ui/MyRatingsModal").then((m) => ({ default: m.MyRatingsModal })),
+);
+import { isDesktop, safeInvoke } from "./lib/bridge";
 import {
   bootstrapUserdataStorage,
   flushUserdataSync,
@@ -59,6 +67,7 @@ import { isTextEntryElement } from "./lib/shortcuts";
 import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
 import { CLOUD_ENDPOINT } from "./lib/syncStatusDisplay";
 import { useAppStore } from "./store/useAppStore";
+import { getLocale, syncDocumentLocale } from "./i18n";
 import { useFriendsStore } from "./store/useFriendsStore";
 import { useNotificationPrefsStore } from "./store/useNotificationPrefsStore";
 import { useNotificationStore } from "./store/useNotificationStore";
@@ -72,6 +81,13 @@ import { useSubtitleStore } from "./store/useSubtitleStore";
 import { useVoiceStore } from "./store/useVoiceStore";
 import { useWatchTogetherStore } from "./store/useWatchTogetherStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
+import { isNetworkMetered } from "./lib/updater";
+import { startTelemetry } from "./lib/telemetry";
+import { startErrorCapture } from "./lib/errorCapture";
+import { BugReportOverlay } from "./components/BugReportOverlay";
+import { OgBetaWelcomeModal } from "./components/ui/OgBetaWelcomeModal";
+import { MandatoryUpdateModal } from "./components/ui/MandatoryUpdateModal";
+import { voiceListDevices } from "./lib/voice";
 
 const PERIODIC_UPDATE_CHECK_MS = 4 * 60 * 60 * 1000;
 
@@ -95,6 +111,30 @@ export function App() {
   const [shortcutsEverOpened, setShortcutsEverOpened] = useState(shortcutsOpen);
 
   useEffect(() => {
+    const stopTelemetry = startTelemetry();
+    const stopErrorCapture = startErrorCapture();
+    return () => {
+      stopTelemetry();
+      stopErrorCapture();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let unlisten: (() => void) | null = null;
+    void listen("app://power-resume", () => {
+      void voiceListDevices()
+        .then((d) => useVoiceStore.getState().setDevices(d))
+        .catch(() => undefined);
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
+
+  useEffect(() => {
     if (settingsOpen) setSettingsEverOpened(true);
   }, [settingsOpen]);
 
@@ -110,15 +150,17 @@ export function App() {
     raf1 = window.requestAnimationFrame(() => {
       raf2 = window.requestAnimationFrame(() => {
         if (cancelled) return;
-        try {
-          const win = getCurrentWindow();
-          void win
-            .show()
-            .then(() => win.setFocus())
-            .catch(() => undefined);
-        } catch {
-          // Ignore outside Tauri runtime
-        }
+        void safeInvoke("reveal_main_window").catch(() => {
+          try {
+            const win = getCurrentWindow();
+            void win
+              .show()
+              .then(() => win.setFocus())
+              .catch(() => undefined);
+          } catch {
+            // Ignore outside Tauri runtime
+          }
+        });
       });
     });
     return () => {
@@ -147,11 +189,13 @@ export function App() {
     if (typeof win.requestIdleCallback === "function") {
       const id = win.requestIdleCallback(() => {
         void loadWatchRoom().catch(() => undefined);
+        void loadSettingsModal().catch(() => undefined);
       }, { timeout: 2500 });
       return () => win.cancelIdleCallback?.(id);
     }
     const timer = window.setTimeout(() => {
       void loadWatchRoom().catch(() => undefined);
+      void loadSettingsModal().catch(() => undefined);
     }, 1500);
     return () => window.clearTimeout(timer);
   }, []);
@@ -159,6 +203,8 @@ export function App() {
   const updateStatus = useUpdaterStore((s) => s.status);
   const isCheckingUpdate = useUpdaterStore((s) => s.isChecking);
   const isDownloadingUpdate = useUpdaterStore((s) => s.isDownloading);
+  const isPausedUpdate = useUpdaterStore((s) => s.isPaused);
+  const sessionPausedUpdate = useUpdaterStore((s) => s.sessionPaused);
   const isApplyingUpdate = useUpdaterStore((s) => s.isApplying);
   const userPausedVersion = useUpdaterStore((s) => s.userPausedVersion);
   const autoDownloadedVersion = useUpdaterStore((s) => s.autoDownloadedVersion);
@@ -166,7 +212,9 @@ export function App() {
   const initUpdater = useUpdaterStore((s) => s.init);
   const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
   const startUpdateDownload = useUpdaterStore((s) => s.startDownload);
+  const pauseUpdateForSession = useUpdaterStore((s) => s.pauseForSession);
   const markAutoDownloadAttempted = useUpdaterStore((s) => s.markAutoDownloadAttempted);
+  const voiceJoined = useVoiceStore((s) => s.joined);
 
   useEffect(() => {
     if (import.meta.env.DEV) {
@@ -255,7 +303,40 @@ export function App() {
       useRecentRoomsStore.subscribe(() => scheduleUserdataSync()),
       useSubtitleStore.subscribe(() => scheduleUserdataSync()),
       useNotificationPrefsStore.subscribe(() => scheduleUserdataSync()),
-      useVoiceStore.subscribe(() => scheduleUserdataSync()),
+      useVoiceStore.subscribe((state, prev) => {
+        if (
+          state.voiceEnabled !== prev.voiceEnabled ||
+          state.inputDevice !== prev.inputDevice ||
+          state.outputDevice !== prev.outputDevice ||
+          state.inputMode !== prev.inputMode ||
+          state.pttVk !== prev.pttVk ||
+          state.pttMod !== prev.pttMod ||
+          state.muteVk !== prev.muteVk ||
+          state.muteMod !== prev.muteMod ||
+          state.deafenVk !== prev.deafenVk ||
+          state.deafenMod !== prev.deafenMod ||
+          state.hotkeyScope !== prev.hotkeyScope ||
+          state.sensitivityDb !== prev.sensitivityDb ||
+          state.autoSensitivity !== prev.autoSensitivity ||
+          state.noiseMode !== prev.noiseMode ||
+          state.compressionEnabled !== prev.compressionEnabled ||
+          state.duckingMode !== prev.duckingMode ||
+          state.cinemaTightGate !== prev.cinemaTightGate ||
+          state.noisyRoomMode !== prev.noisyRoomMode ||
+          state.spatialPan !== prev.spatialPan ||
+          state.echoGuardEnabled !== prev.echoGuardEnabled ||
+          state.aecEnabled !== prev.aecEnabled ||
+          state.engineMode !== prev.engineMode ||
+          state.useWindowsCommAec !== prev.useWindowsCommAec ||
+          state.allowRelayForOthers !== prev.allowRelayForOthers ||
+          state.allowRelayedVoice !== prev.allowRelayedVoice ||
+          state.dataSaverMode !== prev.dataSaverMode ||
+          state.masterVolume !== prev.masterVolume ||
+          state.peerOverrides !== prev.peerOverrides
+        ) {
+          scheduleUserdataSync();
+        }
+      }),
       usePlayerStore.subscribe((state, prev) => {
         if (
           state.volume !== prev.volume ||
@@ -344,31 +425,56 @@ export function App() {
   }, [initUpdater, checkForUpdates, autoCheckUpdates]);
 
   useEffect(() => {
+    const inActiveSession = screen === "room" || voiceJoined;
+    if (inActiveSession) {
+      if (isDownloadingUpdate) {
+        void pauseUpdateForSession();
+      }
+      return;
+    }
+
     if (!autoDownloadUpdates) return;
     if (updateStatus?.availability !== "updateAvailable") return;
     const version = updateStatus.availableRelease?.version;
     if (!version) return;
     if (isCheckingUpdate || isDownloadingUpdate || isApplyingUpdate || updateError) return;
-    if (userPausedVersion === version || autoDownloadedVersion === version) return;
+    if (userPausedVersion === version) return;
+    if (autoDownloadedVersion === version && !(isPausedUpdate && sessionPausedUpdate)) return;
 
     const previewAutoDownload =
       typeof window !== "undefined" &&
       new URLSearchParams(window.location.search).get("autoDownload") === "1";
     if (!isDesktop() && !previewAutoDownload) return;
 
-    markAutoDownloadAttempted(version);
-    void startUpdateDownload();
+    // Only auto-download compact CoreUpdate patches silently; full ~95MB installers wait for user action.
+    if (!updateStatus.isPatchUpdate && !previewAutoDownload) return;
+
+    let cancelled = false;
+    void (async () => {
+      const metered = await isNetworkMetered();
+      if (cancelled || metered) return;
+      markAutoDownloadAttempted(version);
+      void startUpdateDownload();
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [
     autoDownloadUpdates,
     autoDownloadedVersion,
     isApplyingUpdate,
     isCheckingUpdate,
     isDownloadingUpdate,
+    isPausedUpdate,
     markAutoDownloadAttempted,
+    pauseUpdateForSession,
+    screen,
+    sessionPausedUpdate,
     startUpdateDownload,
     updateError,
     updateStatus,
     userPausedVersion,
+    voiceJoined,
   ]);
 
   useEffect(() => {
@@ -525,6 +631,43 @@ export function App() {
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
   const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [quickSwitcherEverOpened, setQuickSwitcherEverOpened] = useState(false);
+  useEffect(() => {
+    if (quickSwitcherOpen) setQuickSwitcherEverOpened(true);
+  }, [quickSwitcherOpen]);
+  const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
+  const closeMyRatings = useAppStore((s) => s.closeMyRatings);
+  const [myRatingsEverOpened, setMyRatingsEverOpened] = useState(myRatingsOpen);
+  useEffect(() => {
+    if (myRatingsOpen) setMyRatingsEverOpened(true);
+  }, [myRatingsOpen]);
+  const minimizeToTrayOnClose = useAppStore((s) => s.minimizeToTrayOnClose);
+  const locale = useAppStore((s) => s.locale);
+
+  useEffect(() => {
+    syncDocumentLocale(locale);
+  }, [locale]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    void safeInvoke("set_minimize_to_tray", { enabled: minimizeToTrayOnClose }).catch(() => undefined);
+  }, [minimizeToTrayOnClose]);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    void safeInvoke("set_media_keys_enabled", { enabled: true }).catch(() => undefined);
+    return () => {
+      void safeInvoke("set_media_keys_enabled", { enabled: false }).catch(() => undefined);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktop()) return;
+    if (!useAppStore.getState().discordRpcEnabled) return;
+    void import("./lib/discordRpc").then((m) =>
+      m.ensureDiscordRpcAppId(useAppStore.getState().serverEndpoint),
+    );
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -549,68 +692,120 @@ export function App() {
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    const onOpenSettings = () => useAppStore.getState().openSettings();
+    const onOpenSquads = () => {
+      const fStore = useFriendsStore.getState();
+      if (!fStore.drawerOpen) fStore.openDrawer(null);
+    };
+    const onOpenRatings = () => useAppStore.getState().openMyRatings();
+    window.addEventListener("epilod:open-settings", onOpenSettings);
+    window.addEventListener("epilod:open-squads", onOpenSquads);
+    window.addEventListener("epilod:open-ratings", onOpenRatings);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("epilod:open-settings", onOpenSettings);
+      window.removeEventListener("epilod:open-squads", onOpenSquads);
+      window.removeEventListener("epilod:open-ratings", onOpenRatings);
+    };
   }, [toggleFriendsDrawer]);
+
+  const notifPrefs = useNotificationPrefsStore((s) => s.prefs);
+  const lastNotifPrefsJsonRef = useRef<string>("");
+  const lastPresenceCfgMetaRef = useRef<{
+    configured: boolean;
+    endpoint: string;
+    privacy: string;
+    inRoom: boolean;
+    invitesMuted: boolean;
+    dmMuted: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isDesktop() || !presenceListenersReady) return;
+    const serialized = JSON.stringify(notifPrefs);
+    if (serialized === lastNotifPrefsJsonRef.current) return;
+    lastNotifPrefsJsonRef.current = serialized;
+    void presenceSetNotificationPrefs(notifPrefs).catch(() => undefined);
+  }, [presenceListenersReady, notifPrefs]);
 
   useEffect(() => {
     if (!isDesktop() || !presenceListenersReady) return;
     let active = true;
-    void initWatcherIdentity()
-      .then(async (identity) => {
-        if (!active) return;
-        if (identity.newlyCreated) {
-          const hasLinked =
-            typeof localStorage !== "undefined" && Boolean(localStorage.getItem("ep.linkedAccount.v1"));
-          const seenKey = `ep.freshProfileNotice.${identity.watcherId}`;
-          const alreadyShown =
-            typeof localStorage !== "undefined" && Boolean(localStorage.getItem(seenKey));
-          if (!hasLinked && !alreadyShown) {
-            try {
-              localStorage.setItem(seenKey, "1");
-            } catch {}
-            useNotificationStore
-              .getState()
-              .push(
-                "info",
-                "This looks like a fresh install, so you have a new profile. Link Discord in Settings to keep your friends next time.",
-                7500,
-                "identity:fresh-install",
-              );
+    const nextInRoom = presencePrivacy === "public" && screen === "room" && Boolean(roomCode);
+    const prevMeta = lastPresenceCfgMetaRef.current;
+    const needsImmediate =
+      !prevMeta ||
+      !prevMeta.configured ||
+      prevMeta.endpoint !== presenceEndpoint ||
+      prevMeta.privacy !== presencePrivacy ||
+      prevMeta.invitesMuted !== invitesMuted ||
+      prevMeta.dmMuted !== dmMuted ||
+      (prevMeta.inRoom && !nextInRoom);
+
+    lastPresenceCfgMetaRef.current = {
+      configured: true,
+      endpoint: presenceEndpoint,
+      privacy: presencePrivacy,
+      inRoom: nextInRoom,
+      invitesMuted,
+      dmMuted,
+    };
+
+    const runConfigure = () => {
+      void initWatcherIdentity()
+        .then(async (identity) => {
+          if (!active) return;
+          if (!hasPresenceBootstrapCredentials(identity)) return;
+          if (!active) return;
+          const serializedNotif = JSON.stringify(notifPrefs);
+          if (serializedNotif !== lastNotifPrefsJsonRef.current) {
+            lastNotifPrefsJsonRef.current = serializedNotif;
+            await presenceSetNotificationPrefs(notifPrefs).catch(() => undefined);
           }
-        }
-        if (!hasPresenceBootstrapCredentials(identity)) return;
-        await presenceSetNotificationPrefs(useNotificationPrefsStore.getState().prefs).catch(
-          () => undefined,
-        );
-        if (!active) return;
-        return presenceConfigure({
-          endpoint: presenceEndpoint,
-          watcherId: identity.watcherId,
-          secret: identity.secret,
-          cap: identity.inviteCap,
-          friendTag: identity.friendTag,
-          username: debouncedProfile.username,
-          avatarId: debouncedProfile.avatarId,
-          inRoom: presencePrivacy === "public" && screen === "room" && Boolean(roomCode),
-          invisible: presencePrivacy === "invisible",
-          mediaLabel: presencePrivacy === "public" ? debouncedProfile.mediaLabel : "",
-          muted: invitesMuted,
-          dmMuted,
+          if (!active) return;
+          return presenceConfigure({
+            endpoint: presenceEndpoint,
+            watcherId: identity.watcherId,
+            secret: identity.secret,
+            cap: identity.inviteCap,
+            friendTag: identity.friendTag,
+            username: debouncedProfile.username,
+            avatarId: debouncedProfile.avatarId,
+            inRoom: nextInRoom,
+            invisible: presencePrivacy === "invisible",
+            mediaLabel: presencePrivacy === "public" ? debouncedProfile.mediaLabel : "",
+            availability: useFriendsStore.getState().availabilityMode,
+            customStatus: useFriendsStore.getState().customStatus,
+            muted: invitesMuted,
+            dmMuted,
+          });
+        })
+        .catch(() => {
+          if (!active) return;
+          useNotificationStore
+            .getState()
+            .push(
+              "warn",
+              getLocale() === "ar"
+                ? "تعذّر فتح خزنة ملفك الشخصي المحفوظ — اربط Discord أو استعِد نسخة احتياطية من الإعدادات."
+                : "Could not unlock your saved profile vault — link Discord or restore a backup in Settings.",
+              8000,
+              "identity:vault-error",
+            );
         });
-      })
-      .catch(() => {
-        if (!active) return;
-        useNotificationStore
-          .getState()
-          .push(
-            "warn",
-            "Could not unlock your saved profile vault — link Discord or restore a backup in Settings.",
-            8000,
-            "identity:vault-error",
-          );
-      });
+    };
+
+    if (needsImmediate) {
+      runConfigure();
+      return () => {
+        active = false;
+      };
+    }
+
+    const coalesceTimer = window.setTimeout(runConfigure, 1_500);
     return () => {
       active = false;
+      window.clearTimeout(coalesceTimer);
     };
   }, [
     presenceListenersReady,
@@ -636,8 +831,19 @@ export function App() {
           <WatchRoom />
         </Suspense>
         <SocialToastStack />
-        <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+        {(quickSwitcherOpen || quickSwitcherEverOpened) && (
+          <Suspense fallback={null}>
+            <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+          </Suspense>
+        )}
+        {(myRatingsOpen || myRatingsEverOpened) && (
+          <Suspense fallback={null}>
+            <MyRatingsModal open={myRatingsOpen} onClose={closeMyRatings} />
+          </Suspense>
+        )}
         <WebviewPermissionModal />
+        <BugReportOverlay />
+        <MandatoryUpdateModal />
       </div>
     );
   }
@@ -656,15 +862,29 @@ export function App() {
       <FriendsHomeDock />
       <NotificationStrip belowTitleBar />
       <SocialToastStack />
-      <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+      {(quickSwitcherOpen || quickSwitcherEverOpened) && (
+        <Suspense fallback={null}>
+          <QuickSwitcherModal open={quickSwitcherOpen} onClose={() => setQuickSwitcherOpen(false)} />
+        </Suspense>
+      )}
+      {(myRatingsOpen || myRatingsEverOpened) && (
+        <Suspense fallback={null}>
+          <MyRatingsModal open={myRatingsOpen} onClose={closeMyRatings} />
+        </Suspense>
+      )}
       <WebviewPermissionModal />
+      <BugReportOverlay />
+      <OgBetaWelcomeModal />
+      <MandatoryUpdateModal />
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal open={settingsOpen} onClose={closeSettings} />
         </Suspense>
       )}
       {(shortcutsOpen || shortcutsEverOpened) && (
-        <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
+        <Suspense fallback={null}>
+          <ShortcutsModal open={shortcutsOpen} onClose={closeShortcuts} />
+        </Suspense>
       )}
     </div>
   );

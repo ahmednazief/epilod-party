@@ -2,6 +2,8 @@ import { AppCheckIcon, AppChevronIcon, AppPlusIcon } from "./AppIcons";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { getOpenChatSidebarLeftEdge, POPOVER_SIDEBAR_GAP } from "../../lib/watchRoomLayout";
+import { useI18n } from "../../i18n";
 
 export interface ContextMenuItemEntry {
   type?: "item";
@@ -128,6 +130,8 @@ function findEntryById(entries: readonly ContextMenuEntry[], id: string): Contex
 }
 
 export function ContextMenu({ position, entries, compact = false, onClose }: ContextMenuProps) {
+  const { dir, isRtl, locale } = useI18n();
+  const isAr = locale === "ar";
   const menuRef = useRef<HTMLDivElement | null>(null);
   const menuScrollRef = useRef<HTMLDivElement | null>(null);
   const subMenuRef = useRef<HTMLDivElement | null>(null);
@@ -169,7 +173,14 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       ? scrollEl.scrollHeight + chromeHeight
       : el?.scrollHeight || el?.offsetHeight || 340;
 
-    const left = Math.max(pad, Math.min(position.x, vw - width - pad));
+    const sidebarLeft = getOpenChatSidebarLeftEdge(vw);
+    const maxRight =
+      sidebarLeft !== null &&
+      position.x < sidebarLeft &&
+      sidebarLeft - POPOVER_SIDEBAR_GAP - pad >= width
+        ? sidebarLeft - POPOVER_SIDEBAR_GAP
+        : vw - pad;
+    const left = Math.max(pad, Math.min(position.x, maxRight - width));
     const maxHeight = Math.max(140, Math.floor(maxBottom - minTop));
     const clampedHeight = Math.min(height, maxHeight);
     const top = Math.max(minTop, Math.floor(Math.min(position.y, maxBottom - clampedHeight)));
@@ -200,9 +211,25 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       : el?.scrollHeight || el?.offsetHeight || 220;
     const r = openSubmenu.rect;
 
-    const fitsRight = r.right + 8 + width <= vw - pad;
-    const preferredLeft = fitsRight ? r.right + 8 : r.left - width - 8;
-    const left = Math.max(pad, Math.min(preferredLeft, vw - width - pad));
+    const sidebarLeft = getOpenChatSidebarLeftEdge(vw);
+    const maxRight =
+      position &&
+      sidebarLeft !== null &&
+      position.x < sidebarLeft &&
+      sidebarLeft - POPOVER_SIDEBAR_GAP - pad >= width
+        ? sidebarLeft - POPOVER_SIDEBAR_GAP
+        : vw - pad;
+
+    const fitsRight = r.right + 8 + width <= maxRight;
+    const fitsLeft = r.left - 8 - width >= pad;
+    const preferredLeft = isRtl
+      ? fitsLeft
+        ? r.left - width - 8
+        : r.right + 8
+      : fitsRight
+        ? r.right + 8
+        : r.left - width - 8;
+    const left = Math.max(pad, Math.min(preferredLeft, maxRight - width));
 
     const maxHeight = Math.max(140, Math.floor(maxBottom - minTop));
     const clampedHeight = Math.min(height, maxHeight);
@@ -233,7 +260,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         clearSubmenuTimer();
         setOpenSubmenu(null);
         onClose();
-      } else if (e.key === "ArrowLeft" && openSubmenu) {
+      } else if (e.key === (isRtl ? "ArrowRight" : "ArrowLeft") && openSubmenu) {
         e.preventDefault();
         clearSubmenuTimer();
         setOpenSubmenu(null);
@@ -311,7 +338,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
                   onClose();
                   entry.onSelectEmoji(em);
                 }}
-                aria-label={`React ${em}`}
+                aria-label={isAr ? `تفاعل ${em}` : `React ${em}`}
                 className={`ep-press h-7 w-7 rounded-full flex items-center justify-center text-[15px] leading-none cursor-pointer ${
                   active
                     ? "bg-accent/30 ring-1 ring-accent-soft/50"
@@ -330,7 +357,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
                 onClose();
                 entry.onMore?.(r);
               }}
-              aria-label="More reactions"
+              aria-label={isAr ? "تفاعلات أكثر" : "More reactions"}
               className="ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] cursor-pointer"
             >
               <AppPlusIcon size={13} />
@@ -375,12 +402,12 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
             }
           }}
           onKeyDown={(e) => {
-            if (e.key === "ArrowRight" && !entry.disabled) {
+            if (e.key === (isRtl ? "ArrowLeft" : "ArrowRight") && !entry.disabled) {
               e.preventDefault();
               openSubmenuFromButton(entry.id, e.currentTarget);
             }
           }}
-          className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-left text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+          className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-start text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
             subOpen
               ? "text-white font-medium"
               : entry.accent
@@ -402,7 +429,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
               </span>
             )}
             <AppChevronIcon
-              direction="right"
+              direction={isRtl ? "left" : "right"}
               size={12}
               className={subOpen ? "text-accent-soft" : "text-white/60"}
             />
@@ -426,7 +453,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
           }
           entry.onSelect();
         }}
-        className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-left text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
+        className={`ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-1.5 text-start text-xs cursor-pointer disabled:opacity-35 disabled:pointer-events-none ${
           entry.checked
             ? "text-white font-medium"
             : entry.danger
@@ -469,8 +496,9 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
     <>
       <div
         ref={menuRef}
+        dir={dir}
         role="menu"
-        aria-label="Context menu"
+        aria-label={isAr ? "قائمة الخيارات" : "Context menu"}
         data-glass-region="true"
         onContextMenu={(e) => e.preventDefault()}
         style={{
@@ -480,7 +508,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         }}
         className={`ep-glass-submenu ep-context-menu ${
           exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-        } fixed z-[55] ${
+        } fixed z-[135] ${
           compact ? "w-[188px]" : "w-[276px]"
         } max-w-[calc(100vw-24px)] overflow-hidden rounded-[16px] py-1.5 flex flex-col select-none`}
       >
@@ -496,8 +524,9 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
       {subPresence.mounted && subPresence.value && (
         <div
           ref={subMenuRef}
+          dir={dir}
           role="menu"
-          aria-label="Submenu options"
+          aria-label={isAr ? "خيارات فرعية" : "Submenu options"}
           data-glass-region="true"
           onContextMenu={(e) => e.preventDefault()}
           onPointerEnter={clearSubmenuTimer}
@@ -508,7 +537,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
           }}
           className={`ep-glass-submenu ep-context-menu ${
             subPresence.exiting || exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-          } fixed z-[60] w-[256px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[18px] py-2 flex flex-col select-none`}
+          } fixed z-[136] w-[256px] max-w-[calc(100vw-24px)] overflow-hidden rounded-[18px] py-2 flex flex-col select-none`}
         >
           <div
             ref={subScrollRef}

@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
+import { normalizeAsciiDigits } from "../../i18n/digits";
+import { useI18n } from "../../i18n";
 
 interface OtpCodeInputProps {
   value: string;
@@ -11,7 +13,7 @@ interface OtpCodeInputProps {
 }
 
 function toSixSlots(raw: string): string[] {
-  const clean = raw.replace(/\D/g, "").slice(0, 6);
+  const clean = normalizeAsciiDigits(raw).replace(/\D/g, "").slice(0, 6);
   return Array.from({ length: 6 }, (_, i) => clean[i] ?? "");
 }
 
@@ -24,6 +26,7 @@ export function OtpCodeInput({
   disabled = false,
   autoFocusFirst = false,
 }: OtpCodeInputProps) {
+  const { isRtl: isAr } = useI18n();
   const otpId = useId();
   const [slots, setSlots] = useState<string[]>(() => toSixSlots(value));
   const slotsRef = useRef(slots);
@@ -34,7 +37,7 @@ export function OtpCodeInput({
   // Sync external updates (e.g. "Paste Code" button or reset) without collapsing intentional gaps while typing.
   useEffect(() => {
     const joined = slotsRef.current.join("");
-    const normalizedExternal = value.replace(/\D/g, "").slice(0, 6);
+    const normalizedExternal = normalizeAsciiDigits(value).replace(/\D/g, "").slice(0, 6);
     if (normalizedExternal !== joined) {
       setSlots(toSixSlots(normalizedExternal));
       if (normalizedExternal.length < 6) {
@@ -75,7 +78,7 @@ export function OtpCodeInput({
   };
 
   const applyPastedDigits = (startIndex: number, rawText: string) => {
-    const digits = rawText.replace(/\D/g, "").slice(0, 6);
+    const digits = normalizeAsciiDigits(rawText).replace(/\D/g, "").slice(0, 6);
     if (!digits) return;
 
     // Pasting a full 6-digit code into any box populates all 6 slots from box 0.
@@ -95,7 +98,7 @@ export function OtpCodeInput({
 
   const handleSlotChange = (index: number, rawInput: string) => {
     if (disabled || verifying) return;
-    const digits = rawInput.replace(/\D/g, "");
+    const digits = normalizeAsciiDigits(rawInput).replace(/\D/g, "");
 
     if (digits.length === 0) {
       const nextSlots = [...slots];
@@ -201,7 +204,7 @@ export function OtpCodeInput({
         pattern="[0-9]*"
         disabled={disabled}
         value={digit}
-        aria-label={`Digit ${index + 1} of 6`}
+        aria-label={isAr ? `الرقم ${index + 1} من 6` : `Digit ${index + 1} of 6`}
         placeholder="•"
         onFocus={(e) => e.currentTarget.select()}
         onChange={(e) => handleSlotChange(index, e.target.value)}
@@ -226,9 +229,10 @@ export function OtpCodeInput({
 
   return (
     <div
+      dir="ltr"
       className={`px-1 py-1 flex items-center ${compact ? "gap-2.5" : "gap-3.5"}`}
       role="group"
-      aria-label="6-digit Watch Party room code"
+      aria-label={isAr ? "رمز غرفة المشاهدة من 6 أرقام" : "6-digit Watch Party room code"}
     >
       <div className={`flex-1 grid grid-cols-3 ${compact ? "gap-1.5" : "gap-2"}`}>
         {slots.slice(0, 3).map((digit, i) => renderSlot(digit, i))}

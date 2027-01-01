@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { getLocale } from "../i18n";
 import { useAppStore } from "../store/useAppStore";
 import {
   clearReactions,
@@ -48,7 +49,7 @@ const UI_FONT =
   '"Inter", "Segoe UI Variable Display", system-ui, sans-serif';
 
 function truncateSenderLabel(raw: string): string {
-  const clean = raw.trim() || "Viewer";
+  const clean = raw.trim() || (getLocale() === "ar" ? "مشاهد" : "Viewer");
   return clean.length > 10 ? `${clean.slice(0, 9)}…` : clean;
 }
 
@@ -497,11 +498,17 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, cssW, cssH);
 
-      const bottomBase = cfg.chromeVisible
-        ? cfg.fullWidthPlayBar
-          ? cssH - 122
-          : cssH - 138
-        : cssH - 44;
+      let playbarClearance = cfg.fullWidthPlayBar ? 122 : 138;
+      if (cfg.chromeVisible) {
+        const rawClearance = getComputedStyle(canvas.parentElement ?? canvas).getPropertyValue(
+          "--ep-playbar-clearance",
+        );
+        const parsed = parseFloat(rawClearance);
+        if (Number.isFinite(parsed) && parsed > 40) {
+          playbarClearance = parsed;
+        }
+      }
+      const bottomBase = cfg.chromeVisible ? cssH - playbarClearance : cssH - 44;
 
       for (let i = particles.length - 1; i >= 0; i--) {
         const p = particles[i];

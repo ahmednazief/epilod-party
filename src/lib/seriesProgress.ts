@@ -38,6 +38,18 @@ const GENERIC_MEDIA_BUCKET_FOLDERS = new Set([
   "cinema",
   "aflam",
   "mosalsalat",
+  "users",
+  "home",
+  "onedrive",
+  "telegram",
+  "telegram desktop",
+  "whatsapp",
+  "public",
+  "temp",
+  "tmp",
+  "saved",
+  "misc",
+  "other",
 ]);
 
 const MOVIE_RELEASE_TOKEN_RE =
