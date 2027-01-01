@@ -66,6 +66,7 @@ export interface PeerWatcherCardEvent {
 export type WatcherBadgeTier =
   | "none"
   | "verified"
+  | "og_beta"
   | "founder"
   | "vip"
   | "early_supporter"
@@ -84,6 +85,7 @@ export interface FriendPresenceRecord {
   customStatus?: string;
   badgeTier?: WatcherBadgeTier;
   badgeLabel?: string;
+  badgeExplicit?: boolean;
   lastSeenAt: number;
   isCloseFriend?: boolean;
   peerMarkedCloseFriend?: boolean;
@@ -168,7 +170,7 @@ export interface PresenceReadyPayload {
   serverTimeMs: number;
   myHandle?: string;
   selfDmEcdhKey?: { jwk: JsonWebKey; sig: string } | null;
-  selfBadge?: { tier: WatcherBadgeTier; label?: string } | null;
+  selfBadge?: { tier: WatcherBadgeTier; label?: string; explicit?: boolean } | null;
   selfModeration?: { voiceMuted: boolean; chatMuted: boolean };
   friends: FriendPresenceRecord[];
   requests: FriendRequestRecord[];

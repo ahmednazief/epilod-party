@@ -1763,6 +1763,13 @@ html, body {
   vertical-align: middle;
 }
 
+.ep-badge-svg.is-verified { filter: drop-shadow(0 0 5px rgba(139, 92, 246, 0.45)); }
+.ep-badge-svg.is-og_beta { filter: drop-shadow(0 0 5px rgba(245, 158, 11, 0.42)); }
+.ep-badge-svg.is-founder { filter: drop-shadow(0 0 5px rgba(249, 115, 22, 0.44)); }
+.ep-badge-svg.is-vip { filter: drop-shadow(0 0 5px rgba(232, 121, 249, 0.44)); }
+.ep-badge-svg.is-early_supporter { filter: drop-shadow(0 0 5px rgba(16, 185, 129, 0.42)); }
+.ep-badge-svg.is-staff { filter: drop-shadow(0 0 5px rgba(14, 165, 233, 0.44)); }
+
 .ep-mod-tag {
   display: inline-flex;
   align-items: center;
@@ -3917,52 +3924,137 @@ export function renderAdminDashboardJs() {
 
   const BADGE_META = {
     none: { label: "None", color: "#71717A" },
-    verified: { label: "Verified", color: "#38BDF8" },
-    founder: { label: "Founder", color: "#FBBF24" },
-    vip: { label: "VIP", color: "#C084FC" },
-    early_supporter: { label: "Early Supporter", color: "#34D399" },
-    staff: { label: "Staff", color: "#A78BFA" },
+    verified: { label: "Verified", color: "#8B5CF6" },
+    og_beta: { label: "Beta Verified", color: "#F59E0B" },
+    founder: { label: "Founder", color: "#F97316" },
+    vip: { label: "VIP", color: "#E879F9" },
+    early_supporter: { label: "Early Supporter", color: "#10B981" },
+    staff: { label: "Staff", color: "#0EA5E9" },
   };
+
+  let badgeGradSeq = 0;
+
+  function makeGradientBadgeSvg(size, gradSpec, shapes) {
+    badgeGradSeq += 1;
+    const gid = "ep_bg_" + badgeGradSeq;
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+
+    const defs = document.createElementNS(SVG_NS, "defs");
+    const lg = document.createElementNS(SVG_NS, "linearGradient");
+    lg.setAttribute("id", gid);
+    lg.setAttribute("x1", String(gradSpec.x1 ?? "3"));
+    lg.setAttribute("y1", String(gradSpec.y1 ?? "2"));
+    lg.setAttribute("x2", String(gradSpec.x2 ?? "21"));
+    lg.setAttribute("y2", String(gradSpec.y2 ?? "22"));
+    lg.setAttribute("gradientUnits", "userSpaceOnUse");
+    for (let i = 0; i < gradSpec.stops.length; i++) {
+      const s = document.createElementNS(SVG_NS, "stop");
+      s.setAttribute("offset", gradSpec.stops[i][0]);
+      s.setAttribute("stop-color", gradSpec.stops[i][1]);
+      lg.appendChild(s);
+    }
+    defs.appendChild(lg);
+    svg.appendChild(defs);
+
+    const fillRef = "url(#" + gid + ")";
+    for (let i = 0; i < shapes.length; i++) {
+      const def = shapes[i];
+      const node = document.createElementNS(SVG_NS, def.tag || "path");
+      for (const [k, v] of Object.entries(def)) {
+        if (k === "tag") continue;
+        node.setAttribute(k, v === "url(#G)" ? fillRef : String(v));
+      }
+      svg.appendChild(node);
+    }
+    return svg;
+  }
 
   function renderBadgeSvg(tier, size = 14, customLabel = "") {
     const t = String(tier || "none").toLowerCase();
     const label = (customLabel && String(customLabel).trim()) || BADGE_META[t]?.label || "";
     if (t === "verified") {
-      return el("span", { className: "ep-badge-svg", title: label }, [
-        makeSvg(size, [
-          { tag: "circle", cx: "12", cy: "12", r: "9.5", fill: "rgba(56,189,248,0.18)", stroke: "#38BDF8", "stroke-width": "1.8" },
-          { d: "M8.4 12.4L10.9 14.9L15.8 9.6", stroke: "#38BDF8", "stroke-width": "2.1", "stroke-linecap": "round", "stroke-linejoin": "round" },
-        ]),
+      return el("span", { className: "ep-badge-svg is-verified", title: label }, [
+        makeGradientBadgeSvg(
+          size,
+          { x1: "3", y1: "2", x2: "21", y2: "22", stops: [["0%", "#C4B5FD"], ["48%", "#8B5CF6"], ["100%", "#6366F1"]] },
+          [
+            { d: "M12 1.65L14.12 3.31L16.78 2.86L17.83 5.34L20.38 6.18L20.13 8.87L21.95 10.85L20.52 13.13L21.22 15.73L18.87 17.02L18.27 19.65L15.58 19.65L13.78 21.65L12 20.43L10.22 21.65L8.42 19.65L5.73 19.65L5.13 17.02L2.78 15.73L3.48 13.13L2.05 10.85L3.87 8.87L3.62 6.18L6.17 5.34L7.22 2.86L9.88 3.31L12 1.65Z", fill: "url(#G)" },
+            { d: "M8.65 12.25L10.95 14.55L15.65 9.55", stroke: "#FFFFFF", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round" },
+          ]
+        ),
+      ]);
+    }
+    if (t === "og_beta") {
+      return el("span", { className: "ep-badge-svg is-og_beta", title: label }, [
+        makeGradientBadgeSvg(
+          size,
+          { x1: "3", y1: "2", x2: "21", y2: "22", stops: [["0%", "#FDE68A"], ["50%", "#F59E0B"], ["100%", "#B45309"]] },
+          [
+            { d: "M10.4 2.6C11.39 2.03 12.61 2.03 13.6 2.6L18.9 5.66C19.89 6.23 20.5 7.29 20.5 8.43V15.57C20.5 16.71 19.89 17.77 18.9 18.34L13.6 21.4C12.61 21.97 11.39 21.97 10.4 21.4L5.1 18.34C4.11 17.77 3.5 16.71 3.5 15.57V8.43C3.5 7.29 4.11 6.23 5.1 5.66L10.4 2.6Z", fill: "url(#G)" },
+            { d: "M8.65 12.25L10.95 14.55L15.65 9.55", stroke: "#FFFFFF", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round" },
+          ]
+        ),
       ]);
     }
     if (t === "founder") {
-      return el("span", { className: "ep-badge-svg", title: label }, [
-        makeSvg(size, [
-          { d: "M4 17.5L5.5 7.5L9.8 11.2L12 5.5L14.2 11.2L18.5 7.5L20 17.5H4Z", fill: "rgba(251,191,36,0.22)", stroke: "#FBBF24", "stroke-width": "1.75", "stroke-linejoin": "round" },
-        ]),
+      return el("span", { className: "ep-badge-svg is-founder", title: label }, [
+        makeGradientBadgeSvg(
+          size,
+          { x1: "3", y1: "3", x2: "21", y2: "21", stops: [["0%", "#FEF08A"], ["48%", "#F97316"], ["100%", "#E11D48"]] },
+          [
+            { d: "M4.3 17.1L2.95 8.65C2.82 7.85 3.74 7.34 4.37 7.84L8.25 10.95L11.2 4.75C11.53 4.06 12.47 4.06 12.8 4.75L15.75 10.95L19.63 7.84C20.26 7.34 21.18 7.85 21.05 8.65L19.7 17.1C19.55 18.02 18.76 18.7 17.82 18.7H6.18C5.24 18.7 4.45 18.02 4.3 17.1Z", fill: "url(#G)" },
+            { tag: "rect", x: "5.1", y: "19.6", width: "13.8", height: "2.1", rx: "1.05", fill: "url(#G)" },
+            { d: "M12 5.4L13.4 9.1L12 8.4L10.6 9.1L12 5.4Z", fill: "#FFFFFF", opacity: "0.32" },
+            { d: "M12 10.2L13.7 12.6L12 15L10.3 12.6L12 10.2Z", fill: "#FFFBEB", opacity: "0.95" },
+          ]
+        ),
       ]);
     }
     if (t === "vip") {
-      return el("span", { className: "ep-badge-svg", title: label }, [
-        makeSvg(size, [
-          { d: "M12 3.5L20 10L12 20.5L4 10L12 3.5Z", fill: "rgba(192,132,252,0.22)", stroke: "#C084FC", "stroke-width": "1.75", "stroke-linejoin": "round" },
-          { d: "M4 10H20", stroke: "#C084FC", "stroke-width": "1.35", opacity: "0.7" },
-        ]),
+      return el("span", { className: "ep-badge-svg is-vip", title: label }, [
+        makeGradientBadgeSvg(
+          size,
+          { x1: "3", y1: "2", x2: "21", y2: "22", stops: [["0%", "#F5D0FE"], ["46%", "#E879F9"], ["100%", "#9333EA"]] },
+          [
+            { d: "M7.2 3.4H16.8C17.4 3.4 17.95 3.72 18.25 4.24L21.35 9.3C21.66 9.81 21.6 10.46 21.2 10.91L12.92 20.42C12.43 20.98 11.57 20.98 11.08 20.42L2.8 10.91C2.4 10.46 2.34 9.81 2.65 9.3L5.75 4.24C6.05 3.72 6.6 3.4 7.2 3.4Z", fill: "url(#G)" },
+            { d: "M7.6 4.4H16.4L14.5 9.8H9.5L7.6 4.4Z", fill: "#FFFFFF", opacity: "0.28" },
+            { d: "M3.8 10.2H9.4L11.7 19.3L3.8 10.2Z", fill: "#FFFFFF", opacity: "0.14" },
+            { d: "M14.6 10.2H20.2L12.3 19.3L14.6 10.2Z", fill: "#4C1D95", opacity: "0.24" },
+            { d: "M12 6.1L12.75 8.15L14.8 8.9L12.75 9.65L12 11.7L11.25 9.65L9.2 8.9L11.25 8.15L12 6.1Z", fill: "#FFFFFF" },
+          ]
+        ),
       ]);
     }
     if (t === "early_supporter") {
-      return el("span", { className: "ep-badge-svg", title: label }, [
-        makeSvg(size, [
-          { d: "M12 3.5L14.3 9.2L20.5 9.8L15.8 13.9L17.2 20L12 16.7L6.8 20L8.2 13.9L3.5 9.8L9.7 9.2L12 3.5Z", fill: "rgba(52,211,153,0.22)", stroke: "#34D399", "stroke-width": "1.65", "stroke-linejoin": "round" },
-        ]),
+      return el("span", { className: "ep-badge-svg is-early_supporter", title: label }, [
+        makeGradientBadgeSvg(
+          size,
+          { x1: "3", y1: "2", x2: "21", y2: "22", stops: [["0%", "#A7F3D0"], ["48%", "#10B981"], ["100%", "#047857"]] },
+          [
+            { d: "M12 2.1C13.15 2.1 14.2 2.75 14.75 3.75L15.4 4.95C15.85 5.75 16.55 6.4 17.38 6.8L18.6 7.38C19.65 7.88 20.32 8.95 20.32 10.12V13.88C20.32 15.05 19.65 16.12 18.6 16.62L17.38 17.2C16.55 17.6 15.85 18.25 15.4 19.05L14.75 20.25C14.2 21.25 13.15 21.9 12 21.9C10.85 21.9 9.8 21.25 9.25 20.25L8.6 19.05C8.15 18.25 7.45 17.6 6.62 17.2L5.4 16.62C4.35 16.12 3.68 15.05 3.68 13.88V10.12C3.68 8.95 4.35 7.88 5.4 7.38L6.62 6.8C7.45 6.4 8.15 5.75 8.6 4.95L9.25 3.75C9.8 2.75 10.85 2.1 12 2.1Z", fill: "url(#G)" },
+            { d: "M8.2 6.4C9.4 5.2 10.7 4.6 12 4.6C13.3 4.6 14.6 5.2 15.8 6.4", stroke: "#FFFFFF", "stroke-opacity": "0.28", "stroke-width": "1.2", "stroke-linecap": "round" },
+            { d: "M12 6.7L13.45 10.55L17.3 12L13.45 13.45L12 17.3L10.55 13.45L6.7 12L10.55 10.55L12 6.7Z", fill: "#FFFFFF" },
+          ]
+        ),
       ]);
     }
     if (t === "staff") {
-      return el("span", { className: "ep-badge-svg", title: label }, [
-        makeSvg(size, [
-          { d: "M12 3.5L19.5 6.8V12.2C19.5 16.7 16.2 19.6 12 21C7.8 19.6 4.5 16.7 4.5 12.2V6.8L12 3.5Z", fill: "rgba(167,139,250,0.22)", stroke: "#A78BFA", "stroke-width": "1.75", "stroke-linejoin": "round" },
-          { d: "M9.3 12.3L11.2 14.2L14.9 10.2", stroke: "#DDD6FE", "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round" },
-        ]),
+      return el("span", { className: "ep-badge-svg is-staff", title: label }, [
+        makeGradientBadgeSvg(
+          size,
+          { x1: "3", y1: "2", x2: "21", y2: "22", stops: [["0%", "#BAE6FD"], ["46%", "#0EA5E9"], ["100%", "#2563EB"]] },
+          [
+            { d: "M11.22 2.32C11.72 2.08 12.28 2.08 12.78 2.32L19.12 5.3C19.86 5.65 20.32 6.4 20.32 7.22V11.85C20.32 16.65 17.02 20.22 12.56 21.74C12.2 21.86 11.8 21.86 11.44 21.74C6.98 20.22 3.68 16.65 3.68 11.85V7.22C3.68 6.4 4.14 5.65 4.88 5.3L11.22 2.32Z", fill: "url(#G)" },
+            { d: "M12 2.45L5.2 5.65C4.68 5.9 4.35 6.43 4.35 7.01V11.85C4.35 16.12 7.26 19.38 11.75 20.92L12 21V2.45Z", fill: "#FFFFFF", opacity: "0.16" },
+            { d: "M8.6 10.6L12 7.8L15.4 10.6", stroke: "#FFFFFF", "stroke-width": "2.05", "stroke-linecap": "round", "stroke-linejoin": "round" },
+            { d: "M8.6 14.4L12 11.6L15.4 14.4", stroke: "#FFFFFF", "stroke-width": "2.05", "stroke-linecap": "round", "stroke-linejoin": "round" },
+          ]
+        ),
       ]);
     }
     return null;
@@ -3983,6 +4075,8 @@ export function renderAdminDashboardJs() {
     state.watcherDrawerTab = "profile";
     state.watcherDraftBadge = u.badgeTier || "none";
     state.watcherDraftBadgeLabel = u.badgeLabel || "";
+    const initialDraftTier = state.watcherDraftBadge;
+    const initialDraftLabel = state.watcherDraftBadgeLabel;
     state.watcherDraftNote = u.adminNote || "";
     state.watcherDraftBanHours = 24;
     state.watcherDraftBanReason = "";
@@ -4004,6 +4098,10 @@ export function renderAdminDashboardJs() {
         state.watcherHistory = res.data.history || [];
         if (res.data.controls) {
           applyControlsToLocalWatcher(u.watcherId, res.data.controls);
+          if (state.watcherDraftBadge === initialDraftTier && state.watcherDraftBadgeLabel === initialDraftLabel) {
+            state.watcherDraftBadge = res.data.controls.badgeTier || "none";
+            state.watcherDraftBadgeLabel = res.data.controls.badgeLabel || "";
+          }
         }
       }
       render();

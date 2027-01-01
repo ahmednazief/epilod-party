@@ -5,6 +5,7 @@ export const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
 export const VALID_BADGE_TIERS = new Set([
   "none",
   "verified",
+  "og_beta",
   "founder",
   "vip",
   "early_supporter",
@@ -13,11 +14,37 @@ export const VALID_BADGE_TIERS = new Set([
 
 export const BADGE_DEFAULTS = {
   verified: "Verified",
+  og_beta: "Beta Verified",
   founder: "Founder",
   vip: "VIP",
   early_supporter: "Early Supporter",
   staff: "Staff",
 };
+
+/**
+ * Built-in default badges mirrored from the desktop app's legacy static registry
+ * (`src/lib/verifiedUsers.ts`). An explicit row in `watcher_controls` (including
+ * `badge_tier = 'none'`) always takes precedence over these defaults.
+ */
+export const BUILT_IN_DEFAULT_BADGES = Object.freeze({
+  // Mkawy
+  w_8cb3eab1426e98babcc3aaf6: Object.freeze({ badgeTier: "verified", badgeLabel: "" }),
+  w_049b9c6d7e8266046c77da93: Object.freeze({ badgeTier: "verified", badgeLabel: "" }),
+  // Engy
+  w_c6a71f08453822e4433e142d: Object.freeze({ badgeTier: "verified", badgeLabel: "" }),
+  w_1296659504133c1256400cce: Object.freeze({ badgeTier: "verified", badgeLabel: "" }),
+  // Haneen (Haneen#3194)
+  w_314b0999751943e317ee1d94: Object.freeze({ badgeTier: "og_beta", badgeLabel: "" }),
+  // MAHMOUD (MAHMOUD#2514)
+  w_89479710ab2f6e1a941d90d6: Object.freeze({ badgeTier: "og_beta", badgeLabel: "" }),
+});
+
+export function getBuiltInDefaultBadge(watcherId) {
+  const cleanId = normalizeWatcherId(watcherId);
+  if (!cleanId) return null;
+  const def = BUILT_IN_DEFAULT_BADGES[cleanId];
+  return def ? { badgeTier: def.badgeTier, badgeLabel: def.badgeLabel } : null;
+}
 
 function clampText(raw, maxLen) {
   if (typeof raw !== "string") return "";
@@ -124,9 +151,12 @@ export async function getWatcherControls(db, watcherId, nowMs = Date.now()) {
     .bind(cleanId)
     .first();
   if (!row) {
+    const def = getBuiltInDefaultBadge(cleanId);
     return {
       ...normalizeWatcherControlsRow(null, nowMs),
       watcherId: cleanId,
+      badgeTier: def ? def.badgeTier : "none",
+      badgeLabel: def ? def.badgeLabel : "",
     };
   }
   return normalizeWatcherControlsRow(row, nowMs);
@@ -146,6 +176,17 @@ export async function getAllWatcherControlsMap(db, nowMs = Date.now()) {
     const norm = normalizeWatcherControlsRow(r, nowMs);
     if (norm.watcherId) {
       map.set(norm.watcherId, norm);
+    }
+  }
+  for (const [wid, def] of Object.entries(BUILT_IN_DEFAULT_BADGES)) {
+    if (!map.has(wid)) {
+      map.set(
+        wid,
+        normalizeWatcherControlsRow(
+          { watcher_id: wid, badge_tier: def.badgeTier, badge_label: def.badgeLabel },
+          nowMs
+        )
+      );
     }
   }
   return map;

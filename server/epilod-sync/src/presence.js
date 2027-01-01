@@ -11,7 +11,7 @@ import {
   verifyDiagToken,
 } from "./diag.js";
 import { recordPresenceLifecycle } from "./telemetry.js";
-import { getActiveBroadcast } from "./watcherModeration.js";
+import { getActiveBroadcast, getBuiltInDefaultBadge } from "./watcherModeration.js";
 import { flushCfUsageCounters } from "./betaObservability.js";
 
 const TEXT_ENCODER = new TextEncoder();
@@ -898,16 +898,24 @@ export class PresenceDO extends DurableObject {
     return raw;
   }
 
-  getCachedBadgeControls(nowMs = Date.now()) {
+  getCachedBadgeControls(nowMs = Date.now(), selfId = "") {
     const raw = this.adminControlsCache;
-    if (!raw || typeof raw !== "object") return { badgeTier: "none", badgeLabel: "" };
-    if (raw.status === "suspended" && raw.banExpiresAtMs && Number(raw.banExpiresAtMs) <= nowMs) {
-      return { badgeTier: raw.badgeTier || "none", badgeLabel: raw.badgeLabel || "" };
+    if (raw && typeof raw === "object") {
+      return {
+        badgeTier: typeof raw.badgeTier === "string" && raw.badgeTier ? raw.badgeTier : "none",
+        badgeLabel: typeof raw.badgeLabel === "string" ? raw.badgeLabel : "",
+        badgeExplicit: true,
+      };
     }
-    return {
-      badgeTier: typeof raw.badgeTier === "string" && raw.badgeTier ? raw.badgeTier : "none",
-      badgeLabel: typeof raw.badgeLabel === "string" ? raw.badgeLabel : "",
-    };
+    const def = getBuiltInDefaultBadge(selfId || this.getPrimarySelfId());
+    if (def) {
+      return {
+        badgeTier: def.badgeTier,
+        badgeLabel: def.badgeLabel || "",
+        badgeExplicit: false,
+      };
+    }
+    return { badgeTier: "none", badgeLabel: "", badgeExplicit: false };
   }
 
   buildLiveSnapshot(meta = null) {
@@ -920,9 +928,10 @@ export class PresenceDO extends DurableObject {
       : authed.length > 0
         ? authed[authed.length - 1].att
         : null;
-    const badge = this.getCachedBadgeControls();
+    const resolvedId = latest?.selfId || m?.selfId || "";
+    const badge = this.getCachedBadgeControls(Date.now(), resolvedId);
     return {
-      watcherId: latest?.selfId || m?.selfId || "",
+      watcherId: resolvedId,
       username: latest?.username || m?.username || "Friend",
       avatarId: latest?.avatarId || m?.avatarId || "",
       pubkey: HEX64_RE.test(m?.pubkey || "") ? m.pubkey.toLowerCase() : "",
@@ -933,6 +942,7 @@ export class PresenceDO extends DurableObject {
       customStatus: online ? (latest?.customStatus || "") : "",
       badgeTier: badge.badgeTier,
       badgeLabel: badge.badgeLabel,
+      badgeExplicit: Boolean(badge.badgeExplicit),
       lastSeenAt:
         meta?.lastSeenAt ||
         (authed.length > 0 ? Date.now() : (this.inMemoryLastSeenAt || m?.lastSeenAt || 0)),
@@ -1690,6 +1700,7 @@ export class PresenceDO extends DurableObject {
           let mediaLabel = "";
           let badgeTier = "none";
           let badgeLabel = "";
+          let badgeExplicit = false;
           let dmEcdhKey = null;
           const cachedKeyJson = String(row.dm_ecdh_key_json || "");
           if (cachedKeyJson) {
@@ -1723,6 +1734,9 @@ export class PresenceDO extends DurableObject {
                 }
                 if (typeof res.friend.badgeLabel === "string") {
                   badgeLabel = clampString(res.friend.badgeLabel, 32);
+                }
+                if (typeof res.friend.badgeExplicit === "boolean") {
+                  badgeExplicit = res.friend.badgeExplicit;
                 }
                 const peekPubkey = HEX64_RE.test(res.friend.pubkey || "")
                   ? res.friend.pubkey.toLowerCase()
@@ -1779,6 +1793,7 @@ export class PresenceDO extends DurableObject {
             mediaLabel,
             badgeTier,
             badgeLabel,
+            badgeExplicit,
             lastSeenAt,
             dmEcdhKey,
             isCloseFriend: Boolean(row.is_close_friend),
@@ -1908,9 +1923,15 @@ export class PresenceDO extends DurableObject {
 
       const freshMeta = this.readMeta();
       const selfCtrl = await this.readAdminControls(nowMs);
-      const selfBadge =
-        selfCtrl?.badgeTier && selfCtrl.badgeTier !== "none"
-          ? { tier: selfCtrl.badgeTier, label: selfCtrl.badgeLabel || "" }
+      const defaultSelfBadge = !selfCtrl ? getBuiltInDefaultBadge(resolvedSelfId) : null;
+      const selfBadge = selfCtrl
+        ? {
+            tier: selfCtrl.badgeTier || "none",
+            label: selfCtrl.badgeLabel || "",
+            explicit: true,
+          }
+        : defaultSelfBadge
+          ? { tier: defaultSelfBadge.badgeTier, label: defaultSelfBadge.badgeLabel || "" }
           : null;
       const selfModeration = {
         voiceMuted: Boolean(selfCtrl?.voiceMuted),
@@ -3824,6 +3845,9 @@ export class PresenceDO extends DurableObject {
           online: true,
           inRoom: Boolean(callerSnap.inRoom),
           mediaLabel: clampString(callerSnap.mediaLabel || "", 80),
+          badgeTier: clampString(callerSnap.badgeTier || "none", 24) || "none",
+          badgeLabel: clampString(callerSnap.badgeLabel || "", 32),
+          badgeExplicit: Boolean(callerSnap.badgeExplicit),
           lastSeenAt: Number(callerSnap.lastSeenAt || Date.now()),
         });
       }
@@ -3842,6 +3866,7 @@ export class PresenceDO extends DurableObject {
         mediaLabel: snap.mediaLabel,
         badgeTier: snap.badgeTier || "none",
         badgeLabel: snap.badgeLabel || "",
+        badgeExplicit: Boolean(snap.badgeExplicit),
         lastSeenAt: snap.lastSeenAt,
       },
     };
@@ -3936,6 +3961,7 @@ export class PresenceDO extends DurableObject {
       mediaLabel: clampString(peerSnap.mediaLabel || "", 80),
       badgeTier: clampString(peerSnap.badgeTier || "none", 24) || "none",
       badgeLabel: clampString(peerSnap.badgeLabel || "", 32),
+      badgeExplicit: Boolean(peerSnap.badgeExplicit),
       lastSeenAt,
     });
     return { online: true };

@@ -3436,49 +3436,162 @@ export function AppHeartIcon({
 }
 
 /**
- * Custom dynamic badge glyph (verified / founder / vip / early_supporter / staff).
+ * Bespoke Epilod custom-made member badge emblems
+ * (verified / og_beta / founder / vip / early_supporter / staff).
  */
 export function AppDynamicBadgeIcon({
   tier,
   size = 15,
+  gradId,
+  className = "",
 }: {
-  tier: "verified" | "founder" | "vip" | "early_supporter" | "staff";
+  tier: "verified" | "og_beta" | "founder" | "vip" | "early_supporter" | "staff";
   size?: number;
+  gradId: string;
+  className?: string;
 }) {
-  if (tier === "verified") {
+  if (tier === "verified" || tier === "og_beta") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="9.5" fill="rgba(56,189,248,0.2)" stroke="#38BDF8" strokeWidth="1.9" />
-        <path d="M8.4 12.4L10.9 14.9L15.8 9.6" stroke="#38BDF8" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <AppVerifiedSealIcon
+        size={size}
+        gradId={gradId}
+        variant={tier === "og_beta" ? "og_beta" : "official"}
+        className={className}
+      />
     );
   }
   if (tier === "founder") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M4 17.5L5.5 7.5L9.8 11.2L12 5.5L14.2 11.2L18.5 7.5L20 17.5H4Z" fill="rgba(251,191,36,0.26)" stroke="#FBBF24" strokeWidth="1.8" strokeLinejoin="round" />
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FEF08A" />
+            <stop offset="48%" stopColor="#F97316" />
+            <stop offset="100%" stopColor="#E11D48" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M4.3 17.1L2.95 8.65C2.82 7.85 3.74 7.34 4.37 7.84L8.25 10.95L11.2 4.75C11.53 4.06 12.47 4.06 12.8 4.75L15.75 10.95L19.63 7.84C20.26 7.34 21.18 7.85 21.05 8.65L19.7 17.1C19.55 18.02 18.76 18.7 17.82 18.7H6.18C5.24 18.7 4.45 18.02 4.3 17.1Z"
+          fill={`url(#${gradId})`}
+        />
+        <rect x="5.1" y="19.6" width="13.8" height="2.1" rx="1.05" fill={`url(#${gradId})`} />
+        <path d="M12 5.4L13.4 9.1L12 8.4L10.6 9.1L12 5.4Z" fill="#FFFFFF" opacity="0.32" />
+        <path d="M12 10.2L13.7 12.6L12 15L10.3 12.6L12 10.2Z" fill="#FFFBEB" opacity="0.95" />
       </svg>
     );
   }
   if (tier === "vip") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12 3.5L20 10L12 20.5L4 10L12 3.5Z" fill="rgba(192,132,252,0.25)" stroke="#C084FC" strokeWidth="1.8" strokeLinejoin="round" />
-        <path d="M4 10H20" stroke="#C084FC" strokeWidth="1.35" opacity="0.7" />
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#F5D0FE" />
+            <stop offset="46%" stopColor="#E879F9" />
+            <stop offset="100%" stopColor="#9333EA" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M7.2 3.4H16.8C17.4 3.4 17.95 3.72 18.25 4.24L21.35 9.3C21.66 9.81 21.6 10.46 21.2 10.91L12.92 20.42C12.43 20.98 11.57 20.98 11.08 20.42L2.8 10.91C2.4 10.46 2.34 9.81 2.65 9.3L5.75 4.24C6.05 3.72 6.6 3.4 7.2 3.4Z"
+          fill={`url(#${gradId})`}
+        />
+        <path d="M7.6 4.4H16.4L14.5 9.8H9.5L7.6 4.4Z" fill="#FFFFFF" opacity="0.28" />
+        <path d="M3.8 10.2H9.4L11.7 19.3L3.8 10.2Z" fill="#FFFFFF" opacity="0.14" />
+        <path d="M14.6 10.2H20.2L12.3 19.3L14.6 10.2Z" fill="#4C1D95" opacity="0.24" />
+        <path
+          d="M12 6.1L12.75 8.15L14.8 8.9L12.75 9.65L12 11.7L11.25 9.65L9.2 8.9L11.25 8.15L12 6.1Z"
+          fill="#FFFFFF"
+        />
       </svg>
     );
   }
   if (tier === "early_supporter") {
     return (
-      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <path d="M12 3.5L14.3 9.2L20.5 9.8L15.8 13.9L17.2 20L12 16.7L6.8 20L8.2 13.9L3.5 9.8L9.7 9.2L12 3.5Z" fill="rgba(52,211,153,0.25)" stroke="#34D399" strokeWidth="1.75" strokeLinejoin="round" />
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className={className}
+      >
+        <defs>
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#A7F3D0" />
+            <stop offset="48%" stopColor="#10B981" />
+            <stop offset="100%" stopColor="#047857" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M12 2.1C13.15 2.1 14.2 2.75 14.75 3.75L15.4 4.95C15.85 5.75 16.55 6.4 17.38 6.8L18.6 7.38C19.65 7.88 20.32 8.95 20.32 10.12V13.88C20.32 15.05 19.65 16.12 18.6 16.62L17.38 17.2C16.55 17.6 15.85 18.25 15.4 19.05L14.75 20.25C14.2 21.25 13.15 21.9 12 21.9C10.85 21.9 9.8 21.25 9.25 20.25L8.6 19.05C8.15 18.25 7.45 17.6 6.62 17.2L5.4 16.62C4.35 16.12 3.68 15.05 3.68 13.88V10.12C3.68 8.95 4.35 7.88 5.4 7.38L6.62 6.8C7.45 6.4 8.15 5.75 8.6 4.95L9.25 3.75C9.8 2.75 10.85 2.1 12 2.1Z"
+          fill={`url(#${gradId})`}
+        />
+        <path
+          d="M8.2 6.4C9.4 5.2 10.7 4.6 12 4.6C13.3 4.6 14.6 5.2 15.8 6.4"
+          stroke="#FFFFFF"
+          strokeOpacity="0.28"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+        <path
+          d="M12 6.7L13.45 10.55L17.3 12L13.45 13.45L12 17.3L10.55 13.45L6.7 12L10.55 10.55L12 6.7Z"
+          fill="#FFFFFF"
+        />
       </svg>
     );
   }
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 3.5L19.5 6.8V12.2C19.5 16.7 16.2 19.6 12 21C7.8 19.6 4.5 16.7 4.5 12.2V6.8L12 3.5Z" fill="rgba(167,139,250,0.25)" stroke="#A78BFA" strokeWidth="1.8" strokeLinejoin="round" />
-      <path d="M9.3 12.3L11.2 14.2L14.9 10.2" stroke="#DDD6FE" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#BAE6FD" />
+          <stop offset="46%" stopColor="#0EA5E9" />
+          <stop offset="100%" stopColor="#2563EB" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M11.22 2.32C11.72 2.08 12.28 2.08 12.78 2.32L19.12 5.3C19.86 5.65 20.32 6.4 20.32 7.22V11.85C20.32 16.65 17.02 20.22 12.56 21.74C12.2 21.86 11.8 21.86 11.44 21.74C6.98 20.22 3.68 16.65 3.68 11.85V7.22C3.68 6.4 4.14 5.65 4.88 5.3L11.22 2.32Z"
+        fill={`url(#${gradId})`}
+      />
+      <path
+        d="M12 2.45L5.2 5.65C4.68 5.9 4.35 6.43 4.35 7.01V11.85C4.35 16.12 7.26 19.38 11.75 20.92L12 21V2.45Z"
+        fill="#FFFFFF"
+        opacity="0.16"
+      />
+      <path
+        d="M8.6 10.6L12 7.8L15.4 10.6"
+        stroke="#FFFFFF"
+        strokeWidth="2.05"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M8.6 14.4L12 11.6L15.4 14.4"
+        stroke="#FFFFFF"
+        strokeWidth="2.05"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

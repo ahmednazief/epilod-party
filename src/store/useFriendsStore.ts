@@ -485,6 +485,7 @@ export interface FriendItem {
   customStatus?: string;
   badgeTier?: WatcherBadgeTier;
   badgeLabel?: string;
+  badgeExplicit?: boolean;
   lastSeenAt: number;
   unreadCount: number;
   lastMessagePreview: string;
@@ -895,7 +896,7 @@ interface FriendsStoreState {
   bookmarkedMsgIdsByPeer: Record<string, string[]>;
   removedPeerIds: Record<string, boolean>;
   consecutiveEmptyReadyCount: number;
-  selfBadge: { tier: WatcherBadgeTier; label?: string } | null;
+  selfBadge: { tier: WatcherBadgeTier; label?: string; explicit?: boolean } | null;
   selfModeration: { voiceMuted: boolean; chatMuted: boolean };
   adminRestriction: { status: "banned" | "suspended"; reason?: string; expiresAtMs?: number | null } | null;
 
@@ -1472,6 +1473,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               mediaLabel: serverFriend.mediaLabel || "",
               badgeTier: serverFriend.badgeTier ?? prev?.badgeTier ?? "none",
               badgeLabel: serverFriend.badgeLabel ?? prev?.badgeLabel ?? "",
+              badgeExplicit:
+                typeof serverFriend.badgeExplicit === "boolean"
+                  ? serverFriend.badgeExplicit
+                  : Boolean(prev?.badgeExplicit),
               lastSeenAt: Number(serverFriend.lastSeenAt || prev?.lastSeenAt || 0),
               unreadCount: prev?.unreadCount ?? 0,
               lastMessagePreview: prev?.lastMessagePreview ?? "",
@@ -1816,10 +1821,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
 
     if (event.type === "adminStatus") {
       set({
-        selfBadge:
-          event.badgeTier && event.badgeTier !== "none"
-            ? { tier: event.badgeTier, label: event.badgeLabel || "" }
-            : null,
+        selfBadge: {
+          tier: event.badgeTier || "none",
+          label: event.badgeLabel || "",
+          explicit: true,
+        },
         selfModeration: {
           voiceMuted: Boolean(event.voiceMuted),
           chatMuted: Boolean(event.chatMuted),
@@ -1957,6 +1963,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
                 customStatus: event.customStatus ?? (event.online ? f.customStatus : ""),
                 badgeTier: event.badgeTier ?? f.badgeTier ?? "none",
                 badgeLabel: event.badgeLabel ?? f.badgeLabel ?? "",
+                badgeExplicit:
+                  typeof event.badgeExplicit === "boolean"
+                    ? event.badgeExplicit
+                    : Boolean(f.badgeExplicit),
                 lastSeenAt: Number(event.lastSeenAt || Date.now()),
                 typingAt: event.online ? f.typingAt : null,
               }
