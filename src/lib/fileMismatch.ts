@@ -77,6 +77,7 @@ export interface PartyFileMismatchInput {
   hasPlayerError?: boolean;
   aligned?: boolean;
   scaleCalibrated?: boolean;
+  hideParticipants?: boolean;
   playlistItems?: readonly PlaylistItem[];
   currentPlaylistIndex?: number;
 }
@@ -281,6 +282,20 @@ export function analyzePartyFileMismatch(
   }
 
   const isAr = getLocale() === "ar";
+  const hideParticipants = Boolean(input.hideParticipants);
+  const maskedPeerLabel = (name: string) =>
+    hideParticipants ? (isAr ? "صديق" : "Friend") : name;
+  const maskedListLabel = (names: readonly string[]) =>
+    hideParticipants
+      ? names.length === 1
+        ? isAr
+          ? "صديق"
+          : "A friend"
+        : isAr
+          ? "الأصدقاء"
+          : "Friends"
+      : formatNameList(names);
+
   if (!localHasFile) {
     const primary =
       remotePeersWithFile.find((p) => p.isHost) ??
@@ -289,7 +304,7 @@ export function analyzePartyFileMismatch(
       remotePeersWithFile[0];
     const primaryInfo = formatReadableMediaName(primary.fileName);
     const peerNames = remotePeersWithFile.map((p) => p.username);
-    const namesLabel = formatNameList(peerNames);
+    const namesLabel = maskedListLabel(peerNames);
     const allShareSameTitle =
       !primaryInfo.isPrivate &&
       remotePeersWithFile.every(
@@ -300,13 +315,14 @@ export function analyzePartyFileMismatch(
 
     let message: string;
     if (remotePeersWithFile.length === 1) {
+      const ownerText = hideParticipants ? (isAr ? "صديق" : "A friend") : isolateBidi(primary.username);
       message = primaryInfo.isPrivate
         ? (isAr
-          ? `لدى ${isolateBidi(primary.username)} فيديو مفتوح ليس مفتوحاً على جهازك.`
-          : `${primary.username} has a video open that isn't open on your PC.`)
+          ? `لدى ${ownerText} فيديو مفتوح ليس مفتوحاً على جهازك.`
+          : `${hideParticipants ? "A friend" : primary.username} has a video open that isn't open on your PC.`)
         : (isAr
-          ? `فتح ${isolateBidi(primary.username)} «${isolateBidi(primaryInfo.label)}»، وهو غير مفتوح على جهازك.`
-          : `${primary.username} opened “${primaryInfo.label}”, which isn't open on your PC.`);
+          ? `فتح ${ownerText} «${isolateBidi(primaryInfo.label)}»، وهو غير مفتوح على جهازك.`
+          : `${hideParticipants ? "A friend" : primary.username} opened “${primaryInfo.label}”, which isn't open on your PC.`);
     } else if (allShareSameTitle) {
       message = isAr
         ? `لدى ${namesLabel} «${isolateBidi(primaryInfo.label)}» مفتوح، وهو غير مفتوح على جهازك.`
@@ -367,21 +383,24 @@ export function analyzePartyFileMismatch(
   let message: string;
   let deltaBadge: string | null = null;
 
+  const primaryOwnerAr = hideParticipants ? "صديق" : isolateBidi(primary.username);
+  const primaryOwnerEn = hideParticipants ? "a friend" : primary.username;
+
   if (isDifferentMedia) {
     kind = "differentFile";
     title = isAr ? "ملف فيديو مختلف" : "Different video open";
     if (mismatched.length === 1) {
       message = primaryInfo.isPrivate
         ? (isAr
-          ? `لديك «${isolateBidi(localInfo.label)}» مفتوح على جهازك، وهو لا يطابق فيديو ${isolateBidi(primary.username)}.`
-          : `You have “${localInfo.label}” open on your PC, which doesn't match ${primary.username}'s video.`)
+          ? `لديك «${isolateBidi(localInfo.label)}» مفتوح على جهازك، وهو لا يطابق فيديو ${primaryOwnerAr}.`
+          : `You have “${localInfo.label}” open on your PC, which doesn't match ${primaryOwnerEn}'s video.`)
         : (isAr
-          ? `لديك «${isolateBidi(localInfo.label)}» مفتوح على جهازك، بينما فتح ${isolateBidi(primary.username)} «${isolateBidi(primaryInfo.label)}».`
-          : `You have “${localInfo.label}” open on your PC, while ${primary.username} opened “${primaryInfo.label}”.`);
+          ? `لديك «${isolateBidi(localInfo.label)}» مفتوح على جهازك، بينما فتح ${primaryOwnerAr} «${isolateBidi(primaryInfo.label)}».`
+          : `You have “${localInfo.label}” open on your PC, while ${primaryOwnerEn} opened “${primaryInfo.label}”.`);
     } else {
       message = isAr
-        ? `${formatNameList(mismatchedNames)} فتحوا فيديو مختلفاً عن «${isolateBidi(localInfo.label)}».`
-        : `${formatNameList(mismatchedNames)} opened a different video than your “${localInfo.label}”.`;
+        ? `${maskedListLabel(mismatchedNames)} فتحوا فيديو مختلفاً عن «${isolateBidi(localInfo.label)}».`
+        : `${maskedListLabel(mismatchedNames)} opened a different video than your “${localInfo.label}”.`;
     }
   } else {
     const rawDelta = primary.durationDeltaSecs;
@@ -402,21 +421,21 @@ export function analyzePartyFileMismatch(
         : "";
       message = deltaText
         ? (isAr
-          ? `نسختك «${isolateBidi(localInfo.label)}» تختلف بمقدار ${deltaText} عن نسخة ${isolateBidi(primary.username)}${fpsHint} — قد يختلف التوقيت تدريجياً أثناء المشاهدة.`
-          : `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy${fpsHint} — playback may drift.`)
+          ? `نسختك «${isolateBidi(localInfo.label)}» تختلف بمقدار ${deltaText} عن نسخة ${primaryOwnerAr}${fpsHint} — قد يختلف التوقيت تدريجياً أثناء المشاهدة.`
+          : `Your “${localInfo.label}” differs by ${deltaText} from ${primaryOwnerEn}'s copy${fpsHint} — playback may drift.`)
         : (isAr
-          ? `نسختك «${isolateBidi(localInfo.label)}» بمعدل إطارات مختلف${fpsHint} عن نسخة ${isolateBidi(primary.username)}.`
-          : `Your “${localInfo.label}” uses a different frame rate${fpsHint} than ${primary.username}'s copy.`);
+          ? `نسختك «${isolateBidi(localInfo.label)}» بمعدل إطارات مختلف${fpsHint} عن نسخة ${primaryOwnerAr}.`
+          : `Your “${localInfo.label}” uses a different frame rate${fpsHint} than ${primaryOwnerEn}'s copy.`);
     } else {
       kind = "durationMismatch";
       title = isAr ? "نسخة مختلفة أو فرق في مدة الفيديو" : "Different cut or video length";
       message = deltaText
         ? (isAr
-          ? `نسختك «${isolateBidi(localInfo.label)}» تختلف بمقدار ${deltaText} عن نسخة ${isolateBidi(primary.username)} — قد لا تتطابق المشاهد.`
-          : `Your “${localInfo.label}” differs by ${deltaText} from ${primary.username}'s copy — scenes may not line up.`)
+          ? `نسختك «${isolateBidi(localInfo.label)}» تختلف بمقدار ${deltaText} عن نسخة ${primaryOwnerAr} — قد لا تتطابق المشاهد.`
+          : `Your “${localInfo.label}” differs by ${deltaText} from ${primaryOwnerEn}'s copy — scenes may not line up.`)
         : (isAr
-          ? `نسختك «${isolateBidi(localInfo.label)}» مدتها مختلفة عن نسخة ${isolateBidi(primary.username)}.`
-          : `Your “${localInfo.label}” has a different length than ${primary.username}'s copy.`);
+          ? `نسختك «${isolateBidi(localInfo.label)}» مدتها مختلفة عن نسخة ${primaryOwnerAr}.`
+          : `Your “${localInfo.label}” has a different length than ${primaryOwnerEn}'s copy.`);
     }
   }
 
@@ -445,7 +464,7 @@ export function analyzePartyFileMismatch(
     localChip: localInfo.label || localBase,
     localChipTitle: localBase,
     peerChip: primaryInfo.isPrivate ? (isAr ? "فيديو خاص" : "Private video") : primaryInfo.label,
-    peerChipOwner: primary.username,
+    peerChipOwner: maskedPeerLabel(primary.username),
     peerChipTitle: primaryInfo.isPrivate
       ? (isAr ? "العنوان مخفي حسب إعدادات الخصوصية" : "Title hidden by privacy setting")
       : primary.fileName

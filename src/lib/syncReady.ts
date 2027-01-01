@@ -194,8 +194,14 @@ export function formatPlayBlockedFeedback(usernames: readonly string[]): string 
   return `${formatNotReadyNames(clean)} ${verb} not ready`;
 }
 
-export function formatWaitingForNotReadyPill(usernames: readonly string[]): string {
+export function formatWaitingForNotReadyPill(
+  usernames: readonly string[],
+  hideParticipants = false,
+): string {
   const isAr = getLocale() === "ar";
+  if (hideParticipants) {
+    return isAr ? "بانتظار جاهزية الجميع" : "Waiting for everyone to be ready";
+  }
   return isAr
     ? `بانتظار · ${formatPlayBlockedFeedback(usernames)}`
     : `Waiting · ${formatPlayBlockedFeedback(usernames)}`;

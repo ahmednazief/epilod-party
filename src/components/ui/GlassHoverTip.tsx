@@ -170,7 +170,7 @@ export function GlassHoverTip({
     };
   }, [open, placement, allowFlip, isMultiline]);
 
-  const payload = usePresencePayload(open && !disabled && coords ? coords : null, 165);
+  const payload = usePresencePayload(open && !disabled && coords ? coords : null, 140);
 
   useEffect(() => {
     if (!payload.mounted) {
@@ -191,6 +191,14 @@ export function GlassHoverTip({
       ),
     );
   }, [payload.mounted, payload.value, label, detail, badge]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !overVideoStage) return;
+    const dispatchLayout = () => window.dispatchEvent(new CustomEvent("ep:glass-layout"));
+    dispatchLayout();
+    const settled = window.setTimeout(dispatchLayout, 210);
+    return () => window.clearTimeout(settled);
+  }, [payload.mounted, payload.exiting, overVideoStage, nudgeX]);
 
   const dotClass = ACCENT_DOT_CLASS[accent];
 
@@ -236,7 +244,7 @@ export function GlassHoverTip({
                 ? { bottom: `${payload.value.bottom}px` }
                 : {}),
             }}
-            className="pointer-events-none fixed z-[145] -translate-x-1/2"
+            className="pointer-events-none fixed z-[150] -translate-x-1/2"
           >
             <div
               ref={tipRef}
@@ -246,9 +254,10 @@ export function GlassHoverTip({
               style={
                 {
                   ...(tintRgb ? { "--ep-tip-accent": tintRgb } : {}),
-                  ...(payload.value.resolvedPlacement === "bottom" && nudgeX > 12
-                    ? { transformOrigin: "top left" }
-                    : {}),
+                  "--ep-tip-slide-x": nudgeX > 12 ? "-4px" : nudgeX < -12 ? "4px" : "0px",
+                  transformOrigin: `calc(50% - ${nudgeX}px) ${
+                    payload.value.resolvedPlacement === "top" ? "100%" : "0%"
+                  }`,
                 } as CSSProperties
               }
               className={`ep-glass-hover-tip overflow-hidden ${

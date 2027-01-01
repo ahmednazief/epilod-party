@@ -18,6 +18,7 @@ import {
 } from "../lib/reactions";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
+import { requestConfirm } from "../store/useConfirmStore";
 import { useI18n } from "../i18n";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import {
@@ -73,11 +74,11 @@ function EmojiHoldButton({
   children,
 }: EmojiHoldButtonProps) {
   return (
-    <button
-      type="button"
-      aria-label={label}
-      title={title}
-      data-pulsing={dataPulsing ? "true" : undefined}
+    <GlassHoverTip label={title || label} disabled={!title}>
+      <button
+        type="button"
+        aria-label={label}
+        data-pulsing={dataPulsing ? "true" : undefined}
       onMouseEnter={onHoverEnter}
       onFocus={onHoverEnter}
       onPointerDown={(e) => {
@@ -98,6 +99,7 @@ function EmojiHoldButton({
     >
       {children}
     </button>
+    </GlassHoverTip>
   );
 }
 
@@ -196,6 +198,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
   useEffect(() => {
     if (!pickerOpen) {
       setCustomizing(false);
+      setQuery("");
       setDraggingSlot(null);
       slotDragRef.current = null;
     }
@@ -209,13 +212,15 @@ export const ReactionPopover = memo(function ReactionPopover() {
       e.stopPropagation();
       if (customizing) {
         setCustomizing(false);
+      } else if (query.trim().length > 0) {
+        setQuery("");
       } else {
         setPickerOpen(false);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [pickerOpen, customizing]);
+  }, [pickerOpen, customizing, query]);
 
   useEffect(() => {
     window.dispatchEvent(new Event("ep:glass-layout"));
@@ -431,14 +436,16 @@ export const ReactionPopover = memo(function ReactionPopover() {
                 className="ep-glass-input w-full h-8.5 ps-8.5 pe-8 text-xs text-primary placeholder:text-white/45 rounded-full focus:outline-none"
               />
               {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery("")}
-                  aria-label={isAr ? "مسح البحث" : "Clear search"}
-                  className="ep-bar-icon-btn absolute end-1.5 h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-                >
-                  <AppCloseIcon size={12} />
-                </button>
+                <GlassHoverTip label={isAr ? "مسح البحث" : "Clear search"} className="absolute end-1.5 inline-flex">
+                  <button
+                    type="button"
+                    onClick={() => setQuery("")}
+                    aria-label={isAr ? "مسح البحث" : "Clear search"}
+                    className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+                  >
+                    <AppCloseIcon size={12} />
+                  </button>
+                </GlassHoverTip>
               )}
             </div>
 
@@ -510,7 +517,19 @@ export const ReactionPopover = memo(function ReactionPopover() {
                     <button
                       type="button"
                       disabled={isDefaultPresets}
-                      onClick={resetReactionPresets}
+                      onClick={() => {
+                        void requestConfirm({
+                          title: isAr ? "إعادة ضبط التفاعلات السريعة؟" : "Reset quick emojis?",
+                          message: isAr
+                            ? "ستعود التفاعلات السبعة (1–7) إلى الترتيب الافتراضي."
+                            : "All 7 quick-bar emojis (1–7) will return to defaults.",
+                          confirmLabel: isAr ? "إعادة ضبط" : "Reset",
+                          cancelLabel: isAr ? "إلغاء" : "Cancel",
+                          tone: "danger",
+                        }).then((ok) => {
+                          if (ok) resetReactionPresets();
+                        });
+                      }}
                       aria-label={isAr ? "إعادة ضبط التفاعلات السريعة للافتراضي" : "Reset quick emojis to defaults"}
                       className="ep-press h-6 px-2 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-30 inline-flex items-center gap-1 text-[10px] font-medium text-secondary hover:text-white cursor-pointer disabled:cursor-default"
                     >
@@ -526,46 +545,50 @@ export const ReactionPopover = memo(function ReactionPopover() {
                   const isSelected = selectedSlot === idx;
                   const isDragging = draggingSlot === idx;
                   return (
-                    <button
+                    <GlassHoverTip
                       key={`slot-${idx}`}
-                      ref={(el) => {
-                        slotBtnRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      aria-label={isAr ? `الخانة ${idx + 1}: ${item.label}` : `Slot ${idx + 1}: ${item.label}`}
-                      aria-pressed={isSelected}
-                      title={
+                      label={
                         isAr
                           ? `الخانة ${idx + 1} (${item.label}) — اضغط للاستبدال أو اسحب لإعادة الترتيب`
                           : `Slot ${idx + 1} (${item.label}) — Click to replace or drag to reorder`
                       }
-                      onPointerDown={(e) => {
-                        if (e.button !== 0) return;
-                        e.preventDefault();
-                        setSelectedSlot(idx);
-                        slotDragRef.current = {
-                          activeIdx: idx,
-                          startX: e.clientX,
-                          moved: false,
-                        };
-                        setDraggingSlot(idx);
-                      }}
-                      onClick={(e) => {
-                        if (e.detail === 0) setSelectedSlot(idx);
-                      }}
-                      className={`relative h-10 rounded-xl flex flex-col items-center justify-center transition-all cursor-grab active:cursor-grabbing ${
-                        isSelected
-                          ? "bg-accent/25 ring-1.5 ring-accent-soft text-white"
-                          : "bg-white/[0.06] hover:bg-white/[0.12] text-white/90"
-                      } ${isDragging ? "scale-105 opacity-90" : ""}`}
+                      className="flex w-full"
                     >
-                      <span className="ep-reaction-emoji-glyph text-[18px] leading-none">
-                        {item.emoji}
-                      </span>
-                      <span className="text-[9px] font-semibold text-white/55 leading-none mt-0.5 num">
-                        {idx + 1}
-                      </span>
-                    </button>
+                      <button
+                        ref={(el) => {
+                          slotBtnRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        aria-label={isAr ? `الخانة ${idx + 1}: ${item.label}` : `Slot ${idx + 1}: ${item.label}`}
+                        aria-pressed={isSelected}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          setSelectedSlot(idx);
+                          slotDragRef.current = {
+                            activeIdx: idx,
+                            startX: e.clientX,
+                            moved: false,
+                          };
+                          setDraggingSlot(idx);
+                        }}
+                        onClick={(e) => {
+                          if (e.detail === 0) setSelectedSlot(idx);
+                        }}
+                        className={`relative h-10 w-full rounded-xl flex flex-col items-center justify-center transition-all cursor-grab active:cursor-grabbing ${
+                          isSelected
+                            ? "bg-accent/25 ring-1.5 ring-accent-soft text-white"
+                            : "bg-white/[0.06] hover:bg-white/[0.12] text-white/90"
+                        } ${isDragging ? "scale-105 opacity-90" : ""}`}
+                      >
+                        <span className="ep-reaction-emoji-glyph text-[18px] leading-none">
+                          {item.emoji}
+                        </span>
+                        <span className="text-[9px] font-semibold text-white/55 leading-none mt-0.5 num">
+                          {idx + 1}
+                        </span>
+                      </button>
+                    </GlassHoverTip>
                   );
                 })}
               </div>
@@ -828,7 +851,7 @@ export const ReactionPopover = memo(function ReactionPopover() {
                   ? "تصفح كل الإيموجي"
                   : "Browse all emojis"
             }
-            className="inline-flex items-center ml-1 shrink-0"
+            className="inline-flex items-center ms-1 shrink-0"
           >
             <button
               type="button"

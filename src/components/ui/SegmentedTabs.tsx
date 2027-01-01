@@ -177,7 +177,9 @@ export function SegmentedTabs<T extends string>({
       )}
       {items.map((item) => {
         const active = value !== null && item.value === value;
-        const hasTip = Boolean(item.tipLabel);
+        const tipText = item.tipLabel ?? item.title;
+        const hasTip = Boolean(tipText);
+        const isRtl = locale === "ar";
         const btn = (
           <button
             key={hasTip ? undefined : item.value}
@@ -188,7 +190,6 @@ export function SegmentedTabs<T extends string>({
             role="tab"
             aria-selected={active}
             disabled={item.disabled}
-            title={hasTip ? undefined : item.title}
             onPointerDown={() => {
               if (!item.disabled && active) setPressed(true);
             }}
@@ -198,6 +199,28 @@ export function SegmentedTabs<T extends string>({
             onMouseEnter={onHoverItem ? () => onHoverItem(item.value) : undefined}
             onFocus={onHoverItem ? () => onHoverItem(item.value) : undefined}
             onBlur={onHoverItem ? () => onHoverItem(null) : undefined}
+            onKeyDown={(e) => {
+              const enabled = items.filter((it) => !it.disabled);
+              if (enabled.length === 0) return;
+              const curIdx = enabled.findIndex((it) => it.value === item.value);
+              let nextItem: SegmentedTabItem<T> | undefined;
+              if (e.key === "ArrowRight") {
+                const delta = isRtl ? -1 : 1;
+                nextItem = enabled[(curIdx + delta + enabled.length) % enabled.length];
+              } else if (e.key === "ArrowLeft") {
+                const delta = isRtl ? 1 : -1;
+                nextItem = enabled[(curIdx + delta + enabled.length) % enabled.length];
+              } else if (e.key === "Home") {
+                nextItem = enabled[0];
+              } else if (e.key === "End") {
+                nextItem = enabled[enabled.length - 1];
+              }
+              if (nextItem) {
+                e.preventDefault();
+                onChange(nextItem.value);
+                buttonRefs.current[nextItem.value]?.focus();
+              }
+            }}
             onClick={() => {
               if (!item.disabled) onChange(item.value);
             }}
@@ -213,9 +236,9 @@ export function SegmentedTabs<T extends string>({
               active
                 ? "text-white font-semibold"
                 : item.muted
-                  ? "text-secondary/60 opacity-50 hover:opacity-80 hover:text-white transition-opacity"
+                  ? "text-secondary/60 opacity-50 hover:opacity-80 hover:text-white"
                   : isUnderline
-                    ? "text-white/45 hover:text-white/80 transition-colors"
+                    ? "text-white/45 hover:text-white/80"
                     : "ep-tray-option text-secondary hover:text-white"
             }`}
           >
@@ -226,7 +249,7 @@ export function SegmentedTabs<T extends string>({
             )}
           </button>
         );
-        if (hasTip && item.tipLabel) {
+        if (hasTip && tipText) {
           return (
             <GlassHoverTip
               key={item.value}
@@ -236,7 +259,7 @@ export function SegmentedTabs<T extends string>({
                   ? "inline-flex"
                   : `${proportional ? "flex-auto" : "flex-1"} flex min-w-0`
               }
-              label={item.tipLabel}
+              label={tipText}
               detail={item.tipDetail}
             >
               {btn}

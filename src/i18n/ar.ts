@@ -168,9 +168,9 @@ export const ar = {
 
   // Rating labels
   "rating.1": "سيء جداً",
-  "rating.2": "مخيّب للآمال",
+  "rating.2": "مخيّب",
   "rating.3": "ضعيف",
-  "rating.4": "أقل من العادي",
+  "rating.4": "متواضع",
   "rating.5": "متوسط",
   "rating.6": "مقبول",
   "rating.7": "جيد",
@@ -265,7 +265,7 @@ export const ar = {
   "tray.quit": "إنهاء Epilod Party",
 
   // Common backend errors
-  "err.generic": "حدث خطأ غير متوقع.",
+  "err.generic": "تعذّر إتمام الطلب، حاول مرة أخرى.",
   "err.badPassword": "كلمة سر الغرفة غير صحيحة.",
   "err.roomLocked": "المضيف قفل الغرفة حالياً.",
   "err.kicked": "أخرجك المضيف من الغرفة.",

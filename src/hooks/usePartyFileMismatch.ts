@@ -118,6 +118,7 @@ export function usePartyFileMismatch(): {
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const partyAutoOpenMedia = useAppStore((s) => s.partyAutoOpenMedia);
   const autoFixFileMismatch = useAppStore((s) => s.autoFixFileMismatch);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const loaded = usePlayerStore((s) => s.loaded);
   const hasDuration = usePlayerStore((s) => s.durationSecs > 0);
   const playerError = usePlayerStore((s) => s.playerError);
@@ -149,6 +150,7 @@ export function usePartyFileMismatch(): {
             hasPlayerError: Boolean(playerError),
             aligned,
             scaleCalibrated,
+            hideParticipants,
             playlistItems,
             currentPlaylistIndex: playlistIndex,
           }),
@@ -163,6 +165,7 @@ export function usePartyFileMismatch(): {
       playerError,
       aligned,
       scaleCalibrated,
+      hideParticipants,
       playlistItems,
       playlistIndex,
     ],

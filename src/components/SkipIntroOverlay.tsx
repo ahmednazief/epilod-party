@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { formatUserError } from "../lib/errors";
 import { executeSkipIntro, findActiveIntroAt } from "../lib/introActions";
 import type { DetectedIntro } from "../lib/mpv";
 import { resolveEffectiveUsername } from "../lib/syncController";
@@ -11,10 +12,13 @@ import {
   getEffectiveIntroSegments,
   useIntroStore,
 } from "../store/useIntroStore";
+import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useI18n } from "../i18n";
 import { formatPlural } from "../i18n/plural";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
+import { AppCloseIcon } from "./ui/AppIcons";
 import { PlayerSkipIntroIcon } from "./ui/PlayerIcons";
 
 const AUTO_SKIP_DELAY_MS = 1600;
@@ -23,6 +27,7 @@ interface SkipIntroOverlayProps {
   popoverOpen: boolean;
   lockedForLocalUser: boolean;
   chromeVisible?: boolean;
+  inline?: boolean;
 }
 
 interface ActiveIntroPayload {
@@ -34,6 +39,7 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
   popoverOpen,
   lockedForLocalUser,
   chromeVisible = true,
+  inline = false,
 }: SkipIntroOverlayProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
@@ -58,7 +64,10 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
   const autoSkippedKeys = useIntroStore((s) => s.autoSkippedKeys);
   const skipVotesBySegKey = useIntroStore((s) => s.skipVotesBySegKey);
   const recordSkipVote = useIntroStore((s) => s.recordSkipVote);
+  const removeSkipVote = useIntroStore((s) => s.removeSkipVote);
   const markAutoSkipped = useIntroStore((s) => s.markAutoSkipped);
+  const dismissIntro = useIntroStore((s) => s.dismissIntro);
+  const pushNote = useNotificationStore((s) => s.push);
 
   const effectiveSegments = useMemo(
     () => getEffectiveIntroSegments(segments, manualIntro),
@@ -144,14 +153,14 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
 
   if (!presence.mounted || !current) return null;
 
-  const { segment } = current;
+  const { segment, segKey } = current;
   const voteKey = buildIntroVoteKey(segment);
   const voters = skipVotesBySegKey[voteKey] ?? [];
   const iVoted = voters.some(
     (u) => u.trim().toLowerCase() === effectiveUsername.trim().toLowerCase(),
   );
   const spanSecs = Math.max(1, Math.round(segment.skipTargetSecs - segment.startSecs));
-  const totalVoters = Math.max(1, participantCount);
+  const totalVoters = Math.max(1, participantCount, voters.length);
   const titleText = canVoteOnly
     ? iVoted
       ? isAr
@@ -178,7 +187,16 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
     if (canVoteOnly) {
       if (!iVoted) {
         recordSkipVote(voteKey, effectiveUsername);
-        void syncSendIntroSkipVote(voteKey).catch(() => undefined);
+        void syncSendIntroSkipVote(voteKey).catch((err) => {
+          removeSkipVote(voteKey, effectiveUsername);
+          pushNote(
+            "error",
+            formatUserError(
+              err,
+              isAr ? "تعذّر إرسال تصويت التخطي." : "Failed to send skip vote.",
+            ),
+          );
+        });
       }
       return;
     }
@@ -207,35 +225,40 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
           : "Vote to Skip"
     : voters.length > 0
       ? isAr
-        ? `${localizedSegLabel} · ${voters.length} طلبوا`
+        ? `${localizedSegLabel} · ${formatPlural(locale, voters.length, {
+            one: "شخص طلب",
+            two: "شخصان طلبا",
+            few: "{count} طلبوا",
+            many: "{count} طلبوا",
+            other: "{count} طلبوا",
+          })}`
         : `${segment.label} · ${voters.length} asked`
       : localizedSegLabel;
 
-  return (
+  const buttonNode = (
     <div
-      style={{
-        bottom: chromeVisible
-          ? `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`
-          : "24px",
-      }}
-      className={`absolute inset-x-0 z-40 pointer-events-none flex justify-center transition-[bottom] duration-300 ${
-        fullWidthPlayBar ? "px-4 sm:px-6" : "px-4"
+      dir={dir}
+      className={`inline-flex items-center gap-1.5 ${
+        presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
       }`}
     >
-      <div className={`w-full flex justify-end ${fullWidthPlayBar ? "" : "max-w-[1140px]"}`}>
+      <GlassHoverTip label={titleText}>
         <button
           type="button"
           dir={dir}
           data-glass-region="true"
+          disabled={canVoteOnly && iVoted}
+          aria-pressed={canVoteOnly ? iVoted : undefined}
           onClick={handleManualSkip}
-          title={titleText}
           aria-label={
-            isAr
-              ? `${localizedSegLabel} (اختصار I)`
-              : `${segment.label} (shortcut I)`
+            canVoteOnly
+              ? pillLabel
+              : isAr
+                ? `${localizedSegLabel} (اختصار I)`
+                : `${segment.label} (shortcut I)`
           }
-          className={`ep-glass-liquid-pill relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none ${
-            presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
+          className={`ep-glass-liquid-pill ep-press relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white select-none ${
+            canVoteOnly && iVoted ? "cursor-default opacity-90" : "cursor-pointer"
           }`}
         >
           {shouldAutoSkip && (
@@ -252,6 +275,56 @@ export const SkipIntroOverlay = memo(function SkipIntroOverlay({
             <span>{pillLabel}</span>
           </span>
         </button>
+      </GlassHoverTip>
+      <GlassHoverTip
+        label={
+          shouldAutoSkip
+            ? isAr
+              ? "إلغاء التخطي التلقائي"
+              : "Cancel auto-skip"
+            : isAr
+              ? "إغلاق"
+              : "Dismiss"
+        }
+      >
+        <button
+          type="button"
+          data-glass-region="true"
+          onClick={() => dismissIntro(segKey)}
+          aria-label={
+            shouldAutoSkip
+              ? isAr
+                ? "إلغاء التخطي التلقائي"
+                : "Cancel auto-skip"
+              : isAr
+                ? "إغلاق زر تخطي المقدمة"
+                : "Dismiss skip intro"
+          }
+          className="ep-glass-liquid-pill ep-press h-8 w-8 rounded-full inline-flex items-center justify-center text-white/75 hover:text-white cursor-pointer shrink-0"
+        >
+          <AppCloseIcon size={11} />
+        </button>
+      </GlassHoverTip>
+    </div>
+  );
+
+  if (inline) {
+    return buttonNode;
+  }
+
+  return (
+    <div
+      style={{
+        bottom: chromeVisible
+          ? `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`
+          : "24px",
+      }}
+      className={`absolute inset-x-0 z-40 pointer-events-none flex justify-center transition-[bottom] duration-300 ${
+        fullWidthPlayBar ? "px-4 sm:px-6" : "px-4"
+      }`}
+    >
+      <div className={`w-full flex justify-end ${fullWidthPlayBar ? "" : "max-w-[1140px]"}`}>
+        {buttonNode}
       </div>
     </div>
   );

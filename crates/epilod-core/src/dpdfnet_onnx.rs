@@ -726,7 +726,10 @@ impl DecIcassp2022Onnx {
 
         // Bypass STFT/ISTFT and neural masking completely when no far-end echo is active (e.g. headphones or silence).
         if self.far_hangover == 0 {
-            self.ola_tail.copy_from_slice(&mic_48k[..DPDF_HOP_SAMPLES]);
+            for (i, &s) in mic_48k.iter().enumerate().take(DPDF_HOP_SAMPLES) {
+                let w = self.vorbis_win[i + DPDF_HOP_SAMPLES];
+                self.ola_tail[i] = s * w * w;
+            }
             out_48k.copy_from_slice(mic_48k);
             return;
         }
@@ -1233,5 +1236,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn dec_icassp2022_bypass_to_active_transition_has_no_amplitude_spike() {
+        let mut dec = DecIcassp2022Onnx::new().expect("DEC ICASSP2022 should initialize");
+        let zero_far = [0.0f32; DPDF_HOP_SAMPLES];
+        let active_far = [0.05f32; DPDF_HOP_SAMPLES];
+        let mut mic = [0.0f32; DPDF_HOP_SAMPLES];
+        for (i, s) in mic.iter_mut().enumerate() {
+            let t = (i as f32) / 48_000.0;
+            *s = 0.25 * (2.0 * PI * 440.0 * t).sin();
+        }
+        let mut out = [0.0f32; DPDF_HOP_SAMPLES];
+
+        // Prime in bypass mode (far_hangover == 0)
+        for _ in 0..4 {
+            dec.process_10ms(&mic, Some(&zero_far), &mut out);
+        }
+        let bypass_peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+        // Transition immediately to active far-end (far_rms > 2e-3)
+        dec.process_10ms(&mic, Some(&active_far), &mut out);
+        let active_peak = out.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+
+        assert!(
+            active_peak <= bypass_peak * 1.15 + 0.02,
+            "bypass-to-active transition spiked amplitude: bypass_peak={bypass_peak:.4}, active_peak={active_peak:.4}"
+        );
     }
 }

@@ -71,8 +71,9 @@ export async function applyTimelineTransform(
   sync.setTimelineTransform(tx);
   const player = usePlayerStore.getState();
   if (sync.status.state === "connected") {
-    player.setSpeed(tx.scale);
-    safeMpvCall(mpvSetSpeed(tx.scale), "timeline:mpvSetSpeed");
+    const effectiveSpeed = sync.partySpeed * tx.scale;
+    player.setSpeed(effectiveSpeed);
+    safeMpvCall(mpvSetSpeed(effectiveSpeed), "timeline:mpvSetSpeed");
   }
   persistCurrentAlignment(tx);
   try {
@@ -158,7 +159,9 @@ export async function captureSceneAnchor(): Promise<void> {
       sync.setAlignAnchor1({ roomSecs: roomPos, localSecs: localPos });
     }
     if (sync.status.state === "connected") {
-      player.setSpeed(tx.scale);
+      const effectiveSpeed = sync.partySpeed * tx.scale;
+      player.setSpeed(effectiveSpeed);
+      safeMpvCall(mpvSetSpeed(effectiveSpeed), "timeline:mpvSetSpeed");
     }
     persistCurrentAlignment(tx);
     const isAr = getLocale() === "ar";

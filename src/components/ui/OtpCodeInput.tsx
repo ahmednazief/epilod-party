@@ -6,6 +6,7 @@ interface OtpCodeInputProps {
   value: string;
   onChange: (digits: string) => void;
   onComplete: (sixDigitCode: string) => void;
+  onPasteInviteLink?: (rawText: string) => boolean;
   verifying?: boolean;
   compact?: boolean;
   disabled?: boolean;
@@ -21,6 +22,7 @@ export function OtpCodeInput({
   value,
   onChange,
   onComplete,
+  onPasteInviteLink,
   verifying = false,
   compact = false,
   disabled = false,
@@ -33,6 +35,14 @@ export function OtpCodeInput({
   slotsRef.current = slots;
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const lastCompletedRef = useRef<string>("");
+  const prevVerifyingRef = useRef(verifying);
+
+  useEffect(() => {
+    if (prevVerifyingRef.current && !verifying) {
+      lastCompletedRef.current = "";
+    }
+    prevVerifyingRef.current = verifying;
+  }, [verifying]);
 
   // Sync external updates (e.g. "Paste Code" button or reset) without collapsing intentional gaps while typing.
   useEffect(() => {
@@ -78,6 +88,7 @@ export function OtpCodeInput({
   };
 
   const applyPastedDigits = (startIndex: number, rawText: string) => {
+    if (onPasteInviteLink?.(rawText)) return;
     const digits = normalizeAsciiDigits(rawText).replace(/\D/g, "").slice(0, 6);
     if (!digits) return;
 
@@ -176,6 +187,12 @@ export function OtpCodeInput({
     if (e.key === "End") {
       e.preventDefault();
       focusSlot(5);
+      return;
+    }
+
+    if (e.key === "Enter" && slots.every((d) => d.length === 1)) {
+      e.preventDefault();
+      onComplete(slots.join(""));
     }
   };
 
@@ -183,6 +200,7 @@ export function OtpCodeInput({
     if (disabled || verifying) return;
     e.preventDefault();
     const pasted = e.clipboardData.getData("text");
+    if (onPasteInviteLink?.(pasted)) return;
     applyPastedDigits(index, pasted);
   };
 

@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { maskPeerDisplayName, resolveEffectiveUsername } from "../lib/syncController";
 import { syncSendSpotPing } from "../lib/syncplay";
 import { useSyncStore } from "../store/useSyncStore";
 import { useI18n } from "../i18n";
@@ -13,7 +14,7 @@ interface SpotPingOverlayProps {
   aspectMode?: AspectMode;
 }
 
-function computeVideoRect(
+export function computeVideoRect(
   boxW: number,
   boxH: number,
   videoW?: number | null,
@@ -29,11 +30,13 @@ function computeVideoRect(
   const aspect =
     aspectMode === "16:9"
       ? 16 / 9
-      : aspectMode === "4:3"
-        ? 4 / 3
-        : videoW && videoH && videoW > 0 && videoH > 0
-          ? videoW / videoH
-          : 16 / 9;
+      : aspectMode === "21:9"
+        ? 21 / 9
+        : aspectMode === "4:3"
+          ? 4 / 3
+          : videoW && videoH && videoW > 0 && videoH > 0
+            ? videoW / videoH
+            : 16 / 9;
   const boxAspect = boxW / boxH;
   if (boxAspect > aspect) {
     const height = boxH;
@@ -56,7 +59,10 @@ export function SpotPingOverlay({
   const spotPings = useSyncStore((s) => s.spotPings);
   const addSpotPing = useSyncStore((s) => s.addSpotPing);
   const pruneSpotPings = useSyncStore((s) => s.pruneSpotPings);
-  const username = useAppStore((s) => s.username) || (isAr ? "أنت" : "You");
+  const syncStatus = useSyncStore((s) => s.status);
+  const appUsername = useAppStore((s) => s.username);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const username = resolveEffectiveUsername(syncStatus, appUsername) || (isAr ? "أنت" : "You");
   const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [hostEl, setHostEl] = useState<HTMLDivElement | null>(null);
 
@@ -130,7 +136,7 @@ export function SpotPingOverlay({
               dir="auto"
               className="pointer-events-none absolute left-0 top-5 -translate-x-1/2 whitespace-nowrap rounded-full border border-white/20 bg-black/75 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg"
             >
-              {ping.sender}
+              {maskPeerDisplayName(ping.sender, hideParticipants, isAr, username)}
             </span>
           </div>
         );

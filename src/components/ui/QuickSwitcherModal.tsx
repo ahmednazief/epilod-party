@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { joinRecentRoomSafely } from "../../lib/roomJoinHelper";
 import { useAppStore } from "../../store/useAppStore";
 import { switchLocaleWithTransition, useI18n } from "../../i18n";
 import { useFriendsStore } from "../../store/useFriendsStore";
@@ -63,8 +64,10 @@ export function QuickSwitcherModal({
   useModalFocusTrap(open && !exiting, dialogRef);
 
   const { dir, locale, t } = useI18n();
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const friends = useFriendsStore((s) => s.friends);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
+  const requestOpenSquads = useFriendsStore((s) => s.requestOpenSquads);
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
   const pinnedRooms = useMemo(() => recentRooms.filter((r) => r.pinned), [recentRooms]);
   const playlistItems = usePlaylistStore((s) => s.items);
@@ -85,33 +88,35 @@ export function QuickSwitcherModal({
     const q = query.trim().toLowerCase();
     const out: SpotlightItem[] = [];
 
-    const sortedFriends = [...friends].sort((a, b) => {
-      if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
-      if (a.online !== b.online) return a.online ? -1 : 1;
-      return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
-    });
-    for (const f of sortedFriends) {
-      if (q && !f.username.toLowerCase().includes(q)) continue;
-      out.push({
-        kind: "friend",
-        id: `fr-${f.watcherId}`,
-        title: f.username,
-        subtitle:
-          f.online && f.inRoom && f.mediaLabel
-            ? locale === "ar"
-              ? `يشاهد ${f.mediaLabel}`
-              : `Watching ${f.mediaLabel}`
-            : f.lastMessagePreview ||
-              (f.online
-                ? locale === "ar"
-                  ? "متصل"
-                  : "Online"
-                : locale === "ar"
-                  ? "غير متصل"
-                  : "Offline"),
-        unreadCount: f.unreadCount,
-        friend: f,
+    if (!hideParticipants) {
+      const sortedFriends = [...friends].sort((a, b) => {
+        if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
+        if (a.online !== b.online) return a.online ? -1 : 1;
+        return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
       });
+      for (const f of sortedFriends) {
+        if (q && !f.username.toLowerCase().includes(q)) continue;
+        out.push({
+          kind: "friend",
+          id: `fr-${f.watcherId}`,
+          title: f.username,
+          subtitle:
+            f.online && f.inRoom && f.mediaLabel
+              ? locale === "ar"
+                ? `يشاهد ${f.mediaLabel}`
+                : `Watching ${f.mediaLabel}`
+              : f.lastMessagePreview ||
+                (f.online
+                  ? locale === "ar"
+                    ? "متصل"
+                    : "Online"
+                  : locale === "ar"
+                    ? "غير متصل"
+                    : "Offline"),
+          unreadCount: f.unreadCount,
+          friend: f,
+        });
+      }
     }
 
     const seenRooms = new Set<string>();
@@ -178,12 +183,7 @@ export function QuickSwitcherModal({
         id: "act-squads",
         title: t("quick.openSquads"),
         subtitle: t("quick.openSquadsSub"),
-        run: () => {
-          window.dispatchEvent(new CustomEvent("epilod:open-squads"));
-          window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent("epilod:open-squads"));
-          }, 80);
-        },
+        run: () => requestOpenSquads(),
       },
     ];
     for (const act of quickActions) {
@@ -192,7 +192,7 @@ export function QuickSwitcherModal({
     }
 
     return out.slice(0, 14);
-  }, [friends, pinnedRooms, recentRooms, playlistItems, query, locale, t]);
+  }, [hideParticipants, friends, pinnedRooms, recentRooms, playlistItems, query, locale, t, requestOpenSquads]);
 
   useEffect(() => {
     setSelectedIdx((i) => Math.min(i, Math.max(0, results.length - 1)));
@@ -218,26 +218,22 @@ export function QuickSwitcherModal({
         e.preventDefault();
         e.stopPropagation();
         setSelectedIdx((i) => Math.max(0, i - 1));
+      } else if (e.key === "Enter" && results[selectedIdx]) {
+        e.preventDefault();
+        e.stopPropagation();
+        activateItem(results[selectedIdx]);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onClose, results.length]);
+  }, [open, onClose, results, selectedIdx]);
 
   const activateItem = (item: SpotlightItem | undefined) => {
     if (!item) return;
     if (item.kind === "friend") {
       openDrawer(item.friend.watcherId);
     } else if (item.kind === "room") {
-      const app = useAppStore.getState();
-      if (item.room.lastFilePath) {
-        const name = item.room.lastFilePath.split(/[\\/]/).pop() || item.room.lastFilePath;
-        app.setSelectedFile(item.room.lastFilePath, name);
-      }
-      if (item.room.serverHost) {
-        app.setServerEndpoint(item.room.serverHost);
-      }
-      app.enterRoom(item.room.roomName, item.room.literalRoom, item.room.hasPassword);
+      void joinRecentRoomSafely(item.room);
     } else if (item.kind === "media") {
       const app = useAppStore.getState();
       if (app.screen === "room") {
@@ -286,12 +282,6 @@ export function QuickSwitcherModal({
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && results[selectedIdx]) {
-                e.preventDefault();
-                activateItem(results[selectedIdx]);
-              }
-            }}
             placeholder={t("quick.placeholder")}
             dir={query ? "auto" : dir}
             className="flex-1 bg-transparent text-xs text-white text-start placeholder:text-muted focus:outline-none"
@@ -301,7 +291,7 @@ export function QuickSwitcherModal({
           </kbd>
         </div>
 
-        <div className="mt-2.5 max-h-[min(18rem,55vh)] overflow-y-auto space-y-1">
+        <div className="ep-menu-scroll mt-2.5 max-h-[min(18rem,55vh)] overflow-y-auto space-y-1">
           {results.length === 0 ? (
             <div className="py-7 text-center text-xs text-muted">
               {locale === "ar" ? "لا توجد نتائج مطابقة" : "No matching friends, rooms, or actions"}
@@ -334,7 +324,6 @@ export function QuickSwitcherModal({
                         )}
                         size={26}
                         status={item.friend.online ? "ready" : "none"}
-                        title={item.friend.username}
                       />
                     ) : (
                       <span className="h-7 w-7 rounded-full bg-white/[0.07] text-accent-soft flex items-center justify-center shrink-0">

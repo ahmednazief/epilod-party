@@ -6,6 +6,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { useI18n } from "../../i18n";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useNotificationPrefsStore } from "../../store/useNotificationPrefsStore";
+import { useNotificationStore } from "../../store/useNotificationStore";
 import { AnimatedCollapse } from "./AnimatedCollapse";
 import {
   AppCheckIcon,
@@ -15,6 +16,7 @@ import {
   AppUserAddIcon,
   AppWatchInviteTicketIcon,
 } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { PlayerSendIcon } from "./PlayerIcons";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
 import { VerifiedBadge } from "./VerifiedBadge";
@@ -40,6 +42,8 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const toggleDmReaction = useFriendsStore((s) => s.toggleDmReaction);
   const setDraft = useFriendsStore((s) => s.setDraft);
   const hideMessagePreview = useNotificationPrefsStore((s) => s.prefs.hideMessagePreview);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const pushNote = useNotificationStore((s) => s.push);
   const screen = useAppStore((s) => s.screen);
   const roomCode = useAppStore((s) => s.roomCode);
 
@@ -50,6 +54,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   const [inviteAck, setInviteAck] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const prevPeekDraftRef = useRef<{ watcherId: string; text: string }>({ watcherId: "", text: "" });
+  prevPeekDraftRef.current = {
+    watcherId: activeDmPeek?.fromWatcherId || "",
+    text: replyText,
+  };
 
   const presence = usePresencePayload(activeDmPeek, 240);
   const peek = presence.value;
@@ -92,11 +101,15 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
   }, [inviteDisplay?.posterQuery, inviteDisplay?.posterKind]);
 
   useEffect(() => {
+    const prev = prevPeekDraftRef.current;
+    if (prev.watcherId && prev.watcherId !== activeDmPeek?.fromWatcherId && prev.text.trim()) {
+      setDraft(prev.watcherId, prev.text);
+    }
     setReplyOpen(false);
     setReplyText("");
     setSentAck(false);
     setInviteAck(false);
-  }, [activeDmPeek?.id, activeDmPeek?.createdAt]);
+  }, [activeDmPeek?.id, activeDmPeek?.createdAt, activeDmPeek?.fromWatcherId, setDraft]);
 
   const ackTimerRef = useRef<number | null>(null);
   useEffect(() => {
@@ -128,6 +141,14 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     return () => window.clearTimeout(id);
   }, [activeDmPeek, hovered, replyOpen, sentAck, inviteAck, dismissPeek]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const dispatchLayout = () => window.dispatchEvent(new CustomEvent("ep:glass-layout"));
+    dispatchLayout();
+    const settled = window.setTimeout(dispatchLayout, 300);
+    return () => window.clearTimeout(settled);
+  }, [presence.mounted, presence.exiting, activeDmPeek?.id, replyOpen]);
+
   if (!presence.mounted || !peek) return null;
 
   const avatarId = resolvePeerAvatarId(
@@ -138,6 +159,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
     peek.fromAvatarId,
   );
   const accentRgb = resolveAvatarAccentRgb(avatarId);
+  const displaySender = hideParticipants ? (isAr ? "صديق" : "Friend") : peek.fromUsername;
   const activePoster = peek.kind === "partyInvite" && posterUrl && !posterFailed ? posterUrl : null;
   const inAnotherRoom = screen === "room" && Boolean(roomCode);
 
@@ -162,6 +184,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
         setReplyOpen(false);
         setSentAck(true);
         scheduleAckDismiss(750);
+      } else {
+        pushNote(
+          "warn",
+          isAr ? "تعذّر الإرسال — تحقّق من اتصالك." : "Could not send — check your connection.",
+        );
       }
     });
   };
@@ -171,6 +198,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
       if (ok) {
         setInviteAck(true);
         scheduleAckDismiss(800);
+      } else {
+        pushNote(
+          "warn",
+          isAr ? "تعذّر إرسال الدعوة — تحقّق من اتصالك." : "Could not send invite — check your connection.",
+        );
       }
     });
   };
@@ -227,9 +259,13 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
               onError={() => setPosterFailed(true)}
               className="w-[32px] h-[45px] rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
             />
-            <span className="absolute -bottom-1 -end-1 rounded-full ring-2 ring-[#12111c] inline-flex">
-              <ProfileAvatar avatarId={avatarId} size={18} />
-            </span>
+              <span className="absolute -bottom-1 -end-1 rounded-full ring-2 ring-[#12111c] inline-flex">
+                {hideParticipants ? (
+                  <span className="h-[18px] w-[18px] rounded-full bg-white/15 inline-flex" aria-hidden="true" />
+                ) : (
+                  <ProfileAvatar avatarId={avatarId} size={18} />
+                )}
+              </span>
           </button>
         ) : (
           <button
@@ -238,11 +274,15 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
             className="relative shrink-0 cursor-pointer"
             aria-label={
               isAr
-                ? `فتح الدردشة مع ${peek.fromUsername}`
-                : `Open chat with ${peek.fromUsername}`
+                ? `فتح الدردشة مع ${displaySender}`
+                : `Open chat with ${displaySender}`
             }
           >
-            <ProfileAvatar avatarId={avatarId} size={36} />
+            {hideParticipants ? (
+              <span className="h-9 w-9 rounded-full bg-white/12 inline-flex" aria-hidden="true" />
+            ) : (
+              <ProfileAvatar avatarId={avatarId} size={36} />
+            )}
             {peek.kind === "partyInvite" ? (
               <span
                 aria-hidden="true"
@@ -269,9 +309,11 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
           <div className="flex items-center gap-1.5 min-w-0 max-w-full">
             <span className="inline-flex items-center gap-[3px] min-w-0">
               <span dir="auto" className="text-[12.5px] font-semibold text-white truncate">
-                {peek.fromUsername}
+                {displaySender}
               </span>
-              <VerifiedBadge watcherId={peek.fromWatcherId} username={peek.fromUsername} size="xs" />
+              {!hideParticipants && (
+                <VerifiedBadge watcherId={peek.fromWatcherId} username={peek.fromUsername} size="xs" />
+              )}
             </span>
             {peek.kind === "partyInvite" && (
               <span className="text-[12.5px] font-normal text-white/52 shrink-0">
@@ -312,11 +354,15 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                   ? isAr
                     ? "يريد الانضمام إلى جلستك"
                     : "Wants to join your Watch Party"
-                  : hideMessagePreview
+                  : hideParticipants
                     ? isAr
-                      ? "رسالة جديدة (المعاينة مخفية)"
-                      : "New message (preview hidden)"
-                    : peek.preview || (isAr ? "رسالة جديدة" : "New message")}
+                      ? "رسالة جديدة (وضع الخصوصية)"
+                      : "New message (Privacy Mode)"
+                    : hideMessagePreview
+                      ? isAr
+                        ? "رسالة جديدة (المعاينة مخفية)"
+                        : "New message (preview hidden)"
+                      : peek.preview || (isAr ? "رسالة جديدة" : "New message")}
             </p>
           )}
         </button>
@@ -343,24 +389,25 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                 <span>{isAr ? "أُرسلت" : "Sent"}</span>
               </span>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  if (replyOpen && replyText.trim()) {
-                    setDraft(peek.fromWatcherId, replyText);
-                  }
-                  setReplyOpen((v) => !v);
-                  setTimeout(() => inputRef.current?.focus(), 40);
-                }}
-                aria-label={isAr ? "رد سريع" : "Quick reply"}
-                title={isAr ? "رد سريع" : "Quick reply"}
-                className={`ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
-                  replyOpen ? "text-white" : "text-secondary hover:text-white"
-                }`}
-              >
-                <AppQuickReplyIcon size={11} className="text-accent-bright" />
-                <span>{isAr ? "رد" : "Reply"}</span>
-              </button>
+              <GlassHoverTip label={isAr ? "رد سريع" : "Quick reply"}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (replyOpen && replyText.trim()) {
+                      setDraft(peek.fromWatcherId, replyText);
+                    }
+                    setReplyOpen((v) => !v);
+                    setTimeout(() => inputRef.current?.focus(), 40);
+                  }}
+                  aria-label={isAr ? "رد سريع" : "Quick reply"}
+                  className={`ep-glass-pill ep-press h-7 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer ${
+                    replyOpen ? "text-white" : "text-secondary hover:text-white"
+                  }`}
+                >
+                  <AppQuickReplyIcon size={11} className="text-accent-bright" />
+                  <span>{isAr ? "رد" : "Reply"}</span>
+                </button>
+              </GlassHoverTip>
             )
           )}
 
@@ -387,44 +434,41 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
 
           {peek.kind === "friendRequest" && (
             <>
-              <button
-                type="button"
-                aria-label={isAr ? "رفض" : "Decline"}
-                onClick={() => {
-                  void respondFriendRequest(peek.fromWatcherId, "decline");
-                  dismissPeek();
-                }}
-                className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/45 hover:text-white cursor-pointer"
-              >
-                <AppCloseIcon size={10} />
-              </button>
+              <GlassHoverTip label={isAr ? "رفض الطلب" : "Decline request"} accent="bad">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void respondFriendRequest(peek.fromWatcherId, "decline");
+                    dismissPeek();
+                  }}
+                  className="ep-bar-pill ep-press h-7 px-2.5 rounded-full text-[11px] font-medium text-white/75 hover:text-bad cursor-pointer whitespace-nowrap"
+                >
+                  {isAr ? "رفض" : "Decline"}
+                </button>
+              </GlassHoverTip>
               <button
                 type="button"
                 onClick={() => {
                   void respondFriendRequest(peek.fromWatcherId, "accept");
                   dismissPeek();
                 }}
-                className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11.5px] font-semibold text-white cursor-pointer"
+                className="ep-glass-primary-pill ep-press h-7 px-3 rounded-full text-[11.5px] font-semibold text-white cursor-pointer whitespace-nowrap"
               >
                 {isAr ? "قبول" : "Accept"}
               </button>
             </>
           )}
 
-          {peek.kind !== "friendRequest" && (
+          <GlassHoverTip label={isAr ? "إغلاق الإشعار" : "Dismiss"}>
             <button
               type="button"
               onClick={dismissPeek}
               aria-label={isAr ? "إغلاق الإشعار" : "Dismiss notification"}
-              className={`${
-                peek.kind === "partyInvite" || replyOpen
-                  ? "opacity-100"
-                  : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-150"
-              } ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer`}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/55 hover:text-white cursor-pointer opacity-75 group-hover:opacity-100 group-focus-within:opacity-100"
             >
               <AppCloseIcon size={10.5} />
             </button>
-          )}
+          </GlassHoverTip>
         </div>
       </div>
 
@@ -438,15 +482,16 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                   {isAr ? "تفاعل سريع" : "Quick react"}
                 </span>
                 {(["👍", "😂", "🍿", "❤️"] as const).map((em) => (
-                  <button
-                    key={em}
-                    type="button"
-                    onClick={() => handleQuickReact(em)}
-                    title={isAr ? `تفاعل ${em}` : `React ${em}`}
-                    className="ep-press h-6.5 px-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center text-[12px] cursor-pointer"
-                  >
-                    {em}
-                  </button>
+                  <GlassHoverTip key={em} label={isAr ? `تفاعل ${em}` : `React ${em}`}>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickReact(em)}
+                      aria-label={isAr ? `تفاعل ${em}` : `React ${em}`}
+                      className="ep-press h-6.5 px-2 rounded-full bg-white/[0.06] hover:bg-white/[0.14] flex items-center justify-center text-[12px] cursor-pointer"
+                    >
+                      {em}
+                    </button>
+                  </GlassHoverTip>
                 ))}
               </div>
             )}
@@ -485,7 +530,7 @@ export const DirectMessagePeekToast = memo(function DirectMessagePeekToast() {
                 aria-label={isAr ? "إرسال رد سريع" : "Send quick reply"}
                 className="ep-glass-primary-pill ep-press h-8 w-8 rounded-full flex items-center justify-center text-white disabled:opacity-40 cursor-pointer shrink-0"
               >
-                <PlayerSendIcon size={11} />
+                <PlayerSendIcon size={11} className="rtl:-scale-x-100" />
               </button>
             </div>
           </div>

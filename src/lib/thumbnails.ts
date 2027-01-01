@@ -91,13 +91,18 @@ export async function cancelSeekbarThumbnails(): Promise<void> {
   await safeInvoke<void>("cancel_seekbar_thumbnails").catch(() => undefined);
 }
 
-export async function clearThumbnailCache(): Promise<number> {
+export function releaseSeekbarThumbnailMemory(): void {
   cachedSpriteKey = "";
   cachedSprite = null;
   if (pinnedSpriteImage) {
     pinnedSpriteImage.src = "";
     pinnedSpriteImage = null;
   }
+}
+
+export async function clearThumbnailCache(): Promise<number> {
+  releaseSeekbarThumbnailMemory();
+  lastResumeThumbCaptureAt.clear();
   if (!isDesktop()) return 0;
   return safeInvoke<number>("clear_thumbnail_cache");
 }
@@ -118,12 +123,22 @@ export async function captureResumeThumbnail(
   if (!force && now - prev < 60_000) {
     return null;
   }
-  lastResumeThumbCaptureAt.set(key, now);
-  return safeInvoke<string | null>("capture_resume_thumbnail", {
-    path,
-    positionSecs,
-    key,
-  }).catch(() => null);
+  try {
+    const result = await safeInvoke<string | null>("capture_resume_thumbnail", {
+      path,
+      positionSecs,
+      key,
+    });
+    if (result) {
+      lastResumeThumbCaptureAt.set(key, now);
+    } else {
+      lastResumeThumbCaptureAt.delete(key);
+    }
+    return result;
+  } catch {
+    lastResumeThumbCaptureAt.delete(key);
+    return null;
+  }
 }
 
 export async function deleteResumeThumbnail(key: string | null | undefined): Promise<void> {

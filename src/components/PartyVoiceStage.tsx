@@ -21,7 +21,11 @@ import {
   type RoomBackdropContext,
 } from "../lib/roomBackdrop";
 import { isIdentityTransform } from "../lib/sourceAlignment";
-import { getControllerLockState, resolveEffectiveUsername } from "../lib/syncController";
+import {
+  getControllerLockState,
+  maskPeerDisplayName,
+  resolveEffectiveUsername,
+} from "../lib/syncController";
 import {
   syncHostMutePeer,
   syncKickPeer,
@@ -36,8 +40,9 @@ import {
   usePresencePayload,
 } from "../lib/useAnimatedPresence";
 import { useStreamRequestState } from "../lib/useStreamRequestState";
-import { isLocalVoiceSpeaking, toggleVoiceSession } from "../lib/voiceActions";
+import { isCaptureHealthy, isLocalVoiceSpeaking, toggleVoiceSession } from "../lib/voiceActions";
 import { useAppStore } from "../store/useAppStore";
+import { requestConfirm } from "../store/useConfirmStore";
 import { useI18n } from "../i18n";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -267,11 +272,12 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   useEffect(() => {
     if (voiceJoined) {
       setBtConfirmOpen(false);
-    } else {
+    }
+    if (!voiceEnabled) {
       setVoiceSetupOpen(false);
     }
     setInviteOpen(false);
-  }, [voiceJoined]);
+  }, [voiceEnabled, voiceJoined]);
 
   const syncConnected = status.state === "connected";
   const selfPing = resolveSelfPingInfo(syncHealth, voiceRoster, p2pStatus);
@@ -287,12 +293,11 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   const scaleCalibrated = Math.abs(timelineScale - 1.0) > 0.001;
   const localHasFile = localLoaded && !playerError && Boolean(selectedFileName?.trim());
 
-  const voiceCaptureHealthy =
-    voiceStreamStatus !== "micBusy" &&
-    voiceStreamStatus !== "permissionDenied" &&
-    voiceStreamStatus !== "reconnecting" &&
-    !voiceStreamError &&
-    !voiceBtHfpDropped;
+  const voiceCaptureHealthy = isCaptureHealthy(
+    voiceStreamStatus,
+    voiceStreamError,
+    voiceBtHfpDropped,
+  );
 
   const localSpeaking = isLocalVoiceSpeaking({
     joined: voiceJoined,
@@ -301,6 +306,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     localGateOpen: voiceGateOpen,
     localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
+    streamError: voiceStreamError,
+    bluetoothHfpDropped: voiceBtHfpDropped,
   });
 
   const hasVoiceWarning =
@@ -602,7 +609,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     }
 
     const updatePosition = () => {
-      const anchor = memberAnchorRefs.current[openMemberUser];
+      const anchor = memberAnchorRefs.current[openMemberUser] ?? membersOverflowRef.current;
       if (!anchor) {
         setOpenMemberUser(null);
         return;
@@ -634,9 +641,9 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     if (!openMemberUser) return;
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      const clickedAnyAnchor = Object.values(memberAnchorRefs.current).some(
-        (el) => Boolean(el && el.contains(target)),
-      );
+      const clickedAnyAnchor =
+        Object.values(memberAnchorRefs.current).some((el) => Boolean(el && el.contains(target))) ||
+        Boolean(membersOverflowRef.current && membersOverflowRef.current.contains(target));
       if (
         memberMenuBoxRef.current &&
         !memberMenuBoxRef.current.contains(target) &&
@@ -826,6 +833,16 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
   const handleKickPeer = useCallback(
     async (targetUsername: string) => {
+      const ok = await requestConfirm({
+        title: isAr ? "إزالة مشارك" : "Remove participant",
+        message: isAr
+          ? `هل تريد إزالة ${targetUsername} من الغرفة؟`
+          : `Remove ${targetUsername} from the room?`,
+        confirmLabel: isAr ? "إزالة" : "Remove",
+        cancelLabel: isAr ? "إلغاء" : "Cancel",
+        tone: "danger",
+      });
+      if (!ok) return;
       try {
         await syncKickPeer(targetUsername);
         pushNote(
@@ -1440,7 +1457,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           </StageHopAvatarSpan>
         )}
         <span
-          title={p.username}
           style={{ "--ep-chip-accent": chipAccentRgb } as CSSProperties}
           className={`ep-participant-chip-pill ${pillClass} rounded-full inline-flex items-center gap-[3px] font-medium text-white/95 leading-none`}
         >
@@ -1765,6 +1781,12 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               {onWatchStream && activeStreamMedia && activeStreamHost ? (() => {
                 const cleanStreamTitle =
                   formatReadableMediaName(activeStreamMedia).label || activeStreamMedia;
+                const safeStreamHost = maskPeerDisplayName(
+                  activeStreamHost,
+                  hideParticipants,
+                  isAr,
+                  effectiveUsername,
+                );
                 return (
                   <div className="space-y-1.5 max-w-md flex flex-col items-center">
                     <p
@@ -1778,14 +1800,14 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         <>
                           بث من{" "}
                           <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
-                            {activeStreamHost}
+                            {safeStreamHost}
                           </span>
                         </>
                       ) : (
                         <>
                           Shared by{" "}
                           <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
-                            {activeStreamHost}
+                            {safeStreamHost}
                           </span>
                         </>
                       )}
@@ -2210,7 +2232,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 </span>
               </span>
               {!chatOpen && unreadChatCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
+                <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
                   {unreadChatCount > 9 ? "9+" : unreadChatCount}
                 </span>
               )}
@@ -2362,34 +2384,46 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                           }`}
                         />
 
-                        {/* Top-left role badge (Host / Admin) */}
-                        <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1">
+                        {/* Top-start role badge (Host / Admin) */}
+                        <div className="absolute top-2.5 start-2.5 z-20 flex items-center gap-1">
                           {meta.isRowHost && (
-                            <span
-                              title={isAr ? "المضيف" : "Host"}
-                              className={`inline-flex items-center rounded-full bg-white/[0.08] text-[10.5px] font-medium text-[#FDE68A] ${
-                                count > 10 ? "h-6 w-6 justify-center" : "gap-1 px-2 py-0.5"
-                              }`}
+                            <GlassHoverTip
+                              disabled={count <= 10}
+                              label={isAr ? "المضيف" : "Host"}
+                              placement="top"
                             >
-                              <PartyHostIcon size={11} />
-                              {count <= 10 && <span>{isAr ? "المضيف" : "Host"}</span>}
-                            </span>
+                              <span
+                                aria-label={isAr ? "المضيف" : "Host"}
+                                className={`inline-flex items-center rounded-full bg-white/[0.08] text-[10.5px] font-medium text-[#FDE68A] ${
+                                  count > 10 ? "h-6 w-6 justify-center" : "gap-1 px-2 py-0.5"
+                                }`}
+                              >
+                                <PartyHostIcon size={11} />
+                                {count <= 10 && <span>{isAr ? "المضيف" : "Host"}</span>}
+                              </span>
+                            </GlassHoverTip>
                           )}
                           {!meta.isRowHost && meta.isRowAdmin && (
-                            <span
-                              title={isAr ? "مشرف" : "Admin"}
-                              className={`inline-flex items-center rounded-full bg-white/[0.08] text-[10.5px] font-medium text-[#C4B5FD] ${
-                                count > 10 ? "h-6 w-6 justify-center" : "gap-1 px-2 py-0.5"
-                              }`}
+                            <GlassHoverTip
+                              disabled={count <= 10}
+                              label={isAr ? "مشرف" : "Admin"}
+                              placement="top"
                             >
-                              <PartyAdminIcon size={11} />
-                              {count <= 10 && <span>{isAr ? "مشرف" : "Admin"}</span>}
-                            </span>
+                              <span
+                                aria-label={isAr ? "مشرف" : "Admin"}
+                                className={`inline-flex items-center rounded-full bg-white/[0.08] text-[10.5px] font-medium text-[#C4B5FD] ${
+                                  count > 10 ? "h-6 w-6 justify-center" : "gap-1 px-2 py-0.5"
+                                }`}
+                              >
+                                <PartyAdminIcon size={11} />
+                                {count <= 10 && <span>{isAr ? "مشرف" : "Admin"}</span>}
+                              </span>
+                            </GlassHoverTip>
                           )}
                         </div>
 
-                        {/* Top-right indicators: high-ping warning + muted/deafened pill + 3-dots profile/controls */}
-                        <div className="absolute top-2.5 right-2.5 z-20 flex items-center gap-1">
+                        {/* Top-end indicators: high-ping warning + muted/deafened pill + 3-dots profile/controls */}
+                        <div className="absolute top-2.5 end-2.5 z-20 flex items-center gap-1">
                           {ping && ping.isPoor && (
                             <GlassHoverTip
                               placement="top"
@@ -2502,7 +2536,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                         <div className="relative z-10 w-full min-w-0 flex items-center justify-center gap-1.5 px-2">
                           <span className="inline-flex items-center gap-[3px] min-w-0">
                             <span
-                              title={p.username}
                               className={`min-w-0 font-medium text-white/95 truncate ${
                                 count <= 4 ? "text-[13.5px]" : "text-[12.5px]"
                               }`}
@@ -2559,7 +2592,10 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
                 {/* Watchers in room who are not currently in voice */}
                 {extraWatchers.length > 0 && (
-                  <div className="flex flex-col items-center gap-3 pt-4">
+                  <div
+                    className="ep-voice-row-in flex flex-col items-center gap-3 pt-4"
+                    style={{ animationDelay: isInitialStageEntrance ? "110ms" : "0ms" }}
+                  >
                     <span className="text-[11.5px] font-medium tracking-tight text-secondary/75">
                       {isAr ? "موجودون أيضاً في الغرفة" : "Also in room"}
                     </span>
@@ -2623,22 +2659,64 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           >
             {/* Voice Controls */}
             {!voiceJoined ? (
-              <button
-                ref={inVoiceStage ? joinVoiceBtnRef : undefined}
-                type="button"
-                disabled={!voiceEnabled || voiceJoining}
-                onClick={() => void handleJoinOrLeaveVoice(false, false)}
-                className="ep-bar-pill ep-press h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium text-white hover:bg-white/[0.10] disabled:opacity-45 cursor-pointer"
-              >
-                <AppMicIcon size={14} />
-                <span>
-                  {voiceJoining
-                    ? (isAr ? "جارٍ الدخول…" : "Joining…")
-                    : voiceEntries.length > 0
-                      ? (isAr ? `انضمام للصوت · ${voiceEntries.length}` : `Join Voice · ${voiceEntries.length} live`)
-                      : (isAr ? "انضمام للصوت" : "Join Voice")}
-                </span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  ref={inVoiceStage ? joinVoiceBtnRef : undefined}
+                  type="button"
+                  disabled={!voiceEnabled || voiceJoining}
+                  onClick={() => void handleJoinOrLeaveVoice(false, false)}
+                  className="ep-bar-pill ep-press h-8 px-3 rounded-full inline-flex items-center gap-1.5 text-[12px] font-medium text-white hover:bg-white/[0.10] disabled:opacity-45 cursor-pointer"
+                >
+                  <AppMicIcon size={14} />
+                  <span>
+                    {voiceJoining
+                      ? (isAr ? "جارٍ الدخول…" : "Joining…")
+                      : voiceEntries.length > 0
+                        ? (isAr ? `انضمام للصوت · ${voiceEntries.length}` : `Join Voice · ${voiceEntries.length} live`)
+                        : (isAr ? "انضمام للصوت" : "Join Voice")}
+                  </span>
+                </button>
+                {voiceEnabled && (
+                  <>
+                    <GlassHoverTip label={isAr ? "استماع فقط" : "Listen Only"} placement="top">
+                      <button
+                        type="button"
+                        disabled={voiceJoining}
+                        onClick={() => void handleJoinOrLeaveVoice(true, false)}
+                        aria-label={isAr ? "استماع فقط" : "Listen Only"}
+                        className="ep-bar-icon-btn ep-press h-7.5 w-7.5 rounded-full flex items-center justify-center text-white/80 hover:text-white cursor-pointer disabled:opacity-45"
+                      >
+                        <AppHeadphonesIcon size={14} />
+                      </button>
+                    </GlassHoverTip>
+                    <GlassHoverTip
+                      label={isAr ? "إعدادات الصوت" : "Voice Settings"}
+                      placement="top"
+                      disabled={voiceSetupOpen}
+                    >
+                      <button
+                        ref={voiceSetupBtnRef}
+                        type="button"
+                        onClick={() => {
+                          setInviteOpen(false);
+                          setOpenMemberUser(null);
+                          setBtConfirmOpen(false);
+                          setVoiceSetupOpen((cur) => !cur);
+                        }}
+                        aria-label={isAr ? "إعدادات الصوت" : "Voice Settings"}
+                        aria-expanded={voiceSetupOpen}
+                        className={`ep-bar-icon-btn ep-press h-7.5 w-7.5 rounded-full flex items-center justify-center cursor-pointer ${
+                          voiceSetupOpen
+                            ? "bg-white/[0.14] text-white"
+                            : "text-white/80 hover:text-white"
+                        }`}
+                      >
+                        <AppVoiceTuneIcon size={14} />
+                      </button>
+                    </GlassHoverTip>
+                  </>
+                )}
+              </div>
             ) : (
               <div className="flex items-center gap-1.5">
                 <VoiceMicDeafenPills
@@ -2876,7 +2954,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     </span>
                   </span>
                   {!chatOpen && unreadChatCount > 0 && (
-                    <span className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
+                    <span className="absolute -top-1 -end-1 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm">
                       {unreadChatCount > 9 ? "9+" : unreadChatCount}
                     </span>
                   )}
@@ -2946,6 +3024,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
         createPortal(
           <div
             ref={voiceSetupBoxRef}
+            dir={dir}
             data-glass-region="true"
             style={{
               left: `${voiceSetupPresence.value.left}px`,

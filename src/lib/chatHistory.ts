@@ -308,6 +308,28 @@ export async function loadChatHistoryPage(
   }
 }
 
+export async function searchChatHistory(
+  roomId: string,
+  query: string,
+  limit = 40,
+): Promise<ChatMessage[]> {
+  if (!isDesktop() || !roomId.trim() || !query.trim()) {
+    return [];
+  }
+  try {
+    await writeQueue;
+    const rows = await safeInvoke<PersistedChatMessageDto[]>("chat_history_search", {
+      roomId: roomId.trim(),
+      query: query.trim(),
+      limit,
+    });
+    return Array.isArray(rows) ? rows.map(dtoToChatMessage) : [];
+  } catch (err) {
+    void logFrontendEvent("warn", "chatHistory", `Failed searching chat history: ${String(err)}`);
+    return [];
+  }
+}
+
 export async function listChatHistoryRooms(): Promise<ChatRoomStorageInfo[]> {
   if (!isDesktop()) return [];
   try {

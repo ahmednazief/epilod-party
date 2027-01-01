@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { getOrCreateWatcherIdentity } from "../../lib/presence";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
@@ -6,6 +7,7 @@ import { isOgBetaWatcherId } from "../../lib/verifiedUsers";
 import { useAppStore } from "../../store/useAppStore";
 import { useI18n } from "../../i18n";
 import { AppBugReportIcon, AppCloseIcon, AppVerifiedSealIcon } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 const OG_BETA_WELCOME_STORAGE_KEY = "epilod_og_beta_welcome_seen_v1";
 
@@ -66,11 +68,12 @@ export function OgBetaWelcomeModal() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         handleDismiss();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, handleDismiss]);
 
   if (!mounted) return null;
@@ -83,8 +86,9 @@ export function OgBetaWelcomeModal() {
       ? (isAr ? "أهلاً، Haneen" : "Welcome, Haneen")
       : (isAr ? "أهلاً بك في النسخة التجريبية المبكرة" : "Welcome to the OG Beta");
 
-  return (
+  return createPortal(
     <div
+      dir={dir}
       className={`fixed inset-0 z-[115] flex items-center justify-center p-4 ${
         exiting ? "pointer-events-none" : ""
       }`}
@@ -125,21 +129,24 @@ export function OgBetaWelcomeModal() {
               </div>
               <h2
                 id="ep-og-beta-title"
-                className="text-[17px] font-semibold tracking-tight text-white truncate"
+                dir="auto"
+                className="text-[17px] font-semibold tracking-tight text-white truncate rtl:text-right"
               >
                 {heading}
               </h2>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleDismiss}
-            aria-label={isAr ? "إغلاق" : "Close"}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0 -me-1 -mt-1"
-          >
-            <AppCloseIcon size={13} />
-          </button>
+          <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+            <button
+              type="button"
+              onClick={handleDismiss}
+              aria-label={isAr ? "إغلاق" : "Close"}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0 -me-1 -mt-1"
+            >
+              <AppCloseIcon size={13} />
+            </button>
+          </GlassHoverTip>
         </div>
 
         {/* Body */}
@@ -188,6 +195,7 @@ export function OgBetaWelcomeModal() {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

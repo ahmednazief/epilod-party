@@ -57,6 +57,7 @@ pub struct MpvRuntime {
     pub child: Child,
     pub tx: mpsc::Sender<String>,
     pub last_rect: Option<PhysicalRect>,
+    pub capture_cancel: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -142,6 +143,7 @@ pub struct MpvController {
     ui_visible: Arc<AtomicBool>,
     last_app: Arc<Mutex<Option<AppHandle>>>,
     capture_busy: Arc<AtomicBool>,
+    backdrop_scratch: Arc<Mutex<Option<hwnd::BackdropCaptureScratch>>>,
     freeze_capture_busy: Arc<AtomicBool>,
     vo_warming_up: Arc<AtomicBool>,
     vo_configured: Arc<AtomicBool>,
@@ -182,6 +184,7 @@ impl MpvController {
             ui_visible: Arc::new(AtomicBool::new(true)),
             last_app: Arc::new(Mutex::new(None)),
             capture_busy: Arc::new(AtomicBool::new(false)),
+            backdrop_scratch: Arc::new(Mutex::new(None)),
             freeze_capture_busy: Arc::new(AtomicBool::new(false)),
             vo_warming_up: Arc::new(AtomicBool::new(false)),
             vo_configured: Arc::new(AtomicBool::new(false)),
@@ -606,10 +609,17 @@ impl MpvController {
         };
 
         if let Some(mut stale) = stale_runtime {
+            stale.capture_cancel.store(true, Ordering::Release);
             mark_child_closing_and_hide(&stale.app, stale.hwnd);
             drop(stale.tx);
             let _ = stale.child.start_kill();
             let _ = tokio::time::timeout(Duration::from_millis(250), stale.child.wait()).await;
+            let scratch_drain = Arc::clone(&self.backdrop_scratch);
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut guard = scratch_drain.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = None;
+            })
+            .await;
             destroy_child_hwnd(&stale.app, stale.hwnd);
             self.has_media.store(false, Ordering::SeqCst);
             self.clear_loading_flag();
@@ -697,6 +707,7 @@ impl MpvController {
                 child,
                 tx,
                 last_rect: cached_rect,
+                capture_cancel: Arc::new(AtomicBool::new(false)),
             });
         }
         if self.has_media.load(Ordering::SeqCst) && self.ui_visible.load(Ordering::SeqCst) {
@@ -726,9 +737,12 @@ impl MpvController {
         let vo_nudge_pending_for_file_loaded = Arc::clone(&self.vo_nudge_pending);
         let vo_warming_up_for_file_loaded = Arc::clone(&self.vo_warming_up);
         let vo_configured_for_file_loaded = Arc::clone(&self.vo_configured);
+        let vo_nudge_in_flight_for_file_loaded = Arc::clone(&self.vo_nudge_in_flight);
+        let load_gen_for_file_loaded = Arc::clone(&self.load_gen);
         let buffering_for_file_loaded = Arc::clone(&self.buffering);
         let app_for_file_loaded = app.clone();
         let file_loaded_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let expected_load_gen = load_gen_for_file_loaded.load(Ordering::SeqCst);
             let ui_vis = ui_visible_for_file_loaded.load(Ordering::SeqCst);
             let mut running = false;
             if let Ok(mut guard) = runtime_for_file_loaded.lock() {
@@ -773,12 +787,15 @@ impl MpvController {
             let loading_fb = Arc::clone(&loading_media_for_file_loaded);
             let ui_visible_fb = Arc::clone(&ui_visible_for_file_loaded);
             let vo_nudge_fb = Arc::clone(&vo_nudge_pending_for_file_loaded);
+            let vo_nudge_in_flight_fb = Arc::clone(&vo_nudge_in_flight_for_file_loaded);
+            let load_gen_fb = Arc::clone(&load_gen_for_file_loaded);
             let vo_warming_up_fb = Arc::clone(&vo_warming_up_for_file_loaded);
             let vo_configured_fb = Arc::clone(&vo_configured_for_file_loaded);
             let buffering_fb = Arc::clone(&buffering_for_file_loaded);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
-                if loading_fb.load(Ordering::SeqCst)
+                if load_gen_fb.load(Ordering::SeqCst) != expected_load_gen
+                    || loading_fb.load(Ordering::SeqCst)
                     || has_media_fb.load(Ordering::SeqCst)
                     || buffering_fb.load(Ordering::Acquire)
                     || !vo_configured_fb.load(Ordering::Acquire)
@@ -797,11 +814,24 @@ impl MpvController {
                                 has_media_fb.store(true, Ordering::SeqCst);
                                 vo_warming_up_fb.store(false, Ordering::SeqCst);
                                 set_child_visible(&rt.app, rt.hwnd, ui_vis_now);
-                                if vo_nudge_fb.swap(false, Ordering::AcqRel) {
+                                if ui_vis_now
+                                    && vo_nudge_fb.swap(false, Ordering::AcqRel)
+                                    && vo_nudge_in_flight_fb
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            Ordering::AcqRel,
+                                            Ordering::Acquire,
+                                        )
+                                        .is_ok()
+                                {
                                     nudge_target = rt
                                         .last_rect
                                         .filter(|r| r.width > 1 && r.height > 1)
                                         .map(|r| (rt.app.clone(), rt.hwnd, r));
+                                    if nudge_target.is_none() {
+                                        vo_nudge_in_flight_fb.store(false, Ordering::Release);
+                                    }
                                 }
                             }
                         }
@@ -818,8 +848,18 @@ impl MpvController {
                     },
                 );
                 if let Some((app_handle, hwnd, r)) = nudge_target {
+                    struct FallbackInFlightReset(Arc<AtomicBool>);
+                    impl Drop for FallbackInFlightReset {
+                        fn drop(&mut self) {
+                            self.0.store(false, Ordering::Release);
+                        }
+                    }
+                    let _reset = FallbackInFlightReset(vo_nudge_in_flight_fb);
                     nudge_child_hwnd_redraw(&app_handle, hwnd, r);
                     tokio::time::sleep(Duration::from_millis(30)).await;
+                    if load_gen_fb.load(Ordering::SeqCst) != expected_load_gen {
+                        return;
+                    }
                     if let Ok(guard) = runtime_fb.lock() {
                         if let Some(ref rt2) = *guard {
                             if rt2.session_id == session_id {
@@ -1010,6 +1050,7 @@ impl MpvController {
         let pending_replies_for_exit = Arc::clone(&self.pending_replies);
         let load_frontend_gens_for_ipc = Arc::clone(&self.load_frontend_gens);
         let load_frontend_gens_for_exit = Arc::clone(&self.load_frontend_gens);
+        let backdrop_scratch_for_exit = Arc::clone(&self.backdrop_scratch);
         tokio::spawn(async move {
             let reason = ipc::connect_and_run_ipc(
                 pipe_name,
@@ -1061,6 +1102,7 @@ impl MpvController {
                     }
                 };
                 if let Some(mut rt) = taken {
+                    rt.capture_cancel.store(true, Ordering::Release);
                     pending_resize_clone.cancel();
                     mark_child_closing_and_hide(&rt.app, rt.hwnd);
                     drop(rt.tx);
@@ -1070,6 +1112,12 @@ impl MpvController {
                     };
                     let _ = rt.child.start_kill();
                     let _ = tokio::time::timeout(Duration::from_millis(250), rt.child.wait()).await;
+                    let scratch_drain = Arc::clone(&backdrop_scratch_for_exit);
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let mut guard = scratch_drain.lock().unwrap_or_else(|e| e.into_inner());
+                        *guard = None;
+                    })
+                    .await;
                     destroy_child_hwnd(&rt.app, rt.hwnd);
                     reset_session_transient_fields(
                         &loading_clone,
@@ -1128,13 +1176,17 @@ impl MpvController {
         Ok(())
     }
 
+    pub fn invalidate_last_rect(&self) {
+        if let Ok(mut guard) = self.runtime.lock() {
+            if let Some(ref mut rt) = *guard {
+                rt.last_rect = None;
+            }
+        }
+    }
+
     pub fn resize_for_window_size(&self, width: u32, height: u32) {
         if width == 0 || height == 0 {
-            if let Ok(mut guard) = self.runtime.lock() {
-                if let Some(ref mut rt) = *guard {
-                    rt.last_rect = None;
-                }
-            }
+            self.invalidate_last_rect();
         }
     }
 
@@ -1231,6 +1283,47 @@ impl MpvController {
         }
     }
 
+    /// Non-blocking teardown invoked synchronously from `WindowEvent::Destroyed` so
+    /// `mpv.exe` is killed and the child HWND is destroyed before process exit.
+    /// Never blocks on `backdrop_scratch` in case `PrintWindow` is sending to the UI thread.
+    pub fn stop_sync_for_exit(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        self.pending_resize.cancel();
+        reset_session_transient_fields(
+            &self.loading_media,
+            &self.deferred_load,
+            &self.has_media,
+            &self.vo_warming_up,
+            &self.vo_configured,
+            &self.buffering,
+            &self.vo_nudge_pending,
+            &self.vo_nudge_in_flight,
+            &self.last_seek_at,
+            &self.pending_seek,
+            &self.pending_replies,
+            &self.pending_load_acks,
+            &self.load_gen,
+            true,
+        );
+        let taken = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        *self.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = PlayerSnapshot::default();
+        if let Some(mut rt) = taken {
+            rt.capture_cancel.store(true, Ordering::Release);
+            mark_child_closing_and_hide(&rt.app, rt.hwnd);
+            let _ = rt.tx.try_send("{\"command\":[\"quit\"]}\n".to_string());
+            drop(rt.tx);
+            let _ = rt.child.start_kill();
+            if let Ok(mut scratch) = self.backdrop_scratch.try_lock() {
+                *scratch = None;
+            }
+            destroy_child_hwnd(&rt.app, rt.hwnd);
+        }
+    }
+
     /// Fix 18: Cleanly stop and await child exit up to 500ms before destroying HWND.
     pub async fn stop_and_clear(&self) {
         let _lifecycle = self.lifecycle_lock.lock().await;
@@ -1259,6 +1352,7 @@ impl MpvController {
             .take();
         *self.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = PlayerSnapshot::default();
         if let Some(mut rt) = taken {
+            rt.capture_cancel.store(true, Ordering::Release);
             let app_clone = rt.app.clone();
             mark_child_closing_and_hide(&rt.app, rt.hwnd);
             let _ = rt.tx.try_send("{\"command\":[\"quit\"]}\n".to_string());
@@ -1266,6 +1360,12 @@ impl MpvController {
             let _ = tokio::time::timeout(Duration::from_millis(250), rt.child.wait()).await;
             let _ = rt.child.start_kill();
             let _ = tokio::time::timeout(Duration::from_millis(250), rt.child.wait()).await;
+            let scratch_drain = Arc::clone(&self.backdrop_scratch);
+            let _ = tokio::task::spawn_blocking(move || {
+                let mut guard = scratch_drain.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = None;
+            })
+            .await;
             destroy_child_hwnd(&rt.app, rt.hwnd);
             self.emit_surface_state_with(&app_clone);
         } else {
@@ -1286,11 +1386,15 @@ impl MpvController {
         {
             return Ok(Vec::new());
         }
-        let hwnd = {
+        let Some((hwnd, capture_cancel)) = ({
             let guard = self.runtime.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().map(|rt| rt.hwnd).unwrap_or(0)
+            guard
+                .as_ref()
+                .map(|rt| (rt.hwnd, Arc::clone(&rt.capture_cancel)))
+        }) else {
+            return Ok(Vec::new());
         };
-        if hwnd == 0 {
+        if hwnd == 0 || capture_cancel.load(Ordering::Acquire) {
             return Ok(Vec::new());
         }
         if self
@@ -1308,11 +1412,11 @@ impl MpvController {
             }
         }
         let busy_guard = BusyReset(Arc::clone(&self.capture_busy));
-        let shutting_down = Arc::clone(&self.shutting_down);
+        let scratch = Arc::clone(&self.backdrop_scratch);
 
         tokio::task::spawn_blocking(move || {
             let _guard = busy_guard;
-            capture_child_backdrop_rgba(hwnd, max_width, max_height, &shutting_down)
+            capture_child_backdrop_rgba(hwnd, max_width, max_height, &capture_cancel, &scratch)
         })
         .await
         .map_err(|e| format!("Backdrop capture task failed: {e}"))?
@@ -1391,6 +1495,11 @@ impl MpvController {
         }
 
         let Ok(Ok(reply)) = tokio::time::timeout(Duration::from_millis(350), rx).await else {
+            let late_path = temp_path.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let _ = tokio::fs::remove_file(&late_path).await;
+            });
             return Ok(Vec::new());
         };
         if reply.error != "success" && !reply.error.is_empty() {
@@ -1821,6 +1930,23 @@ mod tests {
         );
         assert!(!ctrl.vo_configured.load(Ordering::SeqCst));
         assert!(!ctrl.is_buffering());
+        assert!(!ctrl.surface_state().surface_visible);
+    }
+
+    #[test]
+    fn stop_sync_for_exit_sets_shutdown_and_resets_transient_state() {
+        let ctrl = MpvController::new();
+        ctrl.prepare_for_load();
+        ctrl.buffering.store(true, Ordering::Release);
+        ctrl.has_media.store(true, Ordering::SeqCst);
+        ctrl.invalidate_last_rect();
+
+        ctrl.stop_sync_for_exit();
+
+        assert!(ctrl.shutting_down.load(Ordering::SeqCst));
+        assert!(!ctrl.is_loading_media());
+        assert!(!ctrl.is_buffering());
+        assert!(!ctrl.has_media.load(Ordering::SeqCst));
         assert!(!ctrl.surface_state().surface_visible);
     }
 }

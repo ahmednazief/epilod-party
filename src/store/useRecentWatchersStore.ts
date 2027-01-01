@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { getLocale } from "../i18n";
-import { mpvStop } from "../lib/mpv";
+import { mpvStop, streamHostStop, streamViewerLeave } from "../lib/mpv";
 import {
   getOrCreateWatcherIdentity,
   isValidInviteCap,
@@ -21,6 +21,7 @@ import { CLOUD_ENDPOINT } from "../lib/syncStatusDisplay";
 import type { AvatarId } from "../components/ui/ProfileAvatar";
 import { shouldShowInviteNotification } from "../lib/notificationPrefs";
 import { useAppStore } from "./useAppStore";
+import { requestConfirm } from "./useConfirmStore";
 import { useNotificationPrefsStore } from "./useNotificationPrefsStore";
 import { useNotificationStore } from "./useNotificationStore";
 import { usePlaylistStore } from "./usePlaylistStore";
@@ -30,6 +31,7 @@ import {
   useRecentRoomsStore,
 } from "./useRecentRoomsStore";
 import { useSyncStore } from "./useSyncStore";
+import { useStreamStore } from "./useStreamStore";
 
 export const MAX_RECENT_WATCHERS = 24;
 export const INCOMING_INVITE_TTL_MS = 25_000;
@@ -179,7 +181,29 @@ export async function joinRoomFromInviteDetails(invite: {
       return false;
     }
 
+    if (app.screen === "room" && Boolean(app.roomCode) && typeof document !== "undefined") {
+      const isAr = getLocale() === "ar";
+      const ok = await requestConfirm({
+        title: isAr ? "الانتقال إلى غرفة أخرى" : "Switch Watch Party Room",
+        message: isAr
+          ? "أنت حالياً في جلسة مشاهدة. هل تريد مغادرتها والانتقال إلى هذه الغرفة؟"
+          : "You are currently in a Watch Party. Leave your current room and switch to this one?",
+        confirmLabel: isAr ? "انتقال" : "Switch",
+        cancelLabel: isAr ? "إلغاء" : "Cancel",
+      });
+      if (!ok) {
+        return false;
+      }
+    }
+
     if (app.screen === "room") {
+      const streamState = useStreamStore.getState();
+      if (streamState.role === "host") {
+        await streamHostStop().catch(() => undefined);
+      } else if (streamState.role === "viewer") {
+        await streamViewerLeave().catch(() => undefined);
+      }
+      streamState.reset();
       await syncDisconnect().catch(() => undefined);
       app.leaveRoom();
       await mpvStop().catch(() => undefined);

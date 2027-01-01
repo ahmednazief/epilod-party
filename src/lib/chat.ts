@@ -16,6 +16,7 @@ import {
   syncSendChatReact,
   syncSendChatSeen,
   syncSendChatTyping,
+  syncSendRoomVoiceNote,
 } from "./syncplay";
 import { useAppStore } from "../store/useAppStore";
 import { useChatStore, type ChatMessage } from "../store/useChatStore";
@@ -65,6 +66,15 @@ const pendingFailedImagePayloads = new Map<
     replyToId: string | null;
   }
 >();
+const pendingFailedVoiceNotePayloads = new Map<
+  string,
+  {
+    avatarId: string;
+    durationMs: number;
+    dataB64: string;
+    waveform: number[];
+  }
+>();
 
 export function clearAllChatDeliveryTimers(): void {
   for (const timer of pendingDeliveryTimers.values()) {
@@ -80,6 +90,7 @@ export function clearAllChatDeliveryTimers(): void {
   }
   pendingImageRequestTimers.clear();
   pendingFailedImagePayloads.clear();
+  pendingFailedVoiceNotePayloads.clear();
 }
 
 export function clearChatDeliveryTimer(id: string): void {
@@ -226,6 +237,34 @@ export function retryPartyChatMessage(id: string): boolean {
     return true;
   }
 
+  const failedVoiceNote = pendingFailedVoiceNotePayloads.get(id);
+  if (msg.voiceNote && failedVoiceNote) {
+    useChatStore.getState().setMessageDeliveryStatus(id, "sending");
+    void syncSendRoomVoiceNote({
+      id: msg.id,
+      avatarId: failedVoiceNote.avatarId || app.avatarId,
+      durationMs: failedVoiceNote.durationMs,
+      dataB64: failedVoiceNote.dataB64,
+      waveform: failedVoiceNote.waveform,
+    })
+      .then(() => {
+        pendingFailedVoiceNotePayloads.delete(id);
+        useChatStore.getState().setMessageDeliveryStatus(id, "delivered");
+      })
+      .catch(() => {
+        useChatStore
+          .getState()
+          .setMessageDeliveryStatus(
+            id,
+            "failed",
+            getLocale() === "ar"
+              ? "تعذّر إرسال الرسالة الصوتية — اضغط لإعادة المحاولة."
+              : "Failed to send voice note — click to retry.",
+          );
+      });
+    return true;
+  }
+
   if (!msg.text) return false;
 
   useChatStore.getState().setMessageDeliveryStatus(id, "sending");
@@ -287,6 +326,7 @@ export function sendPartyChatDelete(targetMsgId: string): boolean {
 
   clearChatDeliveryTimer(targetMsgId);
   pendingFailedImagePayloads.delete(targetMsgId);
+  pendingFailedVoiceNotePayloads.delete(targetMsgId);
   const ok = useChatStore.getState().applyMessageDelete(targetMsgId, sender, {
     isSelf: true,
   });
@@ -534,6 +574,100 @@ export function requestPartyChatImage(id: string, sender: string): void {
   });
 }
 
+export async function sendPartyChatVoiceNote(params: {
+  durationMs: number;
+  dataB64: string;
+  waveform: number[];
+}): Promise<boolean> {
+  const app = useAppStore.getState();
+  if (!app.roomCode || !params.dataB64) return false;
+  const sync = useSyncStore.getState();
+  const sender = resolveEffectiveUsername(sync.status, app.username);
+  const avatarId = app.avatarId || "popcorn";
+  const id = `vn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+  useChatStore.getState().appendVoiceNoteMessage({
+    id,
+    sender,
+    avatarId,
+    durationMs: params.durationMs,
+    dataB64: params.dataB64,
+    waveform: params.waveform,
+    isSelf: true,
+    via: sync.status.state === "connected" ? "p2p" : "local",
+    deliveryStatus: "sending",
+  });
+
+  if (sync.status.state === "connected") {
+    try {
+      await syncSendRoomVoiceNote({
+        id,
+        avatarId,
+        durationMs: params.durationMs,
+        dataB64: params.dataB64,
+        waveform: params.waveform,
+      });
+      pendingFailedVoiceNotePayloads.delete(id);
+      useChatStore.getState().setMessageDeliveryStatus(id, "delivered");
+      return true;
+    } catch {
+      pendingFailedVoiceNotePayloads.set(id, {
+        avatarId,
+        durationMs: params.durationMs,
+        dataB64: params.dataB64,
+        waveform: params.waveform,
+      });
+      useChatStore
+        .getState()
+        .setMessageDeliveryStatus(
+          id,
+          "failed",
+          getLocale() === "ar"
+            ? "تعذّر إرسال الرسالة الصوتية — اضغط لإعادة المحاولة."
+            : "Failed to send voice note — click to retry.",
+        );
+      return false;
+    }
+  }
+
+  pendingFailedVoiceNotePayloads.set(id, {
+    avatarId,
+    durationMs: params.durationMs,
+    dataB64: params.dataB64,
+    waveform: params.waveform,
+  });
+  useChatStore
+    .getState()
+    .setMessageDeliveryStatus(
+      id,
+      "failed",
+      getLocale() === "ar"
+        ? "غير متصل بالغرفة — اضغط لإعادة المحاولة."
+        : "Not connected to room — click to retry.",
+    );
+  return false;
+}
+
+export function formatChatReplyPreview(
+  msg: Pick<ChatMessage, "text" | "image" | "voiceNote" | "pollResult">,
+  isAr: boolean,
+): string {
+  if (msg.voiceNote) {
+    const secs = Math.max(1, Math.round(msg.voiceNote.durationMs / 1000));
+    return isAr ? `🎤 رسالة صوتية (${secs}ث)` : `🎤 Voice note (${secs}s)`;
+  }
+  if (msg.pollResult) {
+    return isAr
+      ? `📊 تصويت: ${msg.pollResult.question}`
+      : `📊 Poll: ${msg.pollResult.question}`;
+  }
+  if (msg.image) {
+    const caption = msg.text.trim();
+    return caption ? `📷 ${caption}` : isAr ? "📷 صورة" : "📷 Photo";
+  }
+  return msg.text;
+}
+
 export type ChatBubblePosition = "solo" | "first" | "middle" | "last";
 
 export function computeMessageGroupPosition(
@@ -653,7 +787,7 @@ export type ChatTextToken =
   | { type: "spoiler"; value: string };
 
 const INLINE_SEGMENT_RE =
-  /(https?:\/\/[^\s<>"']+|(?:\b\d{1,2}:[0-5]\d:[0-5]\d\b|\b\d{1,2}:[0-5]\d\b)|(?:^|(?<=\s))@[A-Za-z0-9_.-]{2,24}\b|\|\|[^\n]+?\|\|)/g;
+  /(https?:\/\/[^\s<>"']+|(?:\b\d{1,2}:[0-5]\d:[0-5]\d\b|\b\d{1,2}:[0-5]\d\b)|(?:^|(?<=\s))@[\p{L}\p{N}_.-]{2,24}(?=$|[\s.,!?;:،؛؟)\]}])|\|\|[^\n]+?\|\|)/gu;
 
 export function parseChatTokens(text: string): ChatTextToken[] {
   if (!text) return [];
@@ -799,5 +933,5 @@ export function textMentionsUsername(text: string, username: string): boolean {
   const clean = username.trim();
   if (!clean) return false;
   const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|\\s)@${escaped}(\\b|\\s|$)`, "i").test(text);
+  return new RegExp(`(^|\\s)@${escaped}(?=$|[\\s.,!?;:،؛؟)\\]}])`, "i").test(text);
 }

@@ -99,6 +99,9 @@ export function CustomizePanel({
         <input
           id="ep-install-dir"
           type="text"
+          dir="ltr"
+          spellCheck={false}
+          autoComplete="off"
           value={options.installDir}
           disabled={disabled}
           onChange={(e) => onDirChange(e.target.value)}

@@ -3,7 +3,6 @@ import { getLocale } from "../i18n";
 import {
   mpvSeek,
   mpvSetAudioDelay,
-  mpvSetSpeed,
   mpvSetSubDelay,
   mpvSetSubStyle,
   mpvSetSubTrack,
@@ -17,17 +16,18 @@ import {
   saveAudioDelayForFile,
 } from "../lib/audioDelay";
 import { skipActiveOrUpcomingIntro } from "../lib/introActions";
-import { toggleMutePlayback, togglePlayback, toggleReadyStatus } from "../lib/playerActions";
+import { toggleMutePlayback, togglePlayback, toggleReadyStatus, PARTY_SPEED_PRESETS, setSharedOrSoloPlaybackSpeed } from "../lib/playerActions";
+import { captureSceneAnchor, setSceneAlignMode } from "../lib/timelineActions";
 import { toggleVoiceMute } from "../lib/voiceActions";
 import { resolvePresetReactions, triggerPartyReaction } from "../lib/reactions";
 import { nextClientSeekSeq, stepSharedRelativeSeek } from "../lib/seekCoalesce";
+import { isBlockingModalOpen } from "../lib/modalGuard";
 import { isTextEntryElement, shouldEnterToggleFullscreen } from "../lib/shortcuts";
 import {
   formatControllerLockReason,
   getControllerLockState,
   resolveEffectiveUsername,
 } from "../lib/syncController";
-import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
 import { syncUserSeek } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { buildMediaFileKey } from "../lib/resume";
@@ -38,6 +38,7 @@ import {
   selectSubTrack,
 } from "../lib/tracks";
 import { useAppStore } from "../store/useAppStore";
+import { useConfirmStore } from "../store/useConfirmStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { buildSubStyleParams, useSubtitleStore } from "../store/useSubtitleStore";
@@ -99,6 +100,9 @@ export function usePlayerShortcuts({
 
       // Esc closes open modals first, otherwise exits fullscreen
       if (e.code === "Escape") {
+        if (e.defaultPrevented || useConfirmStore.getState().pending !== null) {
+          return;
+        }
         if (appState.settingsOpen) {
           e.preventDefault();
           appState.closeSettings();
@@ -109,7 +113,12 @@ export function usePlayerShortcuts({
           appState.closeShortcuts();
           return;
         }
-        if (hasOpenOverlay?.()) {
+        if (isBlockingModalOpen() || hasOpenOverlay?.()) {
+          return;
+        }
+        if (sync.alignMode) {
+          e.preventDefault();
+          void setSceneAlignMode(false);
           return;
         }
         if (player.isFullscreen) {
@@ -120,8 +129,8 @@ export function usePlayerShortcuts({
         return;
       }
 
-      // Do not trigger player transport keys while modal dialogs are focused/open
-      if (appState.settingsOpen || appState.shortcutsOpen) {
+      // Do not trigger player transport keys while any modal dialog or drawer is open
+      if (isBlockingModalOpen()) {
         return;
       }
 
@@ -136,6 +145,19 @@ export function usePlayerShortcuts({
 
       const focusMode =
         typeof document !== "undefined" ? document.documentElement?.dataset?.focusMode : undefined;
+      if (
+        (e.code === "Enter" || e.code === "NumpadEnter") &&
+        !e.shiftKey &&
+        syncConnected &&
+        sync.alignMode &&
+        shouldEnterToggleFullscreen(e.target, focusMode)
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          void captureSceneAnchor();
+        }
+        return;
+      }
       if (
         e.code === "KeyF" ||
         ((e.code === "Enter" || e.code === "NumpadEnter") &&
@@ -322,33 +344,31 @@ export function usePlayerShortcuts({
         return;
       }
 
-      // Speed (Fix 09 locked to calibrated room scale in synced room)
+      // Speed: step Party Speed presets in a synced room (controller-guarded) or ±0.1× solo
       if (e.code === "BracketLeft" || e.code === "BracketRight") {
         e.preventDefault();
         onDismissPrePlayLounge?.();
         onWakeChrome?.();
-        const delta = e.code === "BracketRight" ? 0.1 : -0.1;
-        const nextSpeed = Math.round(Math.max(0.25, Math.min(3.0, player.speed + delta)) * 100) / 100;
-        const targetSpeed = sync.partySpeed * sync.timelineScale;
-        if (!canChangePlaybackSpeed(syncConnected, nextSpeed, targetSpeed)) {
-          const speedStr = targetSpeed.toFixed(targetSpeed === 1 ? 1 : 3);
-          const isAr = getLocale() === "ar";
-          pushNote(
-            "info",
-            isAr
-              ? `سرعة التشغيل مقفلة على \u2066${speedStr}×\u2069 أثناء المزامنة مع الأصدقاء.`
-              : `Playback speed is locked to ${speedStr}× while synced with peers.`,
-          );
-          player.flashFeedback(
-            isAr
-              ? `السرعة مقفلة (${speedStr}×)`
-              : `Speed locked (${speedStr}×)`,
-          );
+        const dirStep = e.code === "BracketRight" ? 1 : -1;
+        if (syncConnected) {
+          let bestIdx = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < PARTY_SPEED_PRESETS.length; i++) {
+            const dist = Math.abs(PARTY_SPEED_PRESETS[i] - sync.partySpeed);
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestIdx = i;
+            }
+          }
+          const nextIdx = Math.max(0, Math.min(PARTY_SPEED_PRESETS.length - 1, bestIdx + dirStep));
+          setSharedOrSoloPlaybackSpeed(PARTY_SPEED_PRESETS[nextIdx], {
+            source: "shortcut:partySpeed",
+          });
           return;
         }
-        player.setSpeed(nextSpeed);
-        player.flashFeedback(`${nextSpeed.toFixed(1)}×`);
-        safeMpvCall(mpvSetSpeed(nextSpeed), "shortcut:mpvSetSpeed");
+        const delta = dirStep * 0.1;
+        const nextSpeed = Math.round(Math.max(0.25, Math.min(3.0, player.speed + delta)) * 100) / 100;
+        setSharedOrSoloPlaybackSpeed(nextSpeed, { source: "shortcut:mpvSetSpeed" });
         return;
       }
 

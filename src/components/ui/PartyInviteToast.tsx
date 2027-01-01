@@ -9,6 +9,7 @@ import {
   type IncomingPartyInvite,
 } from "../../store/useRecentWatchersStore";
 import { AppCloseIcon, AppWatchInviteTicketIcon } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { ProfileAvatar, resolveAvatarAccentRgb, resolvePeerAvatarId } from "./ProfileAvatar";
 import { VerifiedBadge } from "./VerifiedBadge";
 
@@ -21,6 +22,7 @@ const InviteCard = memo(function InviteCard({
   invite,
   exiting,
   inAnotherRoom,
+  hideParticipants,
   onAccept,
   onDismiss,
   onPause,
@@ -29,6 +31,7 @@ const InviteCard = memo(function InviteCard({
   invite: IncomingPartyInvite;
   exiting: boolean;
   inAnotherRoom: boolean;
+  hideParticipants: boolean;
   onAccept: (inviteId: string) => void;
   onDismiss: (inviteId: string) => void;
   onPause: (inviteId: string) => void;
@@ -77,13 +80,14 @@ const InviteCard = memo(function InviteCard({
     invite.fromAvatarId,
   );
   const accentRgb = resolveAvatarAccentRgb(avatarId);
+  const displaySender = hideParticipants ? (isAr ? "صديق" : "Friend") : invite.fromUsername;
   const activePoster = posterUrl && !posterFailed ? posterUrl : null;
 
   return (
     <div
       role="alertdialog"
       dir={dir}
-      aria-label={isAr ? `دعوة مشاهدة من ${invite.fromUsername}` : `Watch Party invite from ${invite.fromUsername}`}
+      aria-label={isAr ? `دعوة مشاهدة من ${displaySender}` : `Watch Party invite from ${displaySender}`}
       data-glass-region="true"
       onMouseEnter={() => onPause(invite.inviteId)}
       onMouseLeave={() => onResume(invite.inviteId)}
@@ -116,16 +120,24 @@ const InviteCard = memo(function InviteCard({
               onError={() => setPosterFailed(true)}
               className="w-[32px] h-[45px] rounded-[6px] object-cover bg-white/[0.06] ring-1 ring-white/[0.12] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
             />
-            <span className="absolute -bottom-1 -right-1 rounded-full ring-2 ring-[#12111c] inline-flex">
-              <ProfileAvatar avatarId={avatarId} size={18} />
+            <span className="absolute -bottom-1 -end-1 rounded-full ring-2 ring-[#12111c] inline-flex">
+              {hideParticipants ? (
+                <span className="h-[18px] w-[18px] rounded-full bg-white/15 inline-flex" aria-hidden="true" />
+              ) : (
+                <ProfileAvatar avatarId={avatarId} size={18} />
+              )}
             </span>
           </div>
         ) : (
           <div className="relative shrink-0">
-            <ProfileAvatar avatarId={avatarId} size={36} />
+            {hideParticipants ? (
+              <span className="h-9 w-9 rounded-full bg-white/12 inline-flex" aria-hidden="true" />
+            ) : (
+              <ProfileAvatar avatarId={avatarId} size={36} />
+            )}
             <span
               aria-hidden="true"
-              className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
+              className="absolute -bottom-0.5 -end-0.5 h-4 w-4 rounded-full bg-[#151422] ring-2 ring-[#12111c] inline-flex items-center justify-center text-accent-bright"
             >
               <AppWatchInviteTicketIcon size={9} />
             </span>
@@ -136,13 +148,15 @@ const InviteCard = memo(function InviteCard({
           <div className="flex items-center gap-1 text-[12.5px] leading-snug min-w-0 max-w-full">
             <span className="inline-flex items-center gap-[3px] min-w-0">
               <span dir="auto" className="font-semibold text-white truncate">
-                {invite.fromUsername}
+                {displaySender}
               </span>
-              <VerifiedBadge watcherId={invite.fromWatcherId} username={invite.fromUsername} size="xs" />
+              {!hideParticipants && (
+                <VerifiedBadge watcherId={invite.fromWatcherId} username={invite.fromUsername} size="xs" />
+              )}
             </span>
             <span className="font-normal text-white/52 shrink-0">{isAr ? "دعاك للمشاهدة" : "invited you"}</span>
           </div>
-          <div dir="ltr" className="flex items-center gap-1 min-w-0 max-w-full text-[12px] leading-snug">
+          <div dir="auto" className="flex items-center gap-1 min-w-0 max-w-full text-[12px] leading-snug rtl:text-right">
             {mediaTitleClean ? (
               <>
                 <span className="font-medium text-white/82 truncate">{mediaTitleClean}</span>
@@ -166,15 +180,16 @@ const InviteCard = memo(function InviteCard({
           >
             {inAnotherRoom ? (isAr ? "انتقال" : "Switch") : (isAr ? "انضمام" : "Join")}
           </button>
-          <button
-            type="button"
-            aria-label={isAr ? "تجاهل الدعوة" : "Dismiss invite"}
-            title={isAr ? "تجاهل" : "Dismiss"}
-            onClick={() => onDismiss(invite.inviteId)}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer"
-          >
-            <AppCloseIcon size={10.5} />
-          </button>
+          <GlassHoverTip label={isAr ? "تجاهل" : "Dismiss"}>
+            <button
+              type="button"
+              aria-label={isAr ? "تجاهل الدعوة" : "Dismiss invite"}
+              onClick={() => onDismiss(invite.inviteId)}
+              className="ep-bar-icon-btn h-7 w-7 rounded-full flex items-center justify-center text-white/42 hover:text-white cursor-pointer"
+            >
+              <AppCloseIcon size={10.5} />
+            </button>
+          </GlassHoverTip>
         </div>
       </div>
     </div>
@@ -189,6 +204,7 @@ export const PartyInviteToast = memo(function PartyInviteToast() {
   const resumeInviteExpiry = useRecentWatchersStore((s) => s.resumeInviteExpiry);
   const screen = useAppStore((s) => s.screen);
   const roomCode = useAppStore((s) => s.roomCode);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
 
   const [entries, setEntries] = useState<RenderedInvite[]>(() =>
     incomingInvites.map((invite) => ({ invite, exiting: false })),
@@ -256,6 +272,14 @@ export const PartyInviteToast = memo(function PartyInviteToast() {
     };
   }, []);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const dispatchLayout = () => window.dispatchEvent(new CustomEvent("ep:glass-layout"));
+    dispatchLayout();
+    const settled = window.setTimeout(dispatchLayout, 300);
+    return () => window.clearTimeout(settled);
+  }, [entries.length]);
+
   if (entries.length === 0) return null;
 
   const inAnotherRoom = screen === "room" && Boolean(roomCode);
@@ -268,6 +292,7 @@ export const PartyInviteToast = memo(function PartyInviteToast() {
           invite={invite}
           exiting={exiting}
           inAnotherRoom={inAnotherRoom}
+          hideParticipants={hideParticipants}
           onAccept={(id) => void acceptInvite(id)}
           onDismiss={dismissInvite}
           onPause={pauseInviteExpiry}

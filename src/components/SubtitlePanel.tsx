@@ -59,7 +59,7 @@ import {
   clearPerFileSubtitlePref,
   savePerFileSubtitlePref,
 } from "../lib/subtitlePrefs";
-import { resolveEffectiveUsername } from "../lib/syncController";
+import { maskPeerDisplayName, resolveEffectiveUsername } from "../lib/syncController";
 import { syncShareSubtitle } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import {
@@ -118,6 +118,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
   const isAr = locale === "ar";
   const detectedSubLangs = usePlayerStore((s) => s.detectedSubLangs);
   const roomCode = useAppStore((s) => s.roomCode);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
 
   const loadedFilePath = useSubtitleStore((s) => s.loadedFilePath);
   const originalFilePath = useSubtitleStore((s) => s.originalFilePath);
@@ -290,17 +291,20 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
   };
 
   const handleEncodingChange = async (hint: SubtitleEncodingHint) => {
+    const prevHint = encodingHint;
+    const oldExternalSubId = selectedSub?.external ? selectedSub.id : null;
     setEncodingHint(hint);
     const targetPath = originalFilePath || loadedFilePath;
     if (loaded && targetPath) {
       try {
-        if (selectedSub?.external) {
-          await mpvRemoveSubtitle(selectedSub.id).catch(() => undefined);
-        }
         await mpvAddSubtitle(targetPath, hint, getFileDisplayName(targetPath));
+        if (oldExternalSubId !== null) {
+          await mpvRemoveSubtitle(oldExternalSubId).catch(() => undefined);
+        }
         applyStyleNow();
         pushNote("info", isAr ? "أُعيد تحميل ترميز الترجمة." : "Reloaded subtitle encoding.");
       } catch (err) {
+        setEncodingHint(prevHint);
         pushNote(
           "error",
           formatUserError(err, isAr ? "تعذّرت إعادة قراءة ترميز الترجمة." : "Failed re-decoding subtitle."),
@@ -828,6 +832,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               id="subtitle-online-search"
               name="subtitleOnlineSearch"
               type="text"
+              dir="auto"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={isAr ? "اسم فيلم أو مسلسل (مثال: Inception)" : "Movie or show (e.g. Inception)"}
@@ -853,7 +858,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
 
           {!searchBusy && searchResult?.resolvedTitle && (
             <div className="px-3 flex items-center justify-between gap-2 text-[10.5px] text-white/60">
-              <span className="truncate">
+              <span dir="auto" className="truncate rtl:text-right">
                 {searchResult.resolvedTitle}
                 {searchResult.resolvedYear ? ` (${searchResult.resolvedYear})` : ""}
                 {searchResult.parsedSeason && searchResult.parsedEpisode
@@ -875,28 +880,31 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           )}
 
           {searchResult && searchResult.items.length > 0 && (
-            <div className="ep-menu-scroll max-h-48 overflow-y-auto overflow-x-hidden pr-1 space-y-1.5">
+            <div className="ep-menu-scroll max-h-48 overflow-y-auto overflow-x-hidden pe-1 space-y-1.5">
               {searchResult.items.slice(0, 40).map((item) => {
                 const isDownloading = downloadingId === item.id;
                 const isExact = item.matchKind === "hash";
                 const isRelease = item.matchKind === "release";
                 return (
-                  <button
+                  <GlassHoverTip
                     key={item.id}
-                    type="button"
-                    disabled={Boolean(downloadingId) || !loaded}
-                    onClick={() => void handleDownloadOnlineCandidate(item)}
-                    title={
+                    className="block w-full"
+                    label={
                       !loaded
                         ? isAr
                           ? "افتح فيديو لتحميل الترجمة"
                           : "Open a video to load subtitles"
                         : item.releaseName
                     }
-                    className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-2 text-start cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
                   >
+                    <button
+                      type="button"
+                      disabled={Boolean(downloadingId) || !loaded}
+                      onClick={() => void handleDownloadOnlineCandidate(item)}
+                      className="ep-menu-row ep-press w-full flex items-center justify-between gap-2.5 px-2.5 py-2 text-start cursor-pointer disabled:opacity-45 disabled:pointer-events-none"
+                    >
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="text-[11.5px] font-medium text-primary/95 truncate">
+                      <div dir="auto" className="text-[11.5px] font-medium text-primary/95 truncate rtl:text-right">
                         {item.releaseName}
                       </div>
                       <div className="flex items-center gap-2 text-[10px] text-white/50">
@@ -925,6 +933,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                       )}
                     </span>
                   </button>
+                  </GlassHoverTip>
                 );
               })}
             </div>
@@ -956,7 +965,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           >
             <span className="flex items-center gap-3 min-w-0">
               <span className="w-4 h-4 flex items-center justify-center shrink-0">
-                <PlayerSendIcon size={14} />
+                <PlayerSendIcon size={14} className="rtl:-scale-x-100" />
               </span>
               <span className="truncate">
                 {sharingSub
@@ -997,7 +1006,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 : "No tracks yet — search online or add a file"}
           </div>
         ) : (
-          <div className="ep-menu-scroll max-h-32 overflow-y-auto overflow-x-hidden pr-1 space-y-1">
+          <div className="ep-menu-scroll max-h-32 overflow-y-auto overflow-x-hidden pe-1 space-y-1">
             {subOptions.map((opt) => {
               const active = opt.value === currentSubVal;
               const t = opt.track!;
@@ -1118,7 +1127,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               <span>{isAr ? "مُشارك في الغرفة" : "Shared in Room"}</span>
               <span className="num text-white/40">{sharedSubtitles.length}</span>
             </div>
-            <div className="ep-menu-scroll max-h-36 overflow-y-auto overflow-x-hidden pr-1 space-y-1.5">
+            <div className="ep-menu-scroll max-h-36 overflow-y-auto overflow-x-hidden pe-1 space-y-1.5">
               {sharedSubtitles.map((item) => {
                 const isBusy = applyingSharedId === item.id;
                 return (
@@ -1127,11 +1136,13 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                     className="ep-menu-row flex items-center justify-between gap-2.5 px-2.5 py-2"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="text-[11.5px] font-medium text-primary/95 truncate">
+                      <div dir="auto" className="text-[11.5px] font-medium text-primary/95 truncate rtl:text-right">
                         {item.fileName}
                       </div>
                       <div className="text-[10px] text-white/50 truncate">
-                        {isAr ? `من ${item.sender}` : `from ${item.sender}`}
+                        {isAr
+                          ? `من ${maskPeerDisplayName(item.sender, hideParticipants, true)}`
+                          : `from ${maskPeerDisplayName(item.sender, hideParticipants, false)}`}
                       </div>
                     </div>
                     <button
@@ -1233,12 +1244,9 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              role="menuitem"
-              disabled={!canAutoSync}
-              onClick={() => void handleAutoSync()}
-              title={
+            <GlassHoverTip
+              className="block w-full"
+              label={
                 !canAutoSync
                   ? isAr
                     ? "اختر مسار ترجمة بالأعلى أو أضف ملف ترجمة أولاً"
@@ -1247,27 +1255,34 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                     ? "مزامنة الترجمة تلقائياً مع الحوار"
                     : "Automatically align subtitles to speech"
               }
-              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-1.5 text-start text-xs font-medium text-accent-soft hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              <span className="flex items-center gap-3 min-w-0">
-                <span className="w-4 h-4 flex items-center justify-center shrink-0">
-                  <AppSparkleIcon size={14} active={Boolean(autoSyncOutcome)} />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canAutoSync}
+                onClick={() => void handleAutoSync()}
+                className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-1.5 text-start text-xs font-medium text-accent-soft hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <span className="w-4 h-4 flex items-center justify-center shrink-0">
+                    <AppSparkleIcon size={14} active={Boolean(autoSyncOutcome)} />
+                  </span>
+                  <span className="truncate">
+                    {autoSyncOutcome
+                      ? (isAr ? "إعادة Magic Sync" : "Re-run Magic Sync")
+                      : "Magic Sync"}
+                  </span>
                 </span>
-                <span className="truncate">
+                <span className="text-[10px] font-normal text-muted shrink-0">
                   {autoSyncOutcome
-                    ? (isAr ? "إعادة Magic Sync" : "Re-run Magic Sync")
-                    : "Magic Sync"}
+                    ? (isAr ? "تمت المزامنة" : "Auto-aligned")
+                    : (isAr ? "مزامنة تلقائية" : "Auto-align")}
                 </span>
-              </span>
-              <span className="text-[10px] font-normal text-muted shrink-0">
-                {autoSyncOutcome
-                  ? (isAr ? "تمت المزامنة" : "Auto-aligned")
-                  : (isAr ? "مزامنة تلقائية" : "Auto-align")}
-              </span>
-            </button>
+              </button>
+            </GlassHoverTip>
           )}
 
-          <AnimatedCollapse open={Boolean(roomCode && Math.abs(delaySecs) >= 0.05)}>
+          <AnimatedCollapse open={Boolean(roomCode && syncConnected && loaded && Math.abs(delaySecs) >= 0.05)}>
             <div className="px-1 pt-0.5">
               <button
                 type="button"
@@ -1296,31 +1311,35 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           )}
 
           {autoSyncSummary && !autoSyncBusy && (
-            <div
-              data-testid="autosync-summary-card"
-              title={[
+            <GlassHoverTip
+              className="block w-full"
+              label={[
                 ...autoSyncSummary.fixes.map((f) => f.label),
                 ...autoSyncSummary.segmentDetails,
                 `${autoSyncSummary.confidenceLabel} · ${autoSyncSummary.elapsedLabel}`,
               ]
                 .filter(Boolean)
                 .join(" · ")}
-              className="rounded-xl bg-white/[0.04] border border-white/10 px-2.5 py-2 flex items-center justify-between gap-2"
             >
-              <span className="flex items-center gap-1.5 min-w-0 text-[11.5px] font-medium text-primary">
-                <AppCheckIcon size={13} className="text-ok shrink-0" />
-                <span className="truncate">{autoSyncSummary.headline}</span>
-              </span>
-              {canUndoAutoSync && (
-                <button
-                  type="button"
-                  onClick={() => void handleUndoAutoSync()}
-                  className="ep-press px-2 py-0.5 rounded-full bg-white/8 hover:bg-white/14 text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
-                >
-                  {isAr ? "تراجع" : "Undo"}
-                </button>
-              )}
-            </div>
+              <div
+                data-testid="autosync-summary-card"
+                className="rounded-xl bg-white/[0.04] border border-white/10 px-2.5 py-2 flex items-center justify-between gap-2"
+              >
+                <span className="flex items-center gap-1.5 min-w-0 text-[11.5px] font-medium text-primary">
+                  <AppCheckIcon size={13} className="text-ok shrink-0" />
+                  <span className="truncate">{autoSyncSummary.headline}</span>
+                </span>
+                {canUndoAutoSync && (
+                  <button
+                    type="button"
+                    onClick={() => void handleUndoAutoSync()}
+                    className="ep-press px-2 py-0.5 rounded-full bg-white/8 hover:bg-white/14 text-[10.5px] font-medium text-secondary hover:text-white shrink-0 cursor-pointer"
+                  >
+                    {isAr ? "تراجع" : "Undo"}
+                  </button>
+                )}
+              </div>
+            </GlassHoverTip>
           )}
 
           <div dir="ltr" className="grid grid-cols-5 gap-1.5 text-[11px]">
@@ -1373,6 +1392,40 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               +0.5s
             </button>
           </div>
+          <div dir="ltr" className="grid grid-cols-4 gap-1.5 text-[11px]">
+            <button
+              type="button"
+              disabled={!loaded}
+              onClick={() => handleNudge(-5)}
+              className="ep-glass-pill ep-press h-7 rounded-full num text-secondary hover:text-white disabled:opacity-35 cursor-pointer"
+            >
+              -5s
+            </button>
+            <button
+              type="button"
+              disabled={!loaded}
+              onClick={() => handleNudge(-1)}
+              className="ep-glass-pill ep-press h-7 rounded-full num text-secondary hover:text-white disabled:opacity-35 cursor-pointer"
+            >
+              -1s
+            </button>
+            <button
+              type="button"
+              disabled={!loaded}
+              onClick={() => handleNudge(1)}
+              className="ep-glass-pill ep-press h-7 rounded-full num text-secondary hover:text-white disabled:opacity-35 cursor-pointer"
+            >
+              +1s
+            </button>
+            <button
+              type="button"
+              disabled={!loaded}
+              onClick={() => handleNudge(5)}
+              className="ep-glass-pill ep-press h-7 rounded-full num text-secondary hover:text-white disabled:opacity-35 cursor-pointer"
+            >
+              +5s
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1386,22 +1439,22 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
             const active = color.toUpperCase() === c.hex.toUpperCase();
             const colorLabel = isAr ? c.labelAr : c.label;
             return (
-              <button
-                key={c.hex}
-                type="button"
-                aria-label={isAr ? `لون ${colorLabel}` : `Color ${colorLabel}`}
-                title={colorLabel}
-                onClick={() => {
-                  setColor(c.hex);
-                  applyStyleNow();
-                }}
-                className={`ep-press h-4.5 w-4.5 rounded-full border border-white/25 cursor-pointer ${
-                  active
-                    ? "ring-2 ring-accent-soft shadow-[0_0_8px_rgba(167,139,250,0.45)] scale-110"
-                    : "opacity-80 hover:opacity-100"
-                }`}
-                style={{ backgroundColor: c.hex }}
-              />
+              <GlassHoverTip key={c.hex} label={colorLabel}>
+                <button
+                  type="button"
+                  aria-label={isAr ? `لون ${colorLabel}` : `Color ${colorLabel}`}
+                  onClick={() => {
+                    setColor(c.hex);
+                    applyStyleNow();
+                  }}
+                  className={`ep-press h-4.5 w-4.5 rounded-full border border-white/25 cursor-pointer ${
+                    active
+                      ? "ring-2 ring-accent-soft shadow-[0_0_8px_rgba(167,139,250,0.45)] scale-110"
+                      : "opacity-80 hover:opacity-100"
+                  }`}
+                  style={{ backgroundColor: c.hex }}
+                />
+              </GlassHoverTip>
             );
           })}
         </div>

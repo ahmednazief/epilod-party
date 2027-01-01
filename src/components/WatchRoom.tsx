@@ -71,6 +71,7 @@ import { generateRandomRoomName } from "../lib/roomNames";
 import {
   buildEpisodeRatingId,
   buildRatingKey,
+  isSavedRatingDurationCompatible,
   onSyncOutroHint,
   onSyncRatingVote,
   syncSendRatingVote,
@@ -150,7 +151,6 @@ import {
   streamRequestFromHost,
   streamViewerJoin,
   streamViewerLeave,
-  streamViewerSetAudioOnly,
   onStreamFailoverPromote,
   onStreamNatBlocked,
   onStreamEpochReload,
@@ -187,18 +187,21 @@ import {
   seekPlaybackRelative,
   seekPlaybackTo,
   selectAudioTrackOption,
+  setSharedOrSoloPlaybackSpeed,
   SyncDisconnectTracker,
   toggleLoopPlayback,
   toggleMutePlayback,
+  togglePartyBrb,
   togglePlayback,
   toggleReadyStatus,
+  toggleStreamAudioOnlyEmergency,
   toggleSubtitlesVisibility,
 } from "../lib/playerActions";
 import { checkDropDuringDialog, handlePlayerCrashSync } from "../lib/playerLifecycle";
 import { resetMpvPlaybackDefaults } from "../lib/playbackReset";
 import { resetTransientStorePlaybackDefaults } from "../lib/playbackResetStore";
 import { loadSavedAudioDelayForFile } from "../lib/audioDelay";
-import { captureResumeThumbnail } from "../lib/thumbnails";
+import { captureResumeThumbnail, releaseSeekbarThumbnailMemory } from "../lib/thumbnails";
 import {
   formatCleanMediaLabel,
   formatDisplayMediaTitle,
@@ -228,6 +231,7 @@ import {
   formatControllerLockReason,
   formatControllerOverrideNotice,
   getControllerLockState,
+  maskPeerDisplayName,
   resolveEffectiveUsername,
 } from "../lib/syncController";
 import { createRoomEventFilter, roomTransitionGuard } from "../lib/roomSessionLogic";
@@ -253,7 +257,7 @@ import {
   computeStreamStartBufferMs,
   isStreamReadyToPlay,
 } from "../lib/syncReady";
-import { shouldResetSpeedForSync, canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
+import { shouldResetSpeedForSync } from "../lib/syncSpeedGuard";
 import { sanitizeSyncStatusMessage } from "../lib/syncStatusDisplay";
 import {
   buildAudioTrackOptions,
@@ -334,7 +338,6 @@ import {
   syncForceResync,
   syncReconnect,
   syncSendAvatarPresence,
-  syncSendPartyBrb,
   syncSendRoomName,
   syncSendTimelineHighlight,
   syncSetFile,
@@ -415,6 +418,8 @@ import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useRatingStore } from "../store/useRatingStore";
 import { archivePollToChat } from "../lib/pollArchive";
 import { usePollStore } from "../store/usePollStore";
+import { useHasActiveModalTrap } from "../lib/useModalFocusTrap";
+import { requestConfirm, useConfirmStore } from "../store/useConfirmStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { TopFriendsPill } from "./ui/TopFriendsPill";
 import { useWatchTogetherStore } from "../store/useWatchTogetherStore";
@@ -611,7 +616,7 @@ const ChatEdgeVoiceDot = memo(function ChatEdgeVoiceDot({
 });
 
 export function WatchRoom() {
-  const { locale } = useI18n();
+  const { dir, locale } = useI18n();
   const isAr = locale === "ar";
   const {
     username,
@@ -625,6 +630,7 @@ export function WatchRoom() {
     settingsOpen,
     shortcutsOpen,
     myRatingsOpen,
+    overlayModalCount,
     discordRpcEnabled,
     discordRpcPrivacy,
     discordRpcAllowJoin,
@@ -643,6 +649,7 @@ export function WatchRoom() {
       settingsOpen: s.settingsOpen,
       shortcutsOpen: s.shortcutsOpen,
       myRatingsOpen: s.myRatingsOpen,
+      overlayModalCount: s.overlayModalCount,
       discordRpcEnabled: s.discordRpcEnabled,
       discordRpcPrivacy: s.discordRpcPrivacy,
       discordRpcAllowJoin: s.discordRpcAllowJoin,
@@ -702,7 +709,6 @@ export function WatchRoom() {
   const looping = usePlayerStore((s) => s.looping);
   const aspectMode = usePlayerStore((s) => s.aspectMode);
   const isFullscreen = usePlayerStore((s) => s.isFullscreen);
-  const setSpeed = usePlayerStore((s) => s.setSpeed);
   const setAspectMode = usePlayerStore((s) => s.setAspectMode);
   const playerError = usePlayerStore((s) => s.playerError);
   const feedback = usePlayerStore((s) => s.feedback);
@@ -795,6 +801,8 @@ export function WatchRoom() {
   const [brbNowMs, setBrbNowMs] = useState(() => Date.now());
   const wasBrbActiveRef = useRef(false);
   const brbResumedBySelfRef = useRef(false);
+  const brbCountdownTimersRef = useRef<number[]>([]);
+  const stageClickTimerRef = useRef<number | null>(null);
   const voiceEnabled = useVoiceStore((s) => s.voiceEnabled);
   const voiceJoined = useVoiceStore((s) => s.joined);
   const voiceMuted = useVoiceStore((s) => s.muted);
@@ -875,10 +883,13 @@ export function WatchRoom() {
     }
     if (wasBrbActiveRef.current) {
       wasBrbActiveRef.current = false;
+      for (const id of brbCountdownTimersRef.current) window.clearTimeout(id);
+      brbCountdownTimersRef.current = [];
       setBrbResumeCount(3);
       const t1 = window.setTimeout(() => setBrbResumeCount(2), 1000);
       const t2 = window.setTimeout(() => setBrbResumeCount(1), 2000);
       const t3 = window.setTimeout(() => {
+        brbCountdownTimersRef.current = [];
         setBrbResumeCount(null);
         const shouldPlay = brbResumedBySelfRef.current;
         brbResumedBySelfRef.current = false;
@@ -887,10 +898,12 @@ export function WatchRoom() {
           togglePlayback({ showFeedback: true });
         }
       }, 3000);
+      brbCountdownTimersRef.current = [t1, t2, t3];
       return () => {
         window.clearTimeout(t1);
         window.clearTimeout(t2);
         window.clearTimeout(t3);
+        brbCountdownTimersRef.current = [];
       };
     }
   }, [partyBrb, roomCode]);
@@ -985,8 +998,21 @@ export function WatchRoom() {
   }, [loaded, paused]);
 
   const soloLoungeOpen = useFriendsStore((s) => s.soloLoungeOpen);
+  const friendsDrawerOpen = useFriendsStore((s) => s.drawerOpen);
+  const confirmDialogOpen = useConfirmStore((s) => s.pending !== null);
+  const anyModalTrapActive = useHasActiveModalTrap();
+  const elevateNotificationStrip =
+    settingsOpen ||
+    shortcutsOpen ||
+    myRatingsOpen ||
+    friendsDrawerOpen ||
+    confirmDialogOpen ||
+    anyModalTrapActive;
   const friendsSidebarMode = useFriendsStore((s) => s.sidebarMode);
   const setSoloLoungeOpen = useFriendsStore((s) => s.setSoloLoungeOpen);
+  useEffect(() => {
+    useChatStore.getState().setPartyTabActive(friendsSidebarMode !== "friends");
+  }, [friendsSidebarMode]);
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
 
   useEffect(() => {
@@ -1188,6 +1214,7 @@ export function WatchRoom() {
   const announcedFileKeyRef = useRef<string | null>(null);
   const autoReadyMarkedRef = useRef(false);
   const dialogOpenRef = useRef(false);
+  const [nativeDialogOpen, setNativeDialogOpen] = useState(false);
   const leavingRef = useRef(false);
   const loadGenRef = useRef(0);
   const eofHandledLoadGenRef = useRef(-1);
@@ -1297,9 +1324,10 @@ export function WatchRoom() {
       isEpochReload: boolean;
     }) => Promise<void>) | null
   >(null);
-  const handleLeaveActiveStreamRef = useRef<(() => Promise<void>) | null>(null);
+  const handleLeaveActiveStreamRef = useRef<((force?: boolean) => Promise<void>) | null>(null);
   const handleWatchActiveStreamRef = useRef<(() => Promise<void>) | null>(null);
   const streamActionInFlightRef = useRef(false);
+  const streamJoinAbortRef = useRef(false);
   const streamReadyChimePlayedForRef = useRef<string | null>(null);
   const roomParticipants = useSyncStore((s) => s.participants);
   const peerHasMedia = roomParticipants.some(
@@ -1489,7 +1517,7 @@ export function WatchRoom() {
             epoch,
             startSecs: settledTargetSecs,
             isEpochReload: true,
-          });
+          })?.catch(() => undefined);
         } else {
           safeMpvCall(
             mpvSeek(targetSecs, { preview: false, clientSeekSeq: nextClientSeekSeq() }),
@@ -1555,11 +1583,16 @@ export function WatchRoom() {
           .then((res) => {
             if (!active) return;
             const promotedMsg = tr("stream.failoverPromoted");
+            const hostUsername = resolveEffectiveUsername(
+              useSyncStore.getState().status,
+              useAppStore.getState().username,
+            );
+            const sessionId = res.sessionId;
             useStreamStore.getState().setRole("host");
             useStreamStore.getState().setFailoverNotice(promotedMsg);
             useStreamStore.getState().setActiveStream({
-              sessionId: res.sessionId,
-              hostUsername: useAppStore.getState().username,
+              sessionId,
+              hostUsername,
               mode: res.mode,
               mediaName: useAppStore.getState().selectedFileName || "Stream",
               durationSecs: res.durationSecs,
@@ -1571,7 +1604,18 @@ export function WatchRoom() {
             pushNote("info", promotedMsg);
             void streamExtractEmbeddedSubtitles(filePath)
               .then(async (subs) => {
+                const isStillActive = () => {
+                  const cur = useStreamStore.getState();
+                  return (
+                    active &&
+                    cur.role === "host" &&
+                    cur.activeStream?.sessionId === sessionId &&
+                    useAppStore.getState().selectedFilePath === filePath
+                  );
+                };
+                if (!isStillActive()) return;
                 for (const sub of subs) {
+                  if (!isStillActive()) return;
                   try {
                     await syncShareSubtitle({
                       path: sub.path,
@@ -1585,14 +1629,20 @@ export function WatchRoom() {
               })
               .catch(() => undefined);
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (active) {
+              pushNote("error", tr("stream.errorStart"));
+              playSoundCue("errorTone");
+            }
+          });
       }),
       onStreamNatBlocked(() => {
         if (!active) return;
+        streamJoinAbortRef.current = true;
         useStreamStore.getState().setNatBlocked(true);
         setLoadingMedia(false);
         pushNote("error", tr("stream.natBlockedToast"));
-        void handleLeaveActiveStreamRef.current?.();
+        void handleLeaveActiveStreamRef.current?.(true);
       }),
       onStreamEpochReload(({ sessionId, epoch, startSecs }) => {
         if (!active) return;
@@ -1783,8 +1833,7 @@ export function WatchRoom() {
                   {
                     label: isArNow ? "صوت فقط" : "Audio Only",
                     onClick: () => {
-                      useStreamStore.getState().setAudioOnlyEmergency(true);
-                      void streamViewerSetAudioOnly(true).catch(() => undefined);
+                      toggleStreamAudioOnlyEmergency(true);
                     },
                   },
                 );
@@ -1959,9 +2008,11 @@ export function WatchRoom() {
     const info = useStreamStore.getState().activeStream;
     if (!info || streamActionInFlightRef.current) return;
     streamActionInFlightRef.current = true;
+    streamJoinAbortRef.current = false;
     setJoiningStream(true);
     setStreamFirstFrameRevealed(false);
     lastRevealedMediaNameRef.current = null;
+    let viewerJoined = false;
     try {
       const roomPos = useSyncStore.getState().liveRoomPositionSecs;
       const startSecs = Number.isFinite(roomPos) && roomPos > 0.5 ? roomPos : 0;
@@ -1975,6 +2026,13 @@ export function WatchRoom() {
         startSegIdx: info.startSegIdx ?? null,
         alignedStartSecs: info.alignedStartSecs ?? null,
       });
+      viewerJoined = true;
+      if (streamJoinAbortRef.current || !mountedRef.current) {
+        await streamViewerLeave().catch(() => undefined);
+        viewerJoined = false;
+        useStreamStore.getState().setRole("idle");
+        return;
+      }
       useStreamStore.getState().setRole("viewer");
       useStreamStore.getState().setBigSeekPendingSecs(null);
       useStreamStore.getState().setBufferedAheadMs(0);
@@ -1990,8 +2048,17 @@ export function WatchRoom() {
         startSecs: settledStartSecs,
         isEpochReload: false,
       });
+      if (streamJoinAbortRef.current || !mountedRef.current) {
+        await streamViewerLeave().catch(() => undefined);
+        viewerJoined = false;
+        useStreamStore.getState().setRole("idle");
+        return;
+      }
       playSoundCue("streamStarted");
     } catch {
+      if (viewerJoined) {
+        await streamViewerLeave().catch(() => undefined);
+      }
       useStreamStore.getState().setRole("idle");
       setStreamFirstFrameRevealed(false);
       lastRevealedMediaNameRef.current = null;
@@ -2007,8 +2074,12 @@ export function WatchRoom() {
   }, [pushNote]);
   handleWatchActiveStreamRef.current = handleWatchActiveStream;
 
-  const handleLeaveActiveStream = useCallback(async () => {
-    if (streamActionInFlightRef.current) return;
+  const handleLeaveActiveStream = useCallback(async (force = false) => {
+    if (force) {
+      streamJoinAbortRef.current = true;
+    } else if (streamActionInFlightRef.current) {
+      return;
+    }
     streamActionInFlightRef.current = true;
     setJoiningStream(false);
     setStreamFirstFrameRevealed(false);
@@ -2027,11 +2098,17 @@ export function WatchRoom() {
       await streamViewerLeave().catch(() => undefined);
       safeMpvCall(mpvSetStreamShaders(false, false), "streamLeave:resetShaders");
       safeMpvCall(mpvSetStreamCinemaRestore(false), "streamLeave:resetCinemaRestore");
+      usePlayerStore.getState().setEngineSurfaceVisible(false);
+      mpvLifecycleActiveRef.current = false;
+      mpvStartedRef.current = false;
+      mpvStartPromiseRef.current = null;
+      viewportTrackerRef.current.markInvalidated();
       await enqueueMpvLifecycle(async () => {
         await mpvStop().catch(() => undefined);
       });
-      usePlayerStore.getState().setFrozenFrame(null);
+      usePlayerStore.getState().resetForNewFile();
       useSyncStore.getState().setLocalReady(false);
+      useRatingStore.getState().close(false);
       useStreamStore.getState().reset();
     } finally {
       streamActionInFlightRef.current = false;
@@ -2177,9 +2254,11 @@ export function WatchRoom() {
   const stageRect = useViewportRect(stageRef, viewportTick);
 
   const toggleFullscreen = useCallback(() => {
-    const next = !usePlayerStore.getState().isFullscreen;
+    const prev = usePlayerStore.getState().isFullscreen;
+    const next = !prev;
     usePlayerStore.getState().setIsFullscreen(next);
     void windowSetFullscreen(next).catch((err) => {
+      usePlayerStore.getState().setIsFullscreen(prev);
       pushNote(
         "error",
         formatUserError(err, getLocale() === "ar" ? "تعذّر تغيير وضع ملء الشاشة." : "Fullscreen toggle failed."),
@@ -2190,7 +2269,9 @@ export function WatchRoom() {
   const exitFullscreen = useCallback(() => {
     if (!usePlayerStore.getState().isFullscreen) return;
     usePlayerStore.getState().setIsFullscreen(false);
-    void windowSetFullscreen(false).catch(() => undefined);
+    void windowSetFullscreen(false).catch(() => {
+      usePlayerStore.getState().setIsFullscreen(true);
+    });
   }, []);
 
   const hideChrome = useCallback(() => {
@@ -2411,6 +2492,10 @@ export function WatchRoom() {
         window.clearTimeout(surfaceHoldTimerRef.current);
         surfaceHoldTimerRef.current = null;
       }
+      if (stageClickTimerRef.current !== null) {
+        window.clearTimeout(stageClickTimerRef.current);
+        stageClickTimerRef.current = null;
+      }
     };
   }, []);
 
@@ -2520,6 +2605,7 @@ export function WatchRoom() {
 
       mpvLifecycleActiveRef.current = true;
       lastMarginRatioRef.current = -1;
+      lastLeftMarginRatioRef.current = -1;
       try {
         await mpvStart(initialRect);
       } catch (err) {
@@ -2579,9 +2665,12 @@ export function WatchRoom() {
         setLoadingMedia(true);
         usePlayerStore.getState().setPlayerError(null);
       }
+      let lifecycleGen: number | null = null;
+      let backendLoadDispatched = false;
       try {
         await ensureMpvStarted();
-        const lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
+        lifecycleGen = loadLifecycleGuardRef.current.beginLoad();
+        const activeLifecycleGen = lifecycleGen;
         let backendLoadGen = 0;
         await enqueueMpvLifecycle(async () => {
           backendLoadGen = await mpvLoadP2pStream({
@@ -2589,10 +2678,11 @@ export function WatchRoom() {
             epoch: params.epoch,
             startSecs: params.startSecs,
             isEpochReload: params.isEpochReload,
-            frontendGen: lifecycleGen,
+            frontendGen: activeLifecycleGen,
           });
+          backendLoadDispatched = true;
         });
-        loadLifecycleGuardRef.current.noteBackendLoadGen(lifecycleGen, backendLoadGen);
+        loadLifecycleGuardRef.current.noteBackendLoadGen(activeLifecycleGen, backendLoadGen);
         if (backendLoadGen > activeBackendLoadGenRef.current) {
           activeBackendLoadGenRef.current = backendLoadGen;
         }
@@ -2618,6 +2708,13 @@ export function WatchRoom() {
           }
         }
       } catch (err) {
+        if (lifecycleGen !== null && !backendLoadDispatched) {
+          const msg = formatUserError(
+            err,
+            getLocale() === "ar" ? "تعذّر تشغيل البث." : "Failed starting stream.",
+          );
+          loadLifecycleGuardRef.current.failPreDispatchLoad(lifecycleGen, msg);
+        }
         if (!params.isEpochReload) {
           setLoadingMedia(false);
         }
@@ -2783,12 +2880,10 @@ export function WatchRoom() {
                   if (st.surfaceVisible) {
                     const el = stageRef.current;
                     if (el) {
-                      const r = el.getBoundingClientRect();
+                      const r = measurePhysicalRect(el);
                       if (r.width > 1 && r.height > 1) {
-                        await safeMpvCall(
-                          mpvResize({ x: r.left, y: r.top, width: r.width, height: r.height }, true),
-                          "reconcile:mpvResize",
-                        );
+                        viewportTrackerRef.current.planResize(r);
+                        await safeMpvCall(mpvResize(r, true), "reconcile:mpvResize");
                       }
                     }
                   }
@@ -3236,6 +3331,7 @@ export function WatchRoom() {
     recentLocalSwitchesRef.current = [];
     lastPeerFileRef.current = null;
     usePlayerStore.getState().setEngineSurfaceVisible(false);
+    releaseSeekbarThumbnailMemory();
     mpvLifecycleActiveRef.current = false;
     mpvStartedRef.current = false;
     mpvStartPromiseRef.current = null;
@@ -3280,34 +3376,40 @@ export function WatchRoom() {
         return;
       }
       dialogOpenRef.current = true;
+      setNativeDialogOpen(true);
       let picked: string[] = [];
       try {
-        picked = await runWithHiddenMpvSurface(mpvStartedRef.current, async () => {
-          const ar = getLocale() === "ar";
-          const chosen = await open({
-            multiple: true,
-            title: append
-              ? ar
-                ? "إضافة ملفات حلقات"
-                : "Add Episode Files"
-              : ar
-                ? "اختيار ملف فيديو"
-                : "Choose Video File(s)",
-            filters: [
-              {
-                name: ar ? "ملفات الفيديو" : "Video Files",
-                extensions: ["mkv", "mp4", "ts", "m2ts", "avi", "webm", "flv", "wmv", "ogv", "3gp", "*"],
-              },
-            ],
-          });
-          return Array.isArray(chosen)
-            ? chosen
-            : typeof chosen === "string" && chosen
-              ? [chosen]
-              : [];
-        });
+        picked = await runWithHiddenMpvSurface(
+          mpvStartedRef.current,
+          async () => {
+            const ar = getLocale() === "ar";
+            const chosen = await open({
+              multiple: true,
+              title: append
+                ? ar
+                  ? "إضافة ملفات حلقات"
+                  : "Add Episode Files"
+                : ar
+                  ? "اختيار ملف فيديو"
+                  : "Choose Video File(s)",
+              filters: [
+                {
+                  name: ar ? "ملفات الفيديو" : "Video Files",
+                  extensions: ["mkv", "mp4", "ts", "m2ts", "avi", "webm", "flv", "wmv", "ogv", "3gp", "*"],
+                },
+              ],
+            });
+            return Array.isArray(chosen)
+              ? chosen
+              : typeof chosen === "string" && chosen
+                ? [chosen]
+                : [];
+          },
+          !append ? { skipRestoreIf: (files) => files.length > 0 } : undefined,
+        );
       } finally {
         dialogOpenRef.current = false;
+        setNativeDialogOpen(false);
       }
       if (picked.length > 0) {
         await loadMediaInputs(picked, append ? { append: true } : undefined);
@@ -3345,6 +3447,7 @@ export function WatchRoom() {
     }
     if (dialogOpenRef.current) return;
     dialogOpenRef.current = true;
+    setNativeDialogOpen(true);
     let picked: string[] = [];
     try {
       picked = await runWithHiddenMpvSurface(mpvStartedRef.current, async () => {
@@ -3367,6 +3470,7 @@ export function WatchRoom() {
       });
     } finally {
       dialogOpenRef.current = false;
+      setNativeDialogOpen(false);
     }
     if (picked.length > 0) {
       const added = usePlaylistStore.getState().enqueueFiles(
@@ -3404,18 +3508,24 @@ export function WatchRoom() {
       return;
     }
     dialogOpenRef.current = true;
+    setNativeDialogOpen(true);
     let chosenFolder: string | null = null;
     try {
-      chosenFolder = await runWithHiddenMpvSurface(mpvStartedRef.current, async () => {
-        const chosen = await open({
-          directory: true,
-          multiple: false,
-          title: getLocale() === "ar" ? "اختيار مجلد الموسم" : "Choose Season Folder",
-        });
-        return typeof chosen === "string" && chosen ? chosen : null;
-      });
+      chosenFolder = await runWithHiddenMpvSurface(
+        mpvStartedRef.current,
+        async () => {
+          const chosen = await open({
+            directory: true,
+            multiple: false,
+            title: getLocale() === "ar" ? "اختيار مجلد الموسم" : "Choose Season Folder",
+          });
+          return typeof chosen === "string" && chosen ? chosen : null;
+        },
+        { skipRestoreIf: (folder) => Boolean(folder) },
+      );
     } finally {
       dialogOpenRef.current = false;
+      setNativeDialogOpen(false);
     }
     if (chosenFolder) {
       await loadMediaInputs([chosenFolder]);
@@ -4084,6 +4194,7 @@ export function WatchRoom() {
       mountedRef.current = false;
       resetReactionsWireQueue();
       clearAllChatDeliveryTimers();
+      releaseSeekbarThumbnailMemory();
       const hadMpv = mpvLifecycleActiveRef.current || mpvStartedRef.current;
       mpvLifecycleActiveRef.current = false;
       mpvStartedRef.current = false;
@@ -4496,7 +4607,10 @@ export function WatchRoom() {
               mpvStartedRef.current = false;
               mpvStartPromiseRef.current = null;
               mpvLifecycleActiveRef.current = false;
-              void mpvStop().catch(() => {});
+              void enqueueMpvLifecycle(async () => {
+                if (mpvLifecycleActiveRef.current || mpvStartedRef.current) return;
+                await mpvStop().catch(() => {});
+              });
               const p = usePlayerStore.getState();
               const s = useSyncStore.getState();
               p.setEngineSurfaceVisible(false);
@@ -5113,9 +5227,8 @@ export function WatchRoom() {
               streamNow.role === "viewer" && (streamNow.activeStream?.durationSecs ?? 0) > 0
                 ? (streamNow.activeStream?.durationSecs ?? 0)
                 : rawDur;
-            const localKey =
-              rStore.activeKey ??
-              buildRatingKey(currentFileName, currentDur);
+            const currentMediaKey = buildRatingKey(currentFileName, currentDur);
+            const localKey = currentMediaKey ?? (rStore.open ? rStore.activeKey : null);
             rStore.receivePeerVote(
               vote.key,
               vote.username,
@@ -5123,6 +5236,7 @@ export function WatchRoom() {
               vote.score,
               localKey === vote.key ? currentFileName : null,
               Boolean(vote.hearted),
+              localKey === vote.key ? currentDur : null,
             );
             const peer =
               localKey && localKey !== vote.key
@@ -5143,6 +5257,7 @@ export function WatchRoom() {
                 vote.score,
                 currentFileName,
                 Boolean(vote.hearted),
+                currentDur,
               );
             }
             if (
@@ -5159,7 +5274,14 @@ export function WatchRoom() {
           onSyncOutroHint((hint) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
             const rStore = useRatingStore.getState();
-            rStore.receivePeerOutroHint(hint.key, hint.startSecs, hint.endSecs, hint.username);
+            const confirmed = hint.endSecs > 0;
+            rStore.receivePeerOutroHint(
+              hint.key,
+              hint.startSecs,
+              hint.endSecs,
+              hint.username,
+              confirmed,
+            );
             const streamNow = useStreamStore.getState();
             const localSelected = useAppStore.getState().selectedFileName;
             const currentFileName =
@@ -5171,9 +5293,8 @@ export function WatchRoom() {
               streamNow.role === "viewer" && (streamNow.activeStream?.durationSecs ?? 0) > 0
                 ? (streamNow.activeStream?.durationSecs ?? 0)
                 : rawDur;
-            const localKey =
-              rStore.activeKey ??
-              buildRatingKey(currentFileName, currentDur);
+            const currentMediaKey = buildRatingKey(currentFileName, currentDur);
+            const localKey = currentMediaKey ?? (rStore.open ? rStore.activeKey : null);
             if (!localKey || localKey === hint.key) return;
             const senderLower = hint.username.trim().toLowerCase();
             const isStreamHost =
@@ -5184,7 +5305,13 @@ export function WatchRoom() {
               .getState()
               .participants.find((p) => p.username.trim().toLowerCase() === senderLower);
             if (isStreamHost || !peer || peer.sourceRelation !== "differentMedia") {
-              rStore.receivePeerOutroHint(localKey, hint.startSecs, hint.endSecs, hint.username);
+              rStore.receivePeerOutroHint(
+                localKey,
+                hint.startSecs,
+                hint.endSecs,
+                hint.username,
+                confirmed,
+              );
             }
           }),
           onSyncReaction((reaction) => {
@@ -5231,7 +5358,7 @@ export function WatchRoom() {
                 persistChatMessage(savedMsg);
               }
             }
-            if (added && !chatStore.chatOpen) {
+            if (added && !(chatStore.chatOpen && chatStore.partyTabActive)) {
               playSoundCue("chatMessage", {
                 moviePlaying: !usePlayerStore.getState().paused,
               });
@@ -5456,16 +5583,26 @@ export function WatchRoom() {
           }),
           onSyncRoomVoiceNote((vn) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
-            useChatStore.getState().appendVoiceNoteMessage({
-              id: vn.id,
-              sender: vn.username,
-              avatarId: vn.avatarId,
-              durationMs: vn.durationMs,
-              dataB64: vn.dataB64,
-              waveform: vn.waveform,
-              isSelf: false,
-              via: "p2p",
-            });
+            const chatStore = useChatStore.getState();
+            const appState = useAppStore.getState();
+            chatStore.appendVoiceNoteMessage(
+              {
+                id: vn.id,
+                sender: vn.username,
+                avatarId: vn.avatarId,
+                durationMs: vn.durationMs,
+                dataB64: vn.dataB64,
+                waveform: vn.waveform,
+                isSelf: false,
+                via: "p2p",
+              },
+              { allowPeek: appState.chatPeeksEnabled },
+            );
+            if (!(chatStore.chatOpen && chatStore.partyTabActive)) {
+              playSoundCue("chatMessage", {
+                moviePlaying: !usePlayerStore.getState().paused,
+              });
+            }
           }),
           onSyncChatImageMeta((meta) => {
             if (!active || !roomEventFilterRef.current.acceptRoomScopedEvent()) return;
@@ -5501,7 +5638,7 @@ export function WatchRoom() {
                 persistChatMessage(savedImgMsg);
               }
             }
-            if (added && !chatStore.chatOpen) {
+            if (added && !(chatStore.chatOpen && chatStore.partyTabActive)) {
               playSoundCue("chatMessage", {
                 moviePlaying: !usePlayerStore.getState().paused,
               });
@@ -5904,16 +6041,18 @@ export function WatchRoom() {
     }
   }, [stageRect, surfaceHoldPending]);
 
-  const modalPresence = useAnimatedPresence(settingsOpen || shortcutsOpen || myRatingsOpen, 200);
-  const modalBlockingVideo = settingsOpen || shortcutsOpen || myRatingsOpen || modalPresence.mounted;
+  const overlayModalOpen = overlayModalCount > 0 || confirmDialogOpen;
+  const anyBlockingModalOpen = settingsOpen || shortcutsOpen || myRatingsOpen || overlayModalOpen;
+  const modalPresence = useAnimatedPresence(anyBlockingModalOpen, 200);
+  const modalBlockingVideo = anyBlockingModalOpen || modalPresence.mounted;
   const videoSurfacePaused = modalBlockingVideo;
 
   const wasSurfaceHiddenByOverlayRef = useRef(false);
 
-  // Hide child HWND while fullscreen modals or player failure cover video (Fix 16)
+  // Hide child HWND while fullscreen modals, native dialogs, or player failure cover video (Fix 16)
   useEffect(() => {
     if (!isDesktop() || !mpvStartedRef.current) return;
-    const shouldShow = !videoSurfacePaused && !playerError && !dialogOpenRef.current;
+    const shouldShow = !videoSurfacePaused && !playerError && !dialogOpenRef.current && !nativeDialogOpen;
     if (!shouldShow) {
       wasSurfaceHiddenByOverlayRef.current = true;
       ++surfaceRestoreSeqRef.current;
@@ -5963,7 +6102,7 @@ export function WatchRoom() {
         safeMpvCall(mpvSetVisible(true), "mpvSetVisible");
       }
     }
-  }, [videoSurfacePaused, playerError, loaded, restoreLiveMpvSurfaceAfterPause]);
+  }, [videoSurfacePaused, playerError, loaded, nativeDialogOpen, restoreLiveMpvSurfaceAfterPause]);
 
   useEffect(() => {
     const q = usePlaylistStore.getState().queue;
@@ -6002,6 +6141,7 @@ export function WatchRoom() {
     settingsOpen,
     shortcutsOpen,
     myRatingsOpen,
+    overlayModalCount,
     playerError,
     alignMode,
     wakeChrome,
@@ -6031,7 +6171,10 @@ export function WatchRoom() {
         e.code === "Escape" &&
         !e.defaultPrevented &&
         !useAppStore.getState().settingsOpen &&
-        !useAppStore.getState().shortcutsOpen
+        !useAppStore.getState().shortcutsOpen &&
+        !useAppStore.getState().myRatingsOpen &&
+        useAppStore.getState().overlayModalCount === 0 &&
+        useConfirmStore.getState().pending === null
       ) {
         if (panelOpenRef.current) {
           setPanelOpen(false);
@@ -6317,7 +6460,7 @@ export function WatchRoom() {
   const chrome = resolveFullscreenChromeState({
     isFullscreen,
     panelOpen,
-    modalsOpen: settingsOpen || shortcutsOpen,
+    modalsOpen: settingsOpen || shortcutsOpen || myRatingsOpen || overlayModalOpen,
   });
 
   const showFloatingCapsule = chrome.showTransportBar && !chromeIdle;
@@ -6930,7 +7073,7 @@ export function WatchRoom() {
           hasPassword: Boolean(appNow.serverPassword),
           roomLocked: Boolean(sNow.roomControl.locked),
           participantCount: Math.max(1, sNow.participants.length),
-          fileName: appNow.selectedFileName,
+          fileName: appNow.hashFilenames ? null : appNow.selectedFileName,
           loaded: pNow.loaded,
           paused: pNow.paused,
           positionSecs: pNow.positionSecs,
@@ -6950,6 +7093,7 @@ export function WatchRoom() {
     roomCode,
     serverPassword,
     selectedFileName,
+    hashFilenames,
     loaded,
     paused,
     discordPosBucket,
@@ -7011,31 +7155,8 @@ export function WatchRoom() {
     let active = true;
     const unlisteners: Array<() => void> = [];
     const handlePlayPauseAction = () => {
-      const pNow = usePlayerStore.getState();
-      if (!pNow.loaded) return;
-      const appNow = useAppStore.getState();
-      const sNow = useSyncStore.getState();
-      const connected = sNow.status.state === "connected" && Boolean(appNow.roomCode);
-      if (connected) {
-        const effUser = resolveEffectiveUsername(sNow.status, appNow.username);
-        const lock = getControllerLockState(true, sNow.participants, effUser, sNow.roomControl);
-        if (lock.lockedForLocalUser) {
-          pushNote(
-            "info",
-            getLocale() === "ar"
-              ? "المضيف أو المشرف فقط يمكنه التحكم في التشغيل."
-              : "Only the host or an admin can control playback.",
-          );
-          return;
-        }
-        if (pNow.paused) {
-          void syncUserPlay(pNow.positionSecs).catch(() => undefined);
-        } else {
-          void syncUserPause(pNow.positionSecs).catch(() => undefined);
-        }
-      } else {
-        safeMpvCall(mpvSetPause(!pNow.paused), "mediaKey:mpvSetPause");
-      }
+      if (!usePlayerStore.getState().loaded) return;
+      togglePlayback({ showFeedback: true });
     };
     void Promise.all([
       listen<{ action: string }>("app://tray-action", (e) => {
@@ -7453,7 +7574,21 @@ export function WatchRoom() {
     }
   };
 
-  const handleLeaveRoom = () => {
+  const confirmLeaveIfHostingStream = useCallback(async (): Promise<boolean> => {
+    if (useStreamStore.getState().role !== "host") return true;
+    const ar = getLocale() === "ar";
+    return requestConfirm({
+      title: ar ? "إيقاف البث ومغادرة الغرفة؟" : "Stop stream and leave?",
+      message: ar
+        ? "أنت تبث الآن للغرفة. المغادرة ستوقف البث المباشر للجميع."
+        : "You are currently streaming to the room. Leaving will stop the live stream for everyone.",
+      confirmLabel: ar ? "إيقاف البث والمغادرة" : "Stop Stream & Leave",
+      cancelLabel: ar ? "البقاء" : "Stay",
+      tone: "danger",
+    });
+  }, []);
+
+  const performLeaveRoom = () => {
     if (leavingRef.current) return;
     leavingRef.current = true;
     saveCurrentResumePosition();
@@ -7486,7 +7621,18 @@ export function WatchRoom() {
     leaveRoom();
   };
 
-  const handleLeavePartyFromLounge = useCallback(() => {
+  const handleLeaveRoom = () => {
+    if (leavingRef.current) return;
+    if (useStreamStore.getState().role === "host") {
+      void confirmLeaveIfHostingStream().then((ok) => {
+        if (ok) performLeaveRoom();
+      });
+      return;
+    }
+    performLeaveRoom();
+  };
+
+  const performLeavePartyFromLounge = useCallback(() => {
     clearAvatarHopSpots();
     const activeStreamRole = useStreamStore.getState().role;
     if (activeStreamRole === "host") {
@@ -7498,6 +7644,16 @@ export function WatchRoom() {
     useAppStore.getState().leaveParty();
     pushNote("info", getLocale() === "ar" ? "المتابعة بشكل فردي" : "Continuing solo");
   }, [pushNote]);
+
+  const handleLeavePartyFromLounge = useCallback(() => {
+    if (useStreamStore.getState().role === "host") {
+      void confirmLeaveIfHostingStream().then((ok) => {
+        if (ok) performLeavePartyFromLounge();
+      });
+      return;
+    }
+    performLeavePartyFromLounge();
+  }, [confirmLeaveIfHostingStream, performLeavePartyFromLounge]);
 
   const hasPrevEpisodeNow = playlistItems.length > 1 && playlistIndex > 0;
   const hasNextEpisodeNow =
@@ -7546,10 +7702,8 @@ export function WatchRoom() {
       text: isAr ? "معدل السرعة" : "Speed Rate",
     },
     ...([0.75, 1.0, 1.25, 1.5, 2.0] as const).map((preset) => {
-      const active = Math.abs(speed - preset) < 0.01;
-      const disabled =
-        !loaded ||
-        (syncConnectedNow && !canChangePlaybackSpeed(true, preset, partySpeed * timelineScale));
+      const active = Math.abs((syncConnectedNow ? partySpeed : speed) - preset) < 0.01;
+      const disabled = !loaded || (syncConnectedNow && ctrlLockNow.lockedForLocalUser);
       return {
         id: `ctx-speed-${preset}`,
         label: preset === 1 ? (isAr ? "1.0× (عادي)" : "1.0× (Normal)") : `${preset}×`,
@@ -7557,8 +7711,7 @@ export function WatchRoom() {
         checked: loaded && active,
         disabled,
         onSelect: () => {
-          setSpeed(preset);
-          safeMpvCall(mpvSetSpeed(preset), "contextMenu:mpvSetSpeed");
+          setSharedOrSoloPlaybackSpeed(preset, { source: "contextMenu:mpvSetSpeed" });
         },
       } satisfies ContextMenuEntry;
     }),
@@ -7747,7 +7900,7 @@ export function WatchRoom() {
       ? ([
           { type: "divider", id: "sub-div-close-media" },
           {
-            id: "sub-close-media",
+            id: "close-media",
             label: hasFolderEpisodes
               ? isAr
                 ? "إغلاق المسلسل"
@@ -7876,135 +8029,240 @@ export function WatchRoom() {
     },
   ];
 
-  const contextMenuEntries: ContextMenuEntry[] = [
-    {
-      type: "label",
-      id: "ctx-lbl-playback",
-      text: isAr ? "المشغّل" : "Player",
-    },
-    {
-      id: "play-pause",
-      label: paused ? (isAr ? "تشغيل" : "Play") : isAr ? "إيقاف مؤقت" : "Pause",
-      shortcut: "Space",
-      icon: paused ? <PlayerPlayIcon size={14} /> : <PlayerPauseIcon size={14} />,
-      disabled: !loaded || ctrlLockNow.lockedForLocalUser,
-      onSelect: () => togglePlayback(),
-    },
-    ...(activeContextIntro
-      ? ([
-          {
-            id: "skip-intro",
-            label: isAr
-              ? activeContextIntro.kind === "recap"
-                ? "تخطي الملخص"
-                : "تخطي المقدمة"
-              : activeContextIntro.label,
-            shortcut: "I",
-            icon: <PlayerSkipIntroIcon size={14} />,
-            accent: true,
-            disabled: !loaded || (ctrlLockNow.lockedForLocalUser && !(syncConnectedNow && alignMode)),
-            onSelect: () => {
-              void executeSkipIntro(activeContextIntro);
-            },
+  const streamMenuEntry: ContextMenuEntry | null =
+    syncConnectedNow && Boolean(selectedFilePath) && streamRole === "idle" && !activeStream
+      ? {
+          id: "stream-start",
+          label: isAr ? "بث للغرفة" : "Stream to Room",
+          icon: <AppStreamBroadcastIcon size={14} className="text-emerald-300" />,
+          onSelect: () => {
+            void startOrUpdateHostStream(
+              useStreamStore.getState().qualityPreset,
+              false,
+              tr("stream.subtitlesExtractedToast"),
+            ).catch(() => {
+              pushNote("error", tr("stream.errorStart"));
+              playSoundCue("errorTone");
+            });
           },
-        ] satisfies ContextMenuEntry[])
-      : []),
-    {
-      type: "submenu",
-      id: "sub-playback-opts",
-      label: isAr ? "التحكم والسرعة" : "Controls & Speed",
-      badge: loaded
-        ? looping
-          ? isAr
-            ? `تكرار · ${speedLabel}`
-            : `Loop · ${speedLabel}`
-          : speedLabel
-        : undefined,
-      icon: <MenuSpeedIcon size={14} />,
-      children: playbackSubmenuEntries,
-    },
-
-    ...(syncConnectedNow && Boolean(selectedFilePath) && streamRole === "idle" && !activeStream
-      ? ([
-          {
-            id: "stream-start",
-            label: isAr ? "بث للغرفة" : "Stream to Room",
+        }
+      : syncConnectedNow && streamRole !== "idle"
+        ? {
+            id: "stream-controls",
+            label: isAr ? "إعدادات البث المباشر…" : "Live Stream Controls…",
             icon: <AppStreamBroadcastIcon size={14} className="text-emerald-300" />,
             onSelect: () => {
-              void startOrUpdateHostStream(
-                useStreamStore.getState().qualityPreset,
-                false,
-                tr("stream.subtitlesExtractedToast"),
-              ).catch(() => {
-                pushNote("error", tr("stream.errorStart"));
-                playSoundCue("errorTone");
-              });
+              setSideTab("stream");
+              setPanelOpen(true);
             },
-          },
-        ] satisfies ContextMenuEntry[])
-      : syncConnectedNow && streamRole !== "idle"
-        ? ([
-            {
-              id: "stream-controls",
-              label: isAr ? "إعدادات البث المباشر…" : "Live Stream Controls…",
-              icon: <AppStreamBroadcastIcon size={14} className="text-emerald-300" />,
-              onSelect: () => {
-                setSideTab("stream");
-                setPanelOpen(true);
-              },
-            },
-          ] satisfies ContextMenuEntry[])
-        : []),
-    {
-      type: "label",
-      id: "ctx-lbl-tracks",
-      text: isAr ? "المسارات" : "Tracks",
-    },
-    {
-      type: "submenu",
-      id: "sub-audio",
-      label: isAr ? "الصوت" : "Audio",
-      badge: audioBadge,
-      icon: <PlayerAudioIcon size={14} />,
-      children: audioSubmenuEntries,
-    },
-    {
-      type: "submenu",
-      id: "sub-subtitles",
-      label: isAr ? "الترجمة" : "Subtitles",
-      badge: subBadge,
-      icon: <PlayerCaptionsIcon size={14} />,
-      children: subtitleSubmenuEntries,
-    },
+          }
+        : null;
 
-    {
-      type: "label",
-      id: "ctx-lbl-media",
-      text: isAr ? "المكتبة" : "Library",
-    },
-    {
-      type: "submenu",
-      id: "sub-open-media",
-      label: isAr ? "فتح ملف أو مجلد" : "Open File or Folder",
-      icon: <AppFolderIcon size={14} />,
-      children: mediaOpenSubmenuEntries,
-    },
-    ...(loaded || Boolean(selectedFilePath) || Boolean(selectedFileName) || hasFolderEpisodes
+  const rateCurrentWatchEntry: ContextMenuEntry | null = (() => {
+    const effFileName =
+      streamRole === "viewer" ? (activeStream?.mediaName ?? selectedFileName) : selectedFileName;
+    const effDurationSecs =
+      streamRole === "viewer" && (activeStream?.durationSecs ?? 0) > 0
+        ? (activeStream?.durationSecs ?? 0)
+        : durationSecs;
+    if (!loaded || !effFileName) return null;
+    const ratingKey = buildRatingKey(effFileName, effDurationSecs);
+    if (!ratingKey) return null;
+    const mediaId = buildEpisodeRatingId(effFileName, effDurationSecs);
+    const rState = useRatingStore.getState();
+    const savedPersonal = mediaId ? rState.personalByMediaId[mediaId] : undefined;
+    const personalCompatible =
+      savedPersonal &&
+      isSavedRatingDurationCompatible(savedPersonal.durationSecs, effDurationSecs);
+    const rawScore =
+      rState.myScoreByKey[ratingKey] ??
+      (personalCompatible ? savedPersonal.score ?? null : null);
+    const currentScore = rawScore !== null && rawScore > 0 ? rawScore : null;
+    const currentHearted =
+      rState.myHeartByKey[ratingKey] ??
+      (personalCompatible ? Boolean(savedPersonal.hearted) : false);
+    return {
+      id: "rate-current-watch",
+      label: hasFolderEpisodes
+        ? isAr
+          ? "تقييم الحلقة…"
+          : "Rate Episode…"
+        : isAr
+          ? "تقييم هذا الفيديو…"
+          : "Rate This Video…",
+      badge:
+        currentScore !== null
+          ? `${currentHearted ? "♥" : "★"} ${currentScore}`
+          : currentHearted
+            ? "♥"
+            : undefined,
+      icon: currentHearted ? (
+        <PlayerRatingHeartIcon size={14} active />
+      ) : (
+        <PlayerRatingStarIcon
+          size={14}
+          active={currentScore !== null}
+          tone={currentScore !== null ? "personal" : "gold"}
+        />
+      ),
+      onSelect: () => {
+        const displayTitle =
+          formatCleanMediaLabel(effFileName) ||
+          effFileName.replace(/\.[^.]+$/, "");
+        const syncState = useSyncStore.getState();
+        const appState = useAppStore.getState();
+        useRatingStore.getState().reopenForKey(
+          ratingKey,
+          displayTitle,
+          effFileName,
+          {
+            username: resolveEffectiveUsername(syncState.status, appState.username),
+            avatarId: appState.avatarId,
+          },
+          effDurationSecs,
+        );
+      },
+    };
+  })();
+
+  const highlightMenuEntry: ContextMenuEntry | null =
+    roomCode && syncStatus.state === "connected" && loaded
+      ? {
+          id: "ctx-highlight",
+          label: isAr ? "تمييز هذه اللحظة" : "Mark Scene Highlight",
+          icon: <PlayerHighlightIcon size={14} />,
+          onSelect: () => {
+            const pos = usePlayerStore.getState().positionSecs;
+            const id = `hl-${Date.now()}`;
+            const m = Math.floor(pos / 60);
+            const s = Math.floor(pos % 60);
+            const ar = getLocale() === "ar";
+            const label = ar
+              ? `لحظة مميزة @ ${m}:${String(s).padStart(2, "0")}`
+              : `Highlight @ ${m}:${String(s).padStart(2, "0")}`;
+            useSyncStore.getState().addTimelineHighlight({
+              id,
+              positionSecs: pos,
+              label,
+              username: resolveEffectiveUsername(
+                useSyncStore.getState().status,
+                useAppStore.getState().username,
+              ),
+            });
+            void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
+            pushNote(
+              "success",
+              ar
+                ? `تم تمييز ★ ${m}:${String(s).padStart(2, "0")} للغرفة`
+                : `Marked ★ ${m}:${String(s).padStart(2, "0")} for the party`,
+            );
+          },
+        }
+      : null;
+
+  const brbMenuEntry: ContextMenuEntry | null =
+    roomCode && syncStatus.state === "connected"
+      ? {
+          id: "ctx-brb",
+          label: partyBrb?.active
+            ? isAr
+              ? "إنهاء الاستراحة (عدت)"
+              : "End Intermission (I'm Back)"
+            : isAr
+              ? "استراحة 5 دقائق"
+              : "Take 5m Intermission (BRB)",
+          icon: <PlayerPauseIcon size={14} />,
+          disabled:
+            ctrlLockNow.lockedForLocalUser &&
+            !(
+              Boolean(partyBrb?.active) &&
+              partyBrb!.by.trim().toLowerCase() === effectiveUserNow.trim().toLowerCase()
+            ),
+          onSelect: () => {
+            void togglePartyBrb();
+          },
+        }
+      : null;
+
+  const partySubmenuTools: ContextMenuEntry[] = [
+    ...(rateCurrentWatchEntry ? [rateCurrentWatchEntry] : []),
+    ...(highlightMenuEntry ? [highlightMenuEntry] : []),
+    ...(brbMenuEntry ? [brbMenuEntry] : []),
+  ];
+
+  const contextMenuEntries: ContextMenuEntry[] = [
+    ...(loaded
       ? ([
           {
-            id: "close-media",
-            label: hasFolderEpisodes
-              ? isAr
-                ? "إغلاق المسلسل"
-                : "Close Series"
-              : isAr
-                ? "إغلاق الفيديو"
-                : "Close Video",
-            icon: <AppCloseIcon size={14} />,
-            onSelect: () => void handleCloseMedia(),
+            id: "play-pause",
+            label: paused ? (isAr ? "تشغيل" : "Play") : isAr ? "إيقاف مؤقت" : "Pause",
+            shortcut: "Space",
+            icon: paused ? <PlayerPlayIcon size={14} /> : <PlayerPauseIcon size={14} />,
+            disabled: !loaded || ctrlLockNow.lockedForLocalUser,
+            onSelect: () => togglePlayback(),
           },
+          ...(activeContextIntro
+            ? ([
+                {
+                  id: "skip-intro",
+                  label: isAr
+                    ? activeContextIntro.kind === "recap"
+                      ? "تخطي الملخص"
+                      : "تخطي المقدمة"
+                    : activeContextIntro.label,
+                  shortcut: "I",
+                  icon: <PlayerSkipIntroIcon size={14} />,
+                  accent: true,
+                  disabled:
+                    !loaded ||
+                    (ctrlLockNow.lockedForLocalUser && !(syncConnectedNow && alignMode)),
+                  onSelect: () => {
+                    void executeSkipIntro(activeContextIntro);
+                  },
+                },
+              ] satisfies ContextMenuEntry[])
+            : []),
+          ...(partyBrb?.active && brbMenuEntry
+            ? ([
+                {
+                  ...brbMenuEntry,
+                  id: "ctx-brb-active",
+                  accent: true,
+                },
+              ] satisfies ContextMenuEntry[])
+            : []),
+          {
+            type: "submenu",
+            id: "sub-playback-opts",
+            label: isAr ? "التحكم والسرعة" : "Controls & Speed",
+            badge: looping
+              ? isAr
+                ? `تكرار · ${speedLabel}`
+                : `Loop · ${speedLabel}`
+              : speedLabel,
+            icon: <MenuSpeedIcon size={14} />,
+            children: playbackSubmenuEntries,
+          },
+          {
+            type: "submenu",
+            id: "sub-audio",
+            label: isAr ? "الصوت" : "Audio",
+            badge: audioBadge,
+            icon: <PlayerAudioIcon size={14} />,
+            children: audioSubmenuEntries,
+          },
+          {
+            type: "submenu",
+            id: "sub-subtitles",
+            label: isAr ? "الترجمة" : "Subtitles",
+            badge: subBadge,
+            icon: <PlayerCaptionsIcon size={14} />,
+            children: subtitleSubmenuEntries,
+          },
+          { type: "divider", id: "div-media-party" },
         ] satisfies ContextMenuEntry[])
       : []),
+
     ...(hasFolderEpisodes
       ? ([
           {
@@ -8022,53 +8280,74 @@ export function WatchRoom() {
       : []),
     {
       type: "submenu",
-      id: "sub-picture-window",
-      label: isAr ? "الصورة والنافذة" : "Picture & Window",
-      badge: isFullscreen
-        ? isAr
-          ? "ملء"
-          : "Full"
-        : loaded
-          ? aspectMode === "auto"
-            ? isAr
-              ? "تلقائي"
-              : "Auto"
-            : aspectMode
-          : undefined,
-      icon: <MenuScreenIcon size={14} />,
-      children: pictureWindowSubmenuEntries,
+      id: "sub-open-media",
+      label: isAr ? "الملفات والمكتبة" : "Files & Library",
+      icon: <AppFolderIcon size={14} />,
+      children: mediaOpenSubmenuEntries,
     },
-
-    { type: "divider", id: "div-party" },
-    {
-      type: "label",
-      id: "ctx-lbl-party",
-      text: isAr ? "الجلسة" : "Session",
-    },
-    ...(roomCode
+    ...(loaded || isFullscreen
       ? ([
           {
-            id: "toggle-ready",
-            label: localReady && loaded
+            type: "submenu",
+            id: "sub-picture-window",
+            label: isAr ? "الصورة والنافذة" : "Picture & Window",
+            badge: isFullscreen
               ? isAr
-                ? "تعيين كغير جاهز"
-                : "Mark Not Ready"
-              : isAr
-                ? "تعيين كجاهز"
-                : "Mark Ready",
-            shortcut: "R",
-            checked: localReady && loaded,
-            icon: <PlayerReadyIcon ready={localReady && loaded} size={14} />,
-            disabled: !loaded,
-            onSelect: toggleReadyStatus,
+                ? "ملء"
+                : "Full"
+              : aspectMode === "auto"
+                ? isAr
+                  ? "تلقائي"
+                  : "Auto"
+                : aspectMode,
+            icon: <MenuScreenIcon size={14} />,
+            children: pictureWindowSubmenuEntries,
           },
+        ] satisfies ContextMenuEntry[])
+      : []),
+    ...(roomCode
+      ? ([
           {
             type: "submenu",
             id: "sub-party-controls",
             label: isAr ? "غرفة المشاهدة" : "Watch Party Room",
-            badge: syncConnectedNow ? (isAr ? "مباشر" : "Live") : undefined,
+            badge:
+              streamRole !== "idle"
+                ? isAr
+                  ? "بث"
+                  : "Streaming"
+                : partyBrb?.active
+                  ? isAr
+                    ? "استراحة"
+                    : "BRB"
+                  : syncConnectedNow
+                    ? isAr
+                      ? "مباشر"
+                      : "Live"
+                    : undefined,
             icon: <WatchPartyIcon bare size={14} />,
             children: [
+              ...(loaded
+                ? ([
+                    {
+                      id: "toggle-ready",
+                      label:
+                        localReady && loaded
+                          ? isAr
+                            ? "تعيين كغير جاهز"
+                            : "Mark Not Ready"
+                          : isAr
+                            ? "تعيين كجاهز"
+                            : "Mark Ready",
+                      shortcut: "R",
+                      checked: localReady && loaded,
+                      icon: <PlayerReadyIcon ready={localReady && loaded} size={14} />,
+                      disabled: !loaded,
+                      onSelect: toggleReadyStatus,
+                    },
+                  ] satisfies ContextMenuEntry[])
+                : []),
+              ...(streamMenuEntry ? [streamMenuEntry] : []),
               {
                 id: "force-resync",
                 label: isAr ? "إعادة المزامنة مع الغرفة" : "Resync With Party",
@@ -8076,7 +8355,9 @@ export function WatchRoom() {
                 disabled: !syncConnectedNow,
                 onSelect: () => {
                   void syncForceResync().then(() => {
-                    usePlayerStore.getState().flashFeedback(getLocale() === "ar" ? "تمت المزامنة" : "Synced");
+                    usePlayerStore
+                      .getState()
+                      .flashFeedback(getLocale() === "ar" ? "تمت المزامنة" : "Synced");
                   });
                 },
               },
@@ -8089,7 +8370,11 @@ export function WatchRoom() {
                   void navigator.clipboard
                     ?.writeText(roomCode)
                     .then(() => {
-                      usePlayerStore.getState().flashFeedback(getLocale() === "ar" ? "تم نسخ كود الغرفة" : "Room code copied");
+                      usePlayerStore
+                        .getState()
+                        .flashFeedback(
+                          getLocale() === "ar" ? "تم نسخ كود الغرفة" : "Room code copied",
+                        );
                     })
                     .catch(() => undefined);
                 },
@@ -8101,6 +8386,12 @@ export function WatchRoom() {
                 icon: <PlayerFollowIcon active={followPartyEpisode} size={14} />,
                 onSelect: () => setFollowPartyEpisode(!followPartyEpisode),
               },
+              ...(partySubmenuTools.length > 0
+                ? ([
+                    { type: "divider", id: "sub-div-party-tools" },
+                    ...partySubmenuTools,
+                  ] satisfies ContextMenuEntry[])
+                : []),
               { type: "divider", id: "sub-div-party-lounge" },
               {
                 id: "party-lounge",
@@ -8127,6 +8418,7 @@ export function WatchRoom() {
           },
         ] satisfies ContextMenuEntry[])
       : ([
+          ...(rateCurrentWatchEntry ? [rateCurrentWatchEntry] : []),
           {
             id: "party-lounge",
             label: isAr ? "بدء غرفة مشاهدة…" : "Start Watch Party…",
@@ -8138,150 +8430,7 @@ export function WatchRoom() {
           },
         ] satisfies ContextMenuEntry[])),
 
-    ...(() => {
-      const effFileName =
-        streamRole === "viewer" ? (activeStream?.mediaName ?? selectedFileName) : selectedFileName;
-      const effDurationSecs =
-        streamRole === "viewer" && (activeStream?.durationSecs ?? 0) > 0
-          ? (activeStream?.durationSecs ?? 0)
-          : durationSecs;
-      if (!loaded || !effFileName) return [] as ContextMenuEntry[];
-      const ratingKey = buildRatingKey(effFileName, effDurationSecs);
-      if (!ratingKey) return [] as ContextMenuEntry[];
-      const mediaId = buildEpisodeRatingId(effFileName);
-      const rState = useRatingStore.getState();
-      const rawScore =
-        rState.myScoreByKey[ratingKey] ??
-        (mediaId ? rState.personalByMediaId[mediaId]?.score ?? null : null);
-      const currentScore = rawScore !== null && rawScore > 0 ? rawScore : null;
-      const currentHearted =
-        rState.myHeartByKey[ratingKey] ??
-        (mediaId ? Boolean(rState.personalByMediaId[mediaId]?.hearted) : false);
-      return [
-        {
-          id: "rate-current-watch",
-          label: hasFolderEpisodes
-            ? isAr
-              ? "تقييم الحلقة…"
-              : "Rate Episode…"
-            : isAr
-              ? "تقييم هذا الفيديو…"
-              : "Rate This Video…",
-          badge:
-            currentScore !== null
-              ? `${currentHearted ? "♥" : "★"} ${currentScore}`
-              : currentHearted
-                ? "♥"
-                : undefined,
-          icon: currentHearted ? (
-            <PlayerRatingHeartIcon size={14} active />
-          ) : (
-            <PlayerRatingStarIcon
-              size={14}
-              active={currentScore !== null}
-              tone={currentScore !== null ? "personal" : "gold"}
-            />
-          ),
-          onSelect: () => {
-            const displayTitle =
-              formatCleanMediaLabel(effFileName) ||
-              effFileName.replace(/\.[^.]+$/, "");
-            const syncState = useSyncStore.getState();
-            const appState = useAppStore.getState();
-            useRatingStore.getState().reopenForKey(ratingKey, displayTitle, effFileName, {
-              username: resolveEffectiveUsername(syncState.status, appState.username),
-              avatarId: appState.avatarId,
-            });
-          },
-        },
-      ] satisfies ContextMenuEntry[];
-    })(),
-
-    ...(roomCode && syncStatus.state === "connected"
-      ? [
-          { type: "divider", id: "div-party-tools" } satisfies ContextMenuEntry,
-          ...(loaded
-            ? [
-                {
-                  id: "ctx-highlight",
-                  label: isAr ? "تمييز هذه اللحظة" : "Mark Scene Highlight",
-                  icon: <PlayerHighlightIcon size={14} />,
-                  onSelect: () => {
-                    const pos = usePlayerStore.getState().positionSecs;
-                    const id = `hl-${Date.now()}`;
-                    const m = Math.floor(pos / 60);
-                    const s = Math.floor(pos % 60);
-                    const ar = getLocale() === "ar";
-                    const label = ar
-                      ? `لحظة مميزة @ ${m}:${String(s).padStart(2, "0")}`
-                      : `Highlight @ ${m}:${String(s).padStart(2, "0")}`;
-                    useSyncStore.getState().addTimelineHighlight({
-                      id,
-                      positionSecs: pos,
-                      label,
-                      username: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
-                    });
-                    void syncSendTimelineHighlight({ positionSecs: pos, label, id }).catch(() => {});
-                    pushNote(
-                      "success",
-                      ar
-                        ? `تم تمييز ★ ${m}:${String(s).padStart(2, "0")} للغرفة`
-                        : `Marked ★ ${m}:${String(s).padStart(2, "0")} for the party`,
-                    );
-                  },
-                } satisfies ContextMenuEntry,
-              ]
-            : []),
-          {
-            id: "ctx-brb",
-            label: partyBrb?.active
-              ? isAr
-                ? "إنهاء الاستراحة (عدت)"
-                : "End Intermission (I'm Back)"
-              : isAr
-                ? "استراحة 5 دقائق"
-                : "Take 5m Intermission (BRB)",
-            icon: <PlayerPauseIcon size={14} />,
-            onSelect: () => {
-              const cur = useSyncStore.getState().partyBrb;
-              const nextActive = !cur?.active;
-              useSyncStore.getState().setPartyBrb(
-                nextActive
-                  ? {
-                      active: true,
-                      by: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
-                      durationSecs: 300,
-                      countdownSecs: 3,
-                      endsAtMs: Date.now() + 300_000,
-                    }
-                  : null,
-              );
-              if (nextActive) {
-                const p = usePlayerStore.getState();
-                if (p.loaded && !p.paused) {
-                  p.setPaused(true);
-                  safeMpvCall(mpvSetPause(true), "brb:pause");
-                  void syncUserPause(p.positionSecs).catch(() => {});
-                }
-              } else {
-                brbResumedBySelfRef.current = true;
-              }
-              void syncSendPartyBrb({
-                active: nextActive,
-                durationSecs: nextActive ? 300 : 0,
-                countdownSecs: 3,
-              }).catch(() => {});
-            },
-          } satisfies ContextMenuEntry,
-        ]
-      : []),
-
     { type: "divider", id: "div-app" },
-    {
-      type: "label",
-      id: "ctx-lbl-app",
-      text: isAr ? "النظام" : "System",
-    },
     {
       type: "submenu",
       id: "sub-prefs-help",
@@ -8474,7 +8623,7 @@ export function WatchRoom() {
           visible={backdropPresence.mounted}
           playing={!paused}
           viewportRef={stageRef}
-          layoutKey={`${showFloatingCapsule}:${showWindowBar}:${fullWidthPlayBar}:${popover.mounted}:${popover.exiting}:${popover.value?.tab ?? sideTab}:${popover.value?.pos.left ?? 0}:${popover.value?.pos.bottom ?? 0}:${popover.value?.pos.width ?? 0}:${Boolean(contextMenu)}:${contextMenu?.x ?? 0}:${contextMenu?.y ?? 0}:${Boolean(visibleFileMismatch)}:${visibleFileMismatch?.signature ?? ""}:${alignMode}:${notificationCount}:${feedback?.id ?? 0}:${seekCuePresence.mounted}:${seekCuePresence.exiting}:${seekCuePresence.value?.id ?? 0}:${micCuePresence.mounted}:${micCuePresence.exiting}:${micCuePresence.value?.id ?? 0}:${ratingBarActive}:${activeOutroWindow}:${unreadChatCount}:${Boolean(activeContextIntro)}:${Boolean(activeFloatingIntro)}:${chatPeeksCount}:${presencePopups.length}:${episodeTitleCard?.id ?? 0}:${Boolean(episodeTitleCard?.exiting)}:${edgeRailVisible}:${effectiveChatSidebarOpen}:${effectiveChatWidth}:${chatDocked}:${viewportTick}`}
+          layoutKey={`${showFloatingCapsule}:${showWindowBar}:${fullWidthPlayBar}:${popover.mounted}:${popover.exiting}:${popover.value?.tab ?? sideTab}:${popover.value?.pos.left ?? 0}:${popover.value?.pos.bottom ?? 0}:${popover.value?.pos.width ?? 0}:${Boolean(contextMenu)}:${contextMenu?.x ?? 0}:${contextMenu?.y ?? 0}:${Boolean(visibleFileMismatch)}:${visibleFileMismatch?.signature ?? ""}:${alignMode}:${notificationCount}:${feedback?.id ?? 0}:${seekCuePresence.mounted}:${seekCuePresence.exiting}:${seekCuePresence.value?.id ?? 0}:${micCuePresence.mounted}:${micCuePresence.exiting}:${micCuePresence.value?.id ?? 0}:${ratingBarActive}:${activeOutroWindow}:${unreadChatCount}:${Boolean(activeContextIntro)}:${Boolean(activeFloatingIntro)}:${chatPeeksCount}:${presencePopups.length}:${hasActiveDmPeek}:${hasIncomingInvite}:${hasStreamRequestToast}:${episodeTitleCard?.id ?? 0}:${Boolean(episodeTitleCard?.exiting)}:${edgeRailVisible}:${effectiveChatSidebarOpen}:${effectiveChatWidth}:${chatDocked}:${viewportTick}`}
           pausedRefreshKey={`${pausedPosHalf}:${seekSettledTick}:${viewportTick}`}
         />
         {seekCuePresence.mounted && seekCuePresence.value && (
@@ -8515,7 +8664,12 @@ export function WatchRoom() {
                 <div className="relative z-10 flex items-center gap-1.5 whitespace-nowrap">
                   {seekCuePresence.value.actor && (
                     <span className="text-[11.5px] font-medium text-accent-soft max-w-[110px] truncate">
-                      {seekCuePresence.value.actor}
+                      {maskPeerDisplayName(
+                        seekCuePresence.value.actor,
+                        hideParticipants,
+                        isAr,
+                        effectiveUserNow,
+                      )}
                     </span>
                   )}
                   <span className="text-[13.5px] font-semibold tracking-tight text-white/95 num">
@@ -8626,10 +8780,11 @@ export function WatchRoom() {
           activeStreamHost={activeStream?.hostUsername ?? null}
           onDismiss={fileMismatch.dismiss}
         />
-        {!settingsOpen && !shortcutsOpen && <NotificationStrip inline />}
+        {!elevateNotificationStrip && <NotificationStrip inline />}
         {feedback && (
           <span
             key={feedback.id}
+            dir={dir}
             data-glass-region="true"
             data-tone="info"
             className="ep-glass-liquid-pill ep-fluid-overlay-in h-8 px-3.5 inline-flex items-center text-[12px] font-medium text-white/95 rounded-full whitespace-nowrap"
@@ -8849,11 +9004,21 @@ export function WatchRoom() {
             onPointerDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               if (e.altKey) return;
-              if (chromeIdle) wakeChrome();
-              else hideChrome();
+              if (stageClickTimerRef.current !== null) {
+                window.clearTimeout(stageClickTimerRef.current);
+              }
+              stageClickTimerRef.current = window.setTimeout(() => {
+                stageClickTimerRef.current = null;
+                if (chromeIdleRef.current) wakeChrome();
+                else hideChrome();
+              }, 210);
             }}
             onDoubleClick={(e) => {
               if (e.altKey) return;
+              if (stageClickTimerRef.current !== null) {
+                window.clearTimeout(stageClickTimerRef.current);
+                stageClickTimerRef.current = null;
+              }
               toggleFullscreen();
             }}
             aria-hidden="true"
@@ -8868,16 +9033,8 @@ export function WatchRoom() {
         )}
       </div>
 
-      <FloatingPollPill
-        chatOpen={chatSidebarOpen}
-        popoverOpen={panelOpen}
-        miniMode={miniMode}
-        chromeVisible={showFloatingCapsule}
-        edgeTabClearance={edgeRailVisible && effectiveEdgeTabMode === "pinned"}
-        onOpenChat={() => setChatSidebarOpenSmooth(true)}
-      />
       {brbCountdownPresence.mounted && brbCountdownPresence.value !== null && (
-        <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 z-40 flex flex-col items-center justify-center gap-3">
           <div
             data-glass-region="true"
             className={`ep-glass-pill flex h-24 w-24 items-center justify-center rounded-full border border-white/25 text-4xl font-bold text-white shadow-[0_0_40px_rgba(139,92,246,0.45)] ${
@@ -8891,6 +9048,19 @@ export function WatchRoom() {
               {brbCountdownPresence.value}
             </span>
           </div>
+          <button
+            type="button"
+            data-glass-region="true"
+            onClick={() => {
+              for (const id of brbCountdownTimersRef.current) window.clearTimeout(id);
+              brbCountdownTimersRef.current = [];
+              brbResumedBySelfRef.current = false;
+              setBrbResumeCount(null);
+            }}
+            className="ep-glass-pill ep-press pointer-events-auto h-7 px-3.5 rounded-full text-[11.5px] font-medium text-white/85 hover:text-white cursor-pointer"
+          >
+            {isAr ? "إلغاء الاستئناف" : "Cancel"}
+          </button>
         </div>
       )}
 
@@ -8958,7 +9128,7 @@ export function WatchRoom() {
           popover.value.tab === "stream" ? (
             <div
               key={popover.value.tab}
-              className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden -mr-2.5 pr-2.5 -ml-1 pl-1"
+              className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden -me-2.5 pe-2.5 -ms-1 ps-1"
             >
               <div className="anim-tab-in">
                 {popover.value.tab === "playback" ? (
@@ -9016,6 +9186,7 @@ export function WatchRoom() {
         localUsername={effectiveUserNow}
         onOpenChat={() => {
           wakeChrome();
+          useFriendsStore.getState().setSidebarMode("party");
           setChatSidebarOpenSmooth(true);
         }}
       />
@@ -9035,35 +9206,40 @@ export function WatchRoom() {
             showFloatingCapsule ? "" : "bottom-6"
           }`}
         >
-          {partyBrb?.active && (
-            <div
-              dir={isAr ? "rtl" : "ltr"}
-              data-glass-region="true"
-              data-tone="warn"
-              className="ep-notif-card pointer-events-auto flex items-center p-[5px] pe-3 gap-2.5 text-amber-50"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  brbResumedBySelfRef.current = true;
-                  useSyncStore.getState().setPartyBrb(null);
-                  void syncSendPartyBrb({ active: false, durationSecs: 0, countdownSecs: 3 }).catch(() => {});
-                }}
-                className="ep-notif-action ep-press cursor-pointer"
+          {partyBrb?.active && (() => {
+            const canEndBrb =
+              !ctrlLockNow.lockedForLocalUser ||
+              partyBrb.by.trim().toLowerCase() === effectiveUserNow.trim().toLowerCase();
+            return (
+              <div
+                dir={dir}
+                data-glass-region="true"
+                data-tone="warn"
+                className="ep-notif-card pointer-events-auto flex items-center p-[5px] pe-3 gap-2.5 text-amber-50"
               >
-                {isAr ? "عدت" : "I'm Back"}
-              </button>
-              <span
-                aria-hidden="true"
-                className="h-5 w-5 rounded-full bg-amber-400/15 text-amber-200 inline-flex items-center justify-center shrink-0"
-              >
-                <PlayerPauseIcon size={11} />
-              </span>
-              <span className="text-[12.5px] font-medium leading-none whitespace-nowrap">
-                {isAr ? "استراحة" : "Intermission"} · {partyBrb.by} ({formatClock(Math.max(0, Math.ceil((partyBrb.endsAtMs - brbNowMs) / 1000)))})
-              </span>
-            </div>
-          )}
+                {canEndBrb && (
+                  <button
+                    type="button"
+                    onClick={() => void togglePartyBrb()}
+                    className="ep-notif-action ep-press cursor-pointer"
+                  >
+                    {isAr ? "عدت" : "I'm Back"}
+                  </button>
+                )}
+                <span
+                  aria-hidden="true"
+                  className="h-5 w-5 rounded-full bg-amber-400/15 text-amber-200 inline-flex items-center justify-center shrink-0"
+                >
+                  <PlayerPauseIcon size={11} />
+                </span>
+                <span className="text-[12.5px] font-medium leading-none whitespace-nowrap">
+                  {isAr ? "استراحة" : "Intermission"} ·{" "}
+                  {maskPeerDisplayName(partyBrb.by, hideParticipants, isAr, effectiveUserNow)} (
+                  {formatClock(Math.max(0, Math.ceil((partyBrb.endsAtMs - brbNowMs) / 1000)))})
+                </span>
+              </div>
+            );
+          })()}
           {alignPillPresence.mounted && (
             <AlignModePill timelineScale={timelineScale} exiting={alignPillPresence.exiting} />
           )}
@@ -9076,6 +9252,7 @@ export function WatchRoom() {
             peerAvatars={peerAvatars}
             onOpenChat={() => {
               wakeChrome();
+              useFriendsStore.getState().setSidebarMode("party");
               setChatSidebarOpenSmooth(true);
             }}
             onDismiss={dismissPresencePopup}
@@ -9083,18 +9260,41 @@ export function WatchRoom() {
         </div>
       )}
 
-      <SkipIntroOverlay
-        popoverOpen={popover.mounted}
-        lockedForLocalUser={introLockedNow}
-        chromeVisible={showFloatingCapsule}
-      />
-
-      <NextEpisodeOverlay
-        popoverOpen={popover.mounted}
-        lockedForLocalUser={introLockedNow}
-        chromeVisible={showFloatingCapsule}
-        onNextEpisode={handleOutroNextEpisode}
-      />
+      <div
+        style={{
+          bottom: showFloatingCapsule
+            ? `var(--ep-playbar-clearance, ${fullWidthPlayBar ? "124px" : "140px"})`
+            : "24px",
+        }}
+        className={`pointer-events-none absolute ${
+          edgeRailVisible && effectiveEdgeTabMode === "pinned" ? "end-14" : "end-6"
+        } z-40 flex flex-col items-end gap-2 transition-[bottom,inset-inline-end] duration-300`}
+      >
+        <FloatingPollPill
+          inline
+          chatOpen={chatSidebarOpen}
+          popoverOpen={panelOpen}
+          miniMode={miniMode}
+          chromeVisible={showFloatingCapsule}
+          onOpenChat={() => {
+            useFriendsStore.getState().setSidebarMode("party");
+            setChatSidebarOpenSmooth(true);
+          }}
+        />
+        <SkipIntroOverlay
+          inline
+          popoverOpen={popover.mounted}
+          lockedForLocalUser={introLockedNow}
+          chromeVisible={showFloatingCapsule}
+        />
+        <NextEpisodeOverlay
+          inline
+          popoverOpen={popover.mounted}
+          lockedForLocalUser={introLockedNow}
+          chromeVisible={showFloatingCapsule}
+          onNextEpisode={handleOutroNextEpisode}
+        />
+      </div>
 
       <WatchRoomStageSpeakers
         offsetBelowTitleCard={!miniMode && !lobbyStageActive && Boolean(episodeTitleCard)}
@@ -9133,17 +9333,8 @@ export function WatchRoom() {
               effectiveEdgeTabMode === "hover" && !chatResizing ? "w-14" : "pointer-events-none"
             }`}
           >
-            <button
-              type="button"
-              data-glass-region="true"
-              data-open={chatSidebarOpen ? "true" : "false"}
-              aria-expanded={chatSidebarOpen}
-              onClick={() => {
-                setEdgeTabHovered(false);
-                wakeChrome();
-                setChatSidebarOpenSmooth(!chatSidebarOpen);
-              }}
-              aria-label={
+            <GlassHoverTip
+              label={
                 chatSidebarOpen
                   ? isAr
                     ? "إغلاق دردشة الغرفة"
@@ -9152,40 +9343,54 @@ export function WatchRoom() {
                     ? "فتح دردشة الغرفة"
                     : "Open Party Chat"
               }
-              title={
-                chatSidebarOpen
-                  ? isAr
-                    ? "إغلاق دردشة الغرفة (C)"
-                    : "Close Party Chat (C)"
-                  : isAr
-                    ? "فتح دردشة الغرفة (C)"
-                    : "Open Party Chat (C)"
-              }
-              className={`ep-chat-edge-rail pointer-events-auto relative flex flex-col items-center justify-center cursor-pointer ${
-                chatEdgeTabShape === "circle"
-                  ? "ep-chat-edge-rail--circle w-10 h-10 rounded-full mr-3"
-                  : "w-[26px] min-h-[54px] rounded-l-[14px] py-3 px-1"
-              } ${
-                edgeRailVisible
-                  ? "translate-x-0 scale-100 opacity-100"
-                  : "translate-x-[calc(100%+16px)] scale-95 opacity-0 pointer-events-none"
-              }`}
+              detail="C"
+              placement="top"
             >
-              <AppChevronIcon direction="left" size={16} className="text-white/90 shrink-0" />
-              {!chatSidebarOpen && unreadChatCount > 0 ? (
-                <span
-                  className={
-                    chatEdgeTabShape === "circle"
-                      ? "absolute -top-1 -left-1 min-w-[17px] h-[17px] px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm"
-                      : "absolute -top-1.5 -left-1.5 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm"
-                  }
-                >
-                  {unreadChatCount > 9 ? "9+" : unreadChatCount}
-                </span>
-              ) : !chatSidebarOpen ? (
-                <ChatEdgeVoiceDot chatEdgeTabShape={chatEdgeTabShape} />
-              ) : null}
-            </button>
+              <button
+                type="button"
+                data-glass-region="true"
+                data-open={chatSidebarOpen ? "true" : "false"}
+                aria-expanded={chatSidebarOpen}
+                onClick={() => {
+                  setEdgeTabHovered(false);
+                  wakeChrome();
+                  setChatSidebarOpenSmooth(!chatSidebarOpen);
+                }}
+                aria-label={
+                  chatSidebarOpen
+                    ? isAr
+                      ? "إغلاق دردشة الغرفة"
+                      : "Close Party Chat"
+                    : isAr
+                      ? "فتح دردشة الغرفة"
+                      : "Open Party Chat"
+                }
+                className={`ep-chat-edge-rail pointer-events-auto relative flex flex-col items-center justify-center cursor-pointer ${
+                  chatEdgeTabShape === "circle"
+                    ? "ep-chat-edge-rail--circle w-10 h-10 rounded-full mr-3"
+                    : "w-[26px] min-h-[54px] rounded-l-[14px] py-3 px-1"
+                } ${
+                  edgeRailVisible
+                    ? "translate-x-0 scale-100 opacity-100"
+                    : "translate-x-[calc(100%+16px)] scale-95 opacity-0 pointer-events-none"
+                }`}
+              >
+                <AppChevronIcon direction="left" size={16} className="text-white/90 shrink-0" />
+                {!chatSidebarOpen && unreadChatCount > 0 ? (
+                  <span
+                    className={
+                      chatEdgeTabShape === "circle"
+                        ? "absolute -top-1 -left-1 min-w-[17px] h-[17px] px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm"
+                        : "absolute -top-1.5 -left-1.5 min-w-[16px] h-4 px-1 rounded-full bg-accent text-[9.5px] font-semibold text-white flex items-center justify-center num leading-none shadow-sm"
+                    }
+                  >
+                    {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                  </span>
+                ) : !chatSidebarOpen ? (
+                  <ChatEdgeVoiceDot chatEdgeTabShape={chatEdgeTabShape} />
+                ) : null}
+              </button>
+            </GlassHoverTip>
           </div>
         )}
 
@@ -9251,7 +9456,7 @@ export function WatchRoom() {
         onClose={() => setContextMenu(null)}
       />
 
-      {(settingsOpen || shortcutsOpen) && <NotificationStrip belowTitleBar />}
+      {elevateNotificationStrip && <NotificationStrip belowTitleBar />}
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>
           <SettingsModal

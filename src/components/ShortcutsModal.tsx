@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { AppCloseIcon } from "./ui/AppIcons";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import {
   getShortcutCategoryLabel,
   getShortcutLabel,
@@ -32,15 +34,16 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       e.stopPropagation();
       onClose();
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [open, exiting, onClose]);
 
-  if (!mounted) return null;
+  if (!mounted || typeof document === "undefined") return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[90] flex items-center justify-center p-4"
+      dir={dir}
+      className="fixed inset-0 z-[110] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label={isAr ? "اختصارات لوحة المفاتيح" : "Keyboard Shortcuts"}
@@ -67,14 +70,16 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           <h2 className="text-sm font-semibold tracking-tight text-white">
             {isAr ? "اختصارات لوحة المفاتيح" : "Keyboard Shortcuts"}
           </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isAr ? "إغلاق الاختصارات" : "Close shortcuts"}
-            className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-          >
-            <AppCloseIcon size={16} />
-          </button>
+          <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isAr ? "إغلاق الاختصارات" : "Close shortcuts"}
+              className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+            >
+              <AppCloseIcon size={16} />
+            </button>
+          </GlassHoverTip>
         </div>
 
         <div className="ep-menu-scroll px-6 pb-5 pt-1 max-h-[76vh] overflow-y-auto overflow-x-hidden grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
@@ -126,6 +131,7 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
           ))}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

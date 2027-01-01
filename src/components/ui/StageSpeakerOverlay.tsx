@@ -1,4 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { maskPeerDisplayName } from "../../lib/syncController";
+import { useAppStore } from "../../store/useAppStore";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useI18n } from "../../i18n";
 import { AppHeadphonesIcon, AppMicIcon, AppVoiceWaveIcon } from "./AppIcons";
@@ -44,6 +46,7 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
 }: StageSpeakerOverlayProps) {
   const { locale, dir } = useI18n();
   const isAr = locale === "ar";
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const [rendered, setRendered] = useState<AnimatedSpeaker[]>([]);
   const holdTimersRef = useRef<Record<string, number>>({});
   const exitTimersRef = useRef<Record<string, number>>({});
@@ -184,23 +187,44 @@ export const StageSpeakerOverlay = memo(function StageSpeakerOverlay({
           )}
         </div>
       )}
-      {rendered.map((speaker) => (
-        <div
-          key={speaker.key}
-          data-glass-region="true"
-          className={`${
-            speaker.exiting ? "anim-pop-out" : "anim-pop-in"
-          } ep-glass-liquid-pill h-8 ps-[5px] pe-3 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
-        >
-          <ProfileAvatar
-            avatarId={resolvePeerAvatarId(speaker.name, localUsername, localAvatarId, peerAvatars)}
-            size={22}
-            className="shrink-0"
-          />
-          <span className="truncate max-w-[120px]">{speaker.name}</span>
-          <AppVoiceWaveIcon active speaking={!speaker.exiting} size={12} className="shrink-0" />
-        </div>
-      ))}
+      {rendered.map((speaker) => {
+        const displayName = maskPeerDisplayName(
+          speaker.name,
+          hideParticipants,
+          isAr,
+          localUsername,
+        );
+        const speakerAvatar = resolvePeerAvatarId(
+          speaker.name,
+          localUsername,
+          localAvatarId,
+          peerAvatars,
+        );
+        return (
+          <div
+            key={speaker.key}
+            data-glass-region="true"
+            className={`${
+              speaker.exiting ? "anim-pop-out" : "anim-pop-in"
+            } ep-glass-liquid-pill h-8 ps-[5px] pe-3 rounded-full inline-flex items-center gap-2 text-xs font-medium text-white`}
+          >
+            {hideParticipants ? (
+              <span
+                aria-hidden="true"
+                className="h-[22px] w-[22px] rounded-full bg-white/15 shrink-0"
+              />
+            ) : (
+              <ProfileAvatar
+                avatarId={speakerAvatar}
+                size={22}
+                className="shrink-0"
+              />
+            )}
+            <span className="truncate max-w-[120px]">{displayName}</span>
+            <AppVoiceWaveIcon active speaking={!speaker.exiting} size={12} className="shrink-0" />
+          </div>
+        );
+      })}
     </div>
   );
 });

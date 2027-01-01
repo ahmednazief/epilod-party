@@ -1126,7 +1126,34 @@ export function initShowcaseMode(): void {
   }
 
   if (scene === "voice") {
-    const mixParam = new URLSearchParams(window.location.search).get("mix");
+    const params = new URLSearchParams(window.location.search);
+    const mixParam = params.get("mix");
+    const isPoorPing = params.get("poor") === "1";
+    const isMismatchDemo = params.get("mismatch") === "1";
+    if (isMismatchDemo) {
+      useSyncStore.setState((s) => ({
+        participants: s.participants.map((p) => {
+          if (p.username === "Tariq") {
+            return {
+              ...p,
+              fileName:
+                "Harry.Potter.and.the.Order.of.the.Phoenix.2007.1080p.BluRay.x265.10bit.AAC5.1-[YTS.MX].mkv",
+              fileMatch: "differentFile" as const,
+              sourceRelation: "differentMedia" as const,
+            };
+          }
+          if (p.username === "Omar") {
+            return {
+              ...p,
+              fileName: "Breaking.Bad.S05E06.Buyout.1080p.WEB-DL.DDP5.1.H.264-NTb.mkv",
+              fileMatch: "differentFile" as const,
+              sourceRelation: "differentMedia" as const,
+            };
+          }
+          return p;
+        }),
+      }));
+    }
     const isMixed = mixParam === "1";
     const isIdleStage = mixParam === "idle";
     const isVoiceEmpty = mixParam === "0" || isIdleStage;
@@ -1178,11 +1205,11 @@ export function initShowcaseMode(): void {
                 deafened: false,
                 transport: "directWan" as const,
                 relayVia: null,
-                rttMs: 28,
-                lossPct: 0.2,
-                jitterMs: 3.1,
+                rttMs: isPoorPing ? 204 : 28,
+                lossPct: isPoorPing ? 6 : 0.2,
+                jitterMs: isPoorPing ? 18.4 : 3.1,
                 bitrateKbps: 48,
-                qualityBars: 4,
+                qualityBars: isPoorPing ? 1 : 4,
                 healthReason: null,
                 healthFix: null,
               },

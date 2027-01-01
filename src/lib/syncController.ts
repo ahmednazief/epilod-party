@@ -36,6 +36,22 @@ export function resolveEffectiveUsername(
   return configuredUsername;
 }
 
+/**
+ * Masks remote peer usernames when Streamer / Hide Participants mode is enabled.
+ */
+export function maskPeerDisplayName(
+  name: string,
+  hideParticipants: boolean,
+  isAr: boolean,
+  selfUsername?: string | null,
+): string {
+  if (!hideParticipants) return name;
+  if (selfUsername && sameUser(name, selfUsername)) {
+    return isAr ? "أنت" : "You";
+  }
+  return isAr ? "صديق" : "Friend";
+}
+
 function sameUser(a: string | null | undefined, b: string | null | undefined): boolean {
   const left = a?.trim().toLowerCase() ?? "";
   const right = b?.trim().toLowerCase() ?? "";

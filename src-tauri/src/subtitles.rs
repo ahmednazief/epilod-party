@@ -176,6 +176,24 @@ fn percent_encode_component(input: &str) -> String {
     out
 }
 
+fn format_http_status_error(host: &str, status: u16) -> String {
+    match status {
+        429 => {
+            "Subtitle service rate limit reached — please wait a moment and try again.".to_string()
+        }
+        401 | 403 => "Subtitle service rejected authentication — check your OpenSubtitles API key."
+            .to_string(),
+        500..=599 => {
+            format!("Subtitle service ({host}) is temporarily unavailable (HTTP {status}).")
+        }
+        _ => format!("Subtitle service ({host}) returned HTTP {status}."),
+    }
+}
+
+fn should_use_hash_only_search(private_titles: Option<bool>, explicit_query: Option<&str>) -> bool {
+    private_titles.unwrap_or(false) && !explicit_query.map(str::trim).is_some_and(|s| !s.is_empty())
+}
+
 async fn https_request_bytes(
     method: &str,
     start_url: &str,
@@ -273,10 +291,7 @@ async fn https_request_bytes(
         }
 
         if head.status < 200 || head.status >= 300 {
-            return Err(format!(
-                "Subtitle service ({}) returned HTTP {}.",
-                current.host, head.status
-            ));
+            return Err(format_http_status_error(&current.host, head.status));
         }
 
         let raw_headers = String::from_utf8_lossy(&header_buf[..head.body_offset]);
@@ -587,61 +602,86 @@ pub async fn search_online_subtitles_impl(
     req: SubtitleSearchRequest,
     path_opts: LocalPathOptions,
 ) -> Result<SubtitleSearchResultDto, String> {
-    let validated_video: Option<PathBuf> = req
+    let raw_video_path = req
         .video_path
         .as_deref()
         .map(str::trim)
         .filter(|p| !p.is_empty())
-        .and_then(|p| validate_existing_local_file_with_options(p, path_opts).ok());
+        .map(ToString::to_string);
+    let validated_video: Option<PathBuf> = if let Some(vp) = raw_video_path.clone() {
+        tokio::task::spawn_blocking(move || {
+            validate_existing_local_file_with_options(&vp, path_opts).ok()
+        })
+        .await
+        .ok()
+        .flatten()
+    } else {
+        None
+    };
 
     let video_name: Option<String> = validated_video
         .as_ref()
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         .or_else(|| {
-            req.video_path
+            raw_video_path
                 .as_deref()
-                .map(str::trim)
-                .filter(|p| !p.is_empty())
                 .and_then(|p| Path::new(p).file_name())
                 .map(|n| n.to_string_lossy().into_owned())
         });
 
-    let effective_query_src = req
-        .query
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .or_else(|| video_name.clone())
-        .ok_or_else(|| "Enter a movie or show name, or open a video first.".to_string())?;
+    let hash_only_mode = should_use_hash_only_search(req.private_titles, req.query.as_deref());
 
-    let mut parsed = parse_media_filename(&effective_query_src);
-    if parsed.season.is_none() && req.season.is_some() {
-        parsed.season = req.season;
-        parsed.is_series = true;
-    }
-    if parsed.episode.is_none() && req.episode.is_some() {
-        parsed.episode = req.episode;
-        parsed.is_series = true;
-    }
-    // If user typed a series title without SxxExx while watching a specific episode, inherit episode metadata
-    if let Some(ref vname) = video_name {
-        let parsed_video = parse_media_filename(vname);
-        if parsed.season.is_none()
-            && parsed.episode.is_none()
-            && req
-                .query
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some()
-        {
-            parsed.season = parsed_video.season;
-            parsed.episode = parsed_video.episode;
-            parsed.is_series = parsed_video.is_series;
+    let mut parsed = if hash_only_mode {
+        if validated_video.is_none() {
+            return Err("Open a local video file to search privately by file hash.".to_string());
         }
-    }
+        epilod_core::opensubtitles::ParsedMediaQuery {
+            title: String::new(),
+            year: None,
+            season: None,
+            episode: None,
+            is_series: false,
+            direct_imdb_id: None,
+        }
+    } else {
+        let effective_query_src = req
+            .query
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .or_else(|| video_name.clone())
+            .ok_or_else(|| "Enter a movie or show name, or open a video first.".to_string())?;
+
+        let mut p = parse_media_filename(&effective_query_src);
+        if p.season.is_none() && req.season.is_some() {
+            p.season = req.season;
+            p.is_series = true;
+        }
+        if p.episode.is_none() && req.episode.is_some() {
+            p.episode = req.episode;
+            p.is_series = true;
+        }
+        // If user typed a series title without SxxExx while watching a specific episode, inherit episode metadata
+        if let Some(ref vname) = video_name {
+            let parsed_video = parse_media_filename(vname);
+            if p.season.is_none()
+                && p.episode.is_none()
+                && req
+                    .query
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_some()
+            {
+                p.season = parsed_video.season;
+                p.episode = parsed_video.episode;
+                p.is_series = parsed_video.is_series;
+            }
+        }
+        p
+    };
 
     let hash_task = {
         let vp = validated_video.clone();
@@ -658,11 +698,23 @@ pub async fn search_online_subtitles_impl(
         .unwrap_or("auto");
 
     let preferred_langs = parse_preferred_languages(req.languages.as_deref().unwrap_or("all"));
-    let (hash_res, imdb_matches) =
-        tokio::join!(hash_task, resolve_imdb_matches(&parsed, media_hint));
+    let imdb_fut = async {
+        if hash_only_mode {
+            Vec::new()
+        } else {
+            resolve_imdb_matches(&parsed, media_hint).await
+        }
+    };
+    let (hash_res, imdb_matches) = tokio::join!(hash_task, imdb_fut);
     let hash_info = hash_res.ok().flatten();
     let movie_hash = hash_info.as_ref().map(|(h, _)| h.clone());
     let movie_size = hash_info.as_ref().map(|(_, s)| *s);
+
+    let wire_file_name = if req.private_titles.unwrap_or(false) {
+        None
+    } else {
+        video_name.as_deref()
+    };
 
     let mut all_candidates: Vec<SubtitleSearchCandidate> = Vec::new();
     let primary_match = imdb_matches.first().cloned();
@@ -678,12 +730,6 @@ pub async fn search_online_subtitles_impl(
                 .cloned()
         } else {
             None
-        };
-
-        let wire_file_name = if req.private_titles.unwrap_or(false) {
-            None
-        } else {
-            video_name.as_deref()
         };
 
         let p_fut = query_stremio_subtitles_for_match(
@@ -726,7 +772,7 @@ pub async fn search_online_subtitles_impl(
                             parsed.episode,
                             movie_hash.as_deref(),
                             movie_size,
-                            video_name.as_deref(),
+                            wire_file_name,
                             &preferred_langs,
                         )
                         .await,
@@ -756,7 +802,7 @@ pub async fn search_online_subtitles_impl(
                 parsed.episode,
                 movie_hash.as_deref(),
                 movie_size,
-                video_name.as_deref(),
+                wire_file_name,
                 &preferred_langs,
             )
             .await
@@ -774,6 +820,9 @@ pub async fn search_online_subtitles_impl(
     }
 
     let ranked = rank_and_filter_candidates(all_candidates, &preferred_langs);
+    if hash_only_mode {
+        parsed.title.clear();
+    }
     Ok(SubtitleSearchResultDto {
         resolved_title: primary_match.as_ref().map(|m| m.title.clone()),
         resolved_imdb_id: primary_match.as_ref().map(|m| m.imdb_id.clone()),
@@ -844,7 +893,10 @@ pub async fn download_online_subtitle_impl(
         &tag,
     );
     let cached_dest_check = subtitle_cache_dir().join(&cached_name_check);
-    if cached_dest_check.is_file() && fs::metadata(&cached_dest_check).is_ok_and(|m| m.len() > 0) {
+    if tokio::fs::metadata(&cached_dest_check)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() > 0)
+    {
         return Ok(DownloadedSubtitleDto {
             subtitle_path: cached_dest_check.to_string_lossy().into_owned(),
             file_name: req
@@ -966,6 +1018,34 @@ pub async fn auto_fetch_online_subtitle_impl(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_http_status_error_maps_actionable_messages() {
+        assert!(format_http_status_error("api.opensubtitles.com", 429)
+            .to_lowercase()
+            .contains("rate limit"));
+        assert!(format_http_status_error("api.opensubtitles.com", 401)
+            .to_lowercase()
+            .contains("api key"));
+        assert!(format_http_status_error("api.opensubtitles.com", 403)
+            .to_lowercase()
+            .contains("api key"));
+        assert!(format_http_status_error("v3.sg.media-imdb.com", 503)
+            .contains("temporarily unavailable (HTTP 503)"));
+        assert_eq!(
+            format_http_status_error("v3.sg.media-imdb.com", 404),
+            "Subtitle service (v3.sg.media-imdb.com) returned HTTP 404."
+        );
+    }
+
+    #[test]
+    fn test_should_use_hash_only_search_respects_private_titles_and_explicit_query() {
+        assert!(should_use_hash_only_search(Some(true), None));
+        assert!(should_use_hash_only_search(Some(true), Some("   ")));
+        assert!(!should_use_hash_only_search(Some(true), Some("Inception")));
+        assert!(!should_use_hash_only_search(Some(false), None));
+        assert!(!should_use_hash_only_search(None, None));
+    }
 
     #[test]
     fn test_percent_encode_component_preserves_unreserved() {

@@ -63,6 +63,7 @@ export function App() {
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [isClosingProcesses, setIsClosingProcesses] = useState(false);
+  const [isCancelling, setIsCancelling] = useState(false);
   const [runMode, setRunMode] = useState<InstallMode>("install");
 
   const installHandleRef = useRef<RunningInstallHandle | null>(null);
@@ -316,6 +317,12 @@ export function App() {
     telemetry.phase !== "failed" &&
     telemetry.phase !== "cancelled";
 
+  useEffect(() => {
+    if (!isRunning && isCancelling) {
+      setIsCancelling(false);
+    }
+  }, [isRunning, isCancelling]);
+
   const isComplete = telemetry.finished && telemetry.phase === "complete";
   const isErrorOrCancelled =
     telemetry.phase === "failed" || telemetry.phase === "cancelled";
@@ -415,6 +422,12 @@ export function App() {
       await closeRunningProcesses(options.installDir);
       const res = await inspectInstallDir(options.installDir);
       applyInspectionResult(res, false);
+      if (res.runningProcesses.length > 0) {
+        setLaunchError(
+          "Some Epilod Party processes are still running — close them manually and try again.",
+        );
+        return;
+      }
       setTelemetry(
         makeReadyTelemetry(
           options.installDir,
@@ -487,9 +500,12 @@ export function App() {
   };
 
   const handleCancelInstall = async () => {
+    if (isCancelling) return;
+    setIsCancelling(true);
     try {
       await installHandleRef.current?.cancel();
     } catch (err) {
+      setIsCancelling(false);
       setLaunchError(err instanceof Error ? err.message : String(err));
     }
   };
@@ -695,7 +711,24 @@ export function App() {
         data-tauri-drag-region
         className="ep-installer-window flex flex-col justify-between w-full h-full"
       >
-        <WindowChrome leftSlot={topLeftSlot} />
+        <WindowChrome
+          leftSlot={topLeftSlot}
+          closeDisabled={isRunning && isUninstallMode}
+          closeLabel={
+            isRunning
+              ? isUninstallMode
+                ? "Cannot close while uninstalling"
+                : "Cancel setup"
+              : "Close installer"
+          }
+          onClose={
+            isRunning
+              ? isUninstallMode
+                ? undefined
+                : () => void handleCancelInstall()
+              : () => void closeInstallerWindow()
+          }
+        />
 
         <main
           className={`relative z-10 flex flex-1 min-h-0 flex-col items-center px-6 ${
@@ -707,6 +740,7 @@ export function App() {
               mode={effectiveMode}
               isUninstall={isUninstallMode}
               percent={displayPercent}
+              isCancelling={isCancelling}
               onCancel={() => void handleCancelInstall()}
             />
           ) : isComplete ? (

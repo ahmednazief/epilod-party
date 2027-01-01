@@ -1,10 +1,11 @@
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import {
   isUpdateMandatory,
   parseReleaseNotes,
   type AppUpdateStatus,
 } from "../../lib/updater";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
+import { useAppStore } from "../../store/useAppStore";
 import { useUpdaterStore } from "../../store/useUpdaterStore";
 import { useI18n } from "../../i18n";
 import { AppDownloadIcon } from "./AppIcons";
@@ -56,6 +57,7 @@ export function MandatoryUpdateModal() {
   const storeStatus = useUpdaterStore((s) => s.status);
   const progress = useUpdaterStore((s) => s.progress);
   const isDownloading = useUpdaterStore((s) => s.isDownloading);
+  const isPaused = useUpdaterStore((s) => s.isPaused);
   const isApplying = useUpdaterStore((s) => s.isApplying);
   const error = useUpdaterStore((s) => s.error);
   const startDownload = useUpdaterStore((s) => s.startDownload);
@@ -64,10 +66,19 @@ export function MandatoryUpdateModal() {
   const previewMode = isDevPreview();
   const status = previewMode ? PREVIEW_STATUS : storeStatus;
   const open = previewMode || isUpdateMandatory(status);
+  const modalVisible = open && Boolean(status?.availableRelease);
 
-  useModalFocusTrap(open, dialogRef);
+  useModalFocusTrap(modalVisible, dialogRef);
 
-  if (!open || !status?.availableRelease) return null;
+  useEffect(() => {
+    if (!modalVisible) return;
+    useAppStore.getState().incrementOverlayModal();
+    return () => {
+      useAppStore.getState().decrementOverlayModal();
+    };
+  }, [modalVisible]);
+
+  if (!modalVisible || !status?.availableRelease) return null;
 
   const release = status.availableRelease;
   const effectiveSize = status.effectiveSizeBytes ?? release.sizeBytes;
@@ -99,11 +110,12 @@ export function MandatoryUpdateModal() {
   if (isApplying) buttonLabel = isAr ? "جارٍ تثبيت التحديث…" : "Installing update...";
   else if (isDownloading) buttonLabel = isAr ? "جارٍ تنزيل التحديث…" : "Downloading update...";
   else if (isReady) buttonLabel = isAr ? "إعادة التشغيل والتثبيت" : "Restart & Install";
+  else if (isPaused) buttonLabel = isAr ? "استئناف التنزيل" : "Resume Download";
   else if (error) buttonLabel = isAr ? "إعادة المحاولة" : "Try Again";
 
   return (
     <div
-      className="fixed inset-0 z-[140] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[145] flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="ep-mandatory-update-title"
@@ -120,11 +132,11 @@ export function MandatoryUpdateModal() {
       >
         {/* Header */}
         <div className="flex items-center gap-3.5 min-w-0">
-          <div className="h-11 w-11 rounded-2xl bg-violet-500/[0.14] flex items-center justify-center shrink-0">
-            <AppDownloadIcon size={20} className="text-violet-300" />
+          <div className="h-11 w-11 rounded-2xl bg-accent/15 flex items-center justify-center shrink-0">
+            <AppDownloadIcon size={20} className="text-accent-soft" />
           </div>
           <div className="min-w-0">
-            <div className="text-[11px] font-semibold tracking-wide text-violet-300/90">
+            <div className="text-[11px] font-semibold tracking-wide text-accent-soft/90">
               {isAr ? "تحديث إلزامي" : "Required Update"}
             </div>
             <h2
@@ -137,7 +149,7 @@ export function MandatoryUpdateModal() {
         </div>
 
         {/* Copy */}
-        <p className="text-[13px] leading-[1.6] text-white/75">{bodyCopy}</p>
+        <p dir="auto" className="text-[13px] leading-[1.6] text-white/75 rtl:text-right">{bodyCopy}</p>
 
         {/* Version & Size Strip */}
         <div className="rounded-2xl bg-white/[0.045] px-3.5 py-3 flex items-center justify-between gap-3">
@@ -167,14 +179,29 @@ export function MandatoryUpdateModal() {
               >
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-violet-400/80 mt-[7px] shrink-0"
+                  className="h-1.5 w-1.5 rounded-full bg-accent mt-[7px] shrink-0"
                 />
-                <span className="min-w-0">
+                <span dir="auto" className="min-w-0 rtl:text-right">
                   {item.title ? (
                     <>
                       <span className="font-medium text-white/90">{item.title}</span>
-                      {item.body ? ` · ${item.body}` : ""}
+                      {item.segments.length > 0 ? " · " : item.body ? ` · ${item.body}` : ""}
+                      {item.segments.map((seg, si) =>
+                        seg.bold ? (
+                          <strong key={si} className="font-medium text-white/90">{seg.text}</strong>
+                        ) : (
+                          <span key={si}>{seg.text}</span>
+                        ),
+                      )}
                     </>
+                  ) : item.segments.length > 0 ? (
+                    item.segments.map((seg, si) =>
+                      seg.bold ? (
+                        <strong key={si} className="font-medium text-white/90">{seg.text}</strong>
+                      ) : (
+                        <span key={si}>{seg.text}</span>
+                      ),
+                    )
                   ) : (
                     item.body
                   )}
@@ -187,13 +214,20 @@ export function MandatoryUpdateModal() {
         {/* Download Progress */}
         {isDownloading && (
           <div className="space-y-2">
-            <div className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden">
+            <div
+              role="progressbar"
+              aria-valuenow={percent}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-label={isAr ? "تقدّم تنزيل التحديث" : "Update download progress"}
+              className="h-1.5 rounded-full bg-white/[0.08] overflow-hidden"
+            >
               <div
-                className="h-full rounded-full bg-gradient-to-r from-violet-400 to-indigo-400 transition-[width] duration-200"
+                className="h-full rounded-full ep-update-progress-fill transition-[width] duration-200"
                 style={{ width: `${percent}%` }}
               />
             </div>
-            <div className="flex items-center justify-between text-[11.5px] text-white/55 font-mono">
+            <div dir="ltr" className="flex items-center justify-between text-[11.5px] text-white/55 font-mono num">
               <span>{percent}%</span>
               {speedLabel ? <span>{speedLabel}</span> : null}
             </div>

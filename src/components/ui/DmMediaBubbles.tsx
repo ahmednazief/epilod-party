@@ -17,8 +17,10 @@ import {
   AppSpoilerBlurIcon,
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useNotificationStore } from "../../store/useNotificationStore";
 import { useI18n } from "../../i18n";
 
 function useResolvedDmMediaUrl(mediaMeta: DmMediaMeta | null | undefined): {
@@ -101,7 +103,16 @@ export function DmImageBubble({
     if (saving) return;
     setSaving(true);
     try {
-      await saveChatImageToDisk(dataUrl, mediaMeta.mime || "image/webp");
+      const saved = await saveChatImageToDisk(dataUrl, mediaMeta.mime || "image/webp");
+      if (saved) {
+        useNotificationStore
+          .getState()
+          .push("success", isAr ? "تم حفظ الصورة بنجاح" : "Photo saved to disk");
+      }
+    } catch {
+      useNotificationStore
+        .getState()
+        .push("warn", isAr ? "تعذّر حفظ الصورة." : "Could not save photo.");
     } finally {
       setSaving(false);
     }
@@ -139,15 +150,19 @@ export function DmImageBubble({
         </button>
       )}
       {revealed && (
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving}
-          title={isAr ? "حفظ الصورة على الجهاز" : "Save photo to PC"}
-          className="ep-press absolute bottom-1.5 end-1.5 h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 cursor-pointer"
+        <GlassHoverTip
+          label={isAr ? "حفظ الصورة على الجهاز" : "Save photo to PC"}
+          className="absolute bottom-1.5 end-1.5 inline-flex"
         >
-          {saving ? (isAr ? "جارٍ الحفظ…" : "Saving...") : (isAr ? "حفظ" : "Save")}
-        </button>
+          <button
+            type="button"
+            onClick={handleSave}
+            disabled={saving}
+            className="ep-press h-6 px-2 rounded-lg bg-black/75 border border-white/15 text-[10px] font-medium text-white opacity-0 group-hover/img:opacity-100 focus-visible:opacity-100 cursor-pointer"
+          >
+            {saving ? (isAr ? "جارٍ الحفظ…" : "Saving...") : (isAr ? "حفظ" : "Save")}
+          </button>
+        </GlassHoverTip>
       )}
     </div>
   );
@@ -186,6 +201,7 @@ export function DmVoiceNoteBubble({
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [currentSec, setCurrentSec] = useState(0);
   const [playErr, setPlayErr] = useState(false);
   const [ttlExpired, setTtlExpired] = useState(() =>
     Boolean(timestampMs && Date.now() - timestampMs >= VOICE_NOTE_TTL_MS),
@@ -217,6 +233,7 @@ export function DmVoiceNoteBubble({
     audioRef.current = null;
     setPlaying(false);
     setProgress(0);
+    setCurrentSec(0);
     setPlayErr(false);
     if (!dataUrl || ttlExpired) {
       setBlobUrl(null);
@@ -233,6 +250,26 @@ export function DmVoiceNoteBubble({
       if (url) URL.revokeObjectURL(url);
     };
   }, [dataUrl, ttlExpired]);
+
+  useEffect(() => {
+    if (!playing) return;
+    let rafId = 0;
+    const fallbackDurSec = Math.max(0.5, (mediaMeta.durationMs || 3000) / 1000);
+    const tick = () => {
+      const audio = audioRef.current;
+      if (audio) {
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : fallbackDurSec;
+        setProgress(Math.min(1, audio.currentTime / dur));
+        setCurrentSec(audio.currentTime);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playing, mediaMeta.durationMs]);
 
   if (loading && !ttlExpired) {
     return (
@@ -262,11 +299,13 @@ export function DmVoiceNoteBubble({
             ? audio.duration
             : fallbackDurSec;
         setProgress(Math.min(1, audio.currentTime / dur));
+        setCurrentSec(audio.currentTime);
       };
       audio.onended = () => {
         unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setProgress(0);
+        setCurrentSec(0);
       };
       audio.onerror = () => {
         unregisterActiveVoiceNoteAudio(audio);
@@ -307,6 +346,7 @@ export function DmVoiceNoteBubble({
     try {
       audio.currentTime = ratio * dur;
       setProgress(ratio);
+      setCurrentSec(ratio * dur);
     } catch {
       // Ignore seek errors
     }
@@ -317,6 +357,9 @@ export function DmVoiceNoteBubble({
     : [22, 48, 72, 38, 86, 54, 66, 30, 74, 44, 62, 28];
   const sec = Math.max(1, Math.round((mediaMeta.durationMs || 3000) / 1000));
   const durationLabel = `${Math.floor(sec / 60)}:${(sec % 60).toString().padStart(2, "0")}`;
+  const elapsedSecs = Math.min(sec, Math.floor(currentSec));
+  const elapsedLabel = `${Math.floor(elapsedSecs / 60)}:${(elapsedSecs % 60).toString().padStart(2, "0")}`;
+  const shownTime = playing || progress > 0 ? elapsedLabel : durationLabel;
 
   return (
     <div className="flex items-center gap-2.5 min-w-[180px] max-w-[230px] py-0.5">
@@ -336,30 +379,61 @@ export function DmVoiceNoteBubble({
       >
         {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
-      <div
-        dir="ltr"
-        onClick={handleSeek}
-        className="flex-1 flex items-center gap-[2px] h-6 cursor-pointer"
-        title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
+      <GlassHoverTip
+        label={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
+        className="flex flex-1 min-w-0"
       >
-        {playErr ? (
-          <span className="text-[10.5px] text-bad">{isAr ? "فشل التشغيل" : "Playback failed"}</span>
-        ) : (
-          bars.map((v, i) => {
-            const active = i / bars.length <= progress;
-            return (
-              <span
-                key={i}
-                style={{ height: `${Math.max(20, Math.min(100, v))}%` }}
-                className={`w-[3px] rounded-full transition-colors ${
-                  active ? "bg-violet-300" : "bg-white/30"
-                }`}
-              />
-            );
-          })
-        )}
-      </div>
-      <span dir="ltr" className="num text-[10px] font-mono text-secondary shrink-0">{durationLabel}</span>
+        <div
+          dir="ltr"
+          role="slider"
+          tabIndex={0}
+          aria-label={isAr ? "تقديم أو ترجيع الرسالة الصوتية" : "Seek voice note"}
+          aria-valuemin={0}
+          aria-valuemax={sec}
+          aria-valuenow={elapsedSecs}
+          onClick={handleSeek}
+          onKeyDown={(e) => {
+            const audio = ensureAudio();
+            const dur =
+              Number.isFinite(audio.duration) && audio.duration > 0
+                ? audio.duration
+                : Math.max(0.5, (mediaMeta.durationMs || 3000) / 1000);
+            let nextSec: number | null = null;
+            if (e.key === "ArrowRight") nextSec = Math.min(dur, audio.currentTime + 2);
+            else if (e.key === "ArrowLeft") nextSec = Math.max(0, audio.currentTime - 2);
+            else if (e.key === "Home") nextSec = 0;
+            else if (e.key === "End") nextSec = dur;
+            if (nextSec === null) return;
+            e.preventDefault();
+            try {
+              audio.currentTime = nextSec;
+              setProgress(Math.min(1, nextSec / dur));
+              setCurrentSec(nextSec);
+            } catch {
+              // Ignore seek errors
+            }
+          }}
+          className="flex-1 flex items-center gap-[2px] h-6 cursor-pointer focus:outline-none focus-visible:ring-1 focus-visible:ring-accent-soft/60 rounded"
+        >
+          {playErr ? (
+            <span className="text-[10.5px] text-bad">{isAr ? "فشل التشغيل" : "Playback failed"}</span>
+          ) : (
+            bars.map((v, i) => {
+              const active = progress > 0 && i / bars.length < progress;
+              return (
+                <span
+                  key={i}
+                  style={{ height: `${Math.max(20, Math.min(100, v))}%` }}
+                  className={`w-[3px] rounded-full transition-colors ${
+                    active ? "bg-violet-300" : "bg-white/30"
+                  }`}
+                />
+              );
+            })
+          )}
+        </div>
+      </GlassHoverTip>
+      <span dir="ltr" className="num text-[10px] font-mono text-secondary shrink-0">{shownTime}</span>
     </div>
   );
 }

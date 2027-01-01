@@ -709,6 +709,16 @@ mod windows_app {
             .plugin(tauri_plugin_dialog::init())
             .manage(InstallerState::default())
             .manage(launch_ctx)
+            .on_window_event(|window, event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if let Some(state) = window.try_state::<InstallerState>() {
+                        if state.running.lock().map(|g| *g).unwrap_or(false) {
+                            api.prevent_close();
+                            state.cancel_flag.store(true, Ordering::SeqCst);
+                        }
+                    }
+                }
+            })
             .setup(|app| {
                 if let Some(win) = app.get_webview_window("main") {
                     let _ = win.set_background_color(Some(tauri::window::Color(12, 13, 17, 255)));

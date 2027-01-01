@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { playSoundCue } from "../../lib/soundEffects";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { useAppStore } from "../../store/useAppStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { useI18n } from "../../i18n";
@@ -27,6 +28,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
 }: TopFriendsPillProps) {
   const { dir, locale, t } = useI18n();
   const isAr = locale === "ar";
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const friends = useFriendsStore((s) => s.friends);
   const incomingRequests = useFriendsStore((s) => s.incomingRequests);
   const incomingRequestsCount = incomingRequests.length;
@@ -96,7 +98,11 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   const unreadTone = unreadDmCount > 0 ? "dm" : incomingRequestsCount > 0 ? "request" : "none";
 
   const canShowHoverCard =
-    variant === "home" && !isOpen && (onlineCount > 0 || hasUnread) && typeof document !== "undefined";
+    variant === "home" &&
+    !hideParticipants &&
+    !isOpen &&
+    (onlineCount > 0 || hasUnread) &&
+    typeof document !== "undefined";
 
   useEffect(() => {
     const prev = prevBadgeRef.current;
@@ -183,9 +189,11 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   );
 
   const isHome = variant === "home";
-  const showHomeAvatarStack = isHome && stackFriends.length > 0;
-  const showHomeRequestsOnly = isHome && stackFriends.length === 0 && hasUnread;
-  const showHomeTextIdle = isHome && stackFriends.length === 0 && !hasUnread;
+  const showHomeAvatarStack = isHome && !hideParticipants && stackFriends.length > 0;
+  const showHomeRequestsOnly =
+    isHome && ((hideParticipants && hasUnread) || (stackFriends.length === 0 && hasUnread));
+  const showHomeTextIdle =
+    isHome && ((hideParticipants && !hasUnread) || (stackFriends.length === 0 && !hasUnread));
   const useGlassPill = isHome || glassControls || isOpen;
   const badgeText = badgeCount > 9 ? "9+" : String(badgeCount);
 
@@ -463,9 +471,22 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                     }}
                     className="w-full py-1 text-center text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
                   >
-                    {isAr
-                      ? `+${unreadFriends.length - unreadPreviewFriends.length} محادثات غير مقروءة أخرى`
-                      : `+${unreadFriends.length - unreadPreviewFriends.length} more unread`}
+                    {formatPlural(
+                      locale,
+                      unreadFriends.length - unreadPreviewFriends.length,
+                      isAr
+                        ? {
+                            one: "+1 محادثة غير مقروءة أخرى",
+                            two: "+2 محادثتان غير مقروءتين",
+                            few: "+{count} محادثات غير مقروءة أخرى",
+                            many: "+{count} محادثة غير مقروءة أخرى",
+                            other: "+{count} محادثة غير مقروءة أخرى",
+                          }
+                        : {
+                            one: "+{count} more unread",
+                            other: "+{count} more unread",
+                          },
+                    )}
                   </button>
                 )}
               </div>
@@ -605,9 +626,22 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                     }}
                     className="w-full py-1 text-center text-[10.5px] font-medium text-secondary hover:text-white cursor-pointer"
                   >
-                    {isAr
-                      ? `+${onlineOnlyPreviewFriends.length - shownOnlineFriends.length} متصلون آخرون`
-                      : `+${onlineOnlyPreviewFriends.length - shownOnlineFriends.length} more online`}
+                    {formatPlural(
+                      locale,
+                      onlineOnlyPreviewFriends.length - shownOnlineFriends.length,
+                      isAr
+                        ? {
+                            one: "+1 متصل آخر",
+                            two: "+2 متصلان آخران",
+                            few: "+{count} متصلين آخرين",
+                            many: "+{count} متصلاً آخر",
+                            other: "+{count} متصل آخر",
+                          }
+                        : {
+                            one: "+{count} more online",
+                            other: "+{count} more online",
+                          },
+                    )}
                   </button>
                 )}
               </div>

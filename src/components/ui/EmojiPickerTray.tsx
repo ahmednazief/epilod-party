@@ -8,6 +8,7 @@ import {
 import { useAppStore } from "../../store/useAppStore";
 import { useI18n } from "../../i18n";
 import { AppCloseIcon, AppSearchIcon } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { SegmentedTabs } from "./SegmentedTabs";
 
 export interface EmojiPickerTrayProps {
@@ -102,19 +103,29 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
           type="text"
           dir="auto"
           value={query}
+          aria-label={isAr ? "ابحث عن إيموجي" : "Search emoji"}
           onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && query.trim().length > 0) {
+              e.preventDefault();
+              e.stopPropagation();
+              setQuery("");
+            }
+          }}
           placeholder={isAr ? "ابحث عن إيموجي…" : "Search emoji…"}
           className="w-full bg-transparent text-[11.5px] text-white placeholder:text-muted focus:outline-none"
         />
         {query && (
-          <button
-            type="button"
-            onClick={() => setQuery("")}
-            aria-label={isAr ? "مسح البحث" : "Clear emoji search"}
-            className="text-muted hover:text-white cursor-pointer"
-          >
-            <AppCloseIcon size={11} />
-          </button>
+          <GlassHoverTip label={isAr ? "مسح البحث" : "Clear search"}>
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              aria-label={isAr ? "مسح البحث" : "Clear emoji search"}
+              className="text-muted hover:text-white cursor-pointer"
+            >
+              <AppCloseIcon size={11} />
+            </button>
+          </GlassHoverTip>
         )}
       </div>
       <SegmentedTabs
@@ -139,16 +150,16 @@ export const EmojiPickerTray = memo(function EmojiPickerTray({
         {filteredItems.length > 0 ? (
           <div className="grid grid-cols-8 gap-1">
             {filteredItems.map((item) => (
-              <button
-                key={item.emoji}
-                type="button"
-                title={item.name}
-                aria-label={item.name}
-                onClick={() => onSelectEmoji(item.emoji)}
-                className="ep-reaction-tile h-8 w-full rounded-lg flex items-center justify-center text-[17px] leading-none cursor-pointer"
-              >
-                {item.emoji}
-              </button>
+              <GlassHoverTip key={item.emoji} label={item.name} className="inline-flex w-full">
+                <button
+                  type="button"
+                  aria-label={item.name}
+                  onClick={() => onSelectEmoji(item.emoji)}
+                  className="ep-reaction-tile h-8 w-full rounded-lg flex items-center justify-center text-[17px] leading-none cursor-pointer"
+                >
+                  {item.emoji}
+                </button>
+              </GlassHoverTip>
             ))}
           </div>
         ) : (

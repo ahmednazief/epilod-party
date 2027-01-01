@@ -83,7 +83,7 @@ const timerMeta = new Map<number, { remainingMs: number; startedAt: number }>();
 
 function sanitizeNotificationMessage(raw: string): string {
   const cleaned = String(raw ?? "")
-    .replace(/^(?:Error|Invoke error|Uncaught Error|IPC error):\s*/i, "")
+    .replace(/^(?:TypeError|Error|Invoke error|Uncaught Error|IPC error):\s*/i, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) {
@@ -91,7 +91,7 @@ function sanitizeNotificationMessage(raw: string): string {
       ? "حدث خطأ غير متوقع."
       : "Something went wrong.";
   }
-  return cleaned.length > 140 ? `${cleaned.slice(0, 137)}…` : cleaned;
+  return cleaned.length > 220 ? `${cleaned.slice(0, 217)}…` : cleaned;
 }
 
 function clearTimer(id: number): void {

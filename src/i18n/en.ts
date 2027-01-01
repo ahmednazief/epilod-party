@@ -257,7 +257,7 @@ export const en = {
   "tray.quit": "Quit Epilod Party",
 
   // Common backend errors
-  "err.generic": "Something went wrong.",
+  "err.generic": "Couldn't complete that. Please try again.",
   "err.badPassword": "Incorrect room password.",
   "err.roomLocked": "This room is currently locked by the host.",
   "err.kicked": "You were removed from this room by the host.",

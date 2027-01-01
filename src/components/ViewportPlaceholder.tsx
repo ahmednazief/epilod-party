@@ -1,8 +1,10 @@
-import { AppAlertIcon, AppFolderIcon, AppStreamBroadcastIcon } from "./ui/AppIcons";
+import { AppAlertIcon, AppFolderIcon, AppResetIcon, AppStreamBroadcastIcon } from "./ui/AppIcons";
 import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { Button } from "./ui/Button";
 import { LogoMark } from "./ui/LogoMark";
 import { formatReadableMediaName } from "../lib/fileMismatch";
+import { maskPeerDisplayName } from "../lib/syncController";
+import { useAppStore } from "../store/useAppStore";
 import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { useI18n } from "../i18n";
 
@@ -39,6 +41,10 @@ export function ViewportPlaceholder({
 }: ViewportPlaceholderProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const displayStreamHost = activeStreamHost
+    ? maskPeerDisplayName(activeStreamHost, hideParticipants, isAr)
+    : null;
   const reqState = useStreamRequestState();
   if (loaded && !playerError) return null;
   if (isLoading && !playerError && !isDragActive) return null;
@@ -62,12 +68,12 @@ export function ViewportPlaceholder({
           data-glass-region="true"
           className={`ep-glass-error anim-fade-slide-up relative z-10 max-w-md w-full rounded-[24px] p-7 text-center flex flex-col items-center gap-3.5 transition-[translate,scale,transform] duration-200 ${offsetClass}`}
         >
-          <div className="ep-error-badge h-11 w-11 rounded-full text-rose-300 flex items-center justify-center">
-            <AppAlertIcon variant="warn" size={20} />
+          <div className="ep-error-badge h-12 w-12 rounded-2xl text-rose-200 flex items-center justify-center">
+            <AppAlertIcon variant="error" size={24} />
           </div>
           <div className="space-y-1.5">
-            <h3 className="text-sm font-medium text-white">
-              {isAr ? "مشكلة في مشغل الفيديو" : "Playback Engine Issue"}
+            <h3 className="text-[15px] font-semibold tracking-tight text-white">
+              {isAr ? "تعذّر تشغيل الفيديو" : "Couldn't play this video"}
             </h3>
             <p className="text-xs text-secondary leading-relaxed">{playerError}</p>
           </div>
@@ -85,7 +91,8 @@ export function ViewportPlaceholder({
                 className="w-full justify-center"
                 onClick={onRetryPlayer}
               >
-                {isAr ? "إعادة المحاولة" : "Retry Player"}
+                <AppResetIcon clockwise size={13.5} />
+                <span>{isAr ? "إعادة المحاولة" : "Try Again"}</span>
               </Button>
             )}
             <Button
@@ -94,7 +101,8 @@ export function ViewportPlaceholder({
               className={onRetryPlayer ? "w-full justify-center" : ""}
               onClick={onChooseFile}
             >
-              {isAr ? "اختيار ملف آخر" : "Choose Another File"}
+              <OpenMediaIcon bare size={14} />
+              <span>{isAr ? "اختيار ملف آخر" : "Choose Another File"}</span>
             </Button>
           </div>
         </div>
@@ -131,19 +139,19 @@ export function ViewportPlaceholder({
                 activeStreamMedia && activeStreamHost && !isDragActive ? "truncate" : ""
               }`}
             >
-              {activeStreamMedia && activeStreamHost && !isDragActive
+              {activeStreamMedia && displayStreamHost && !isDragActive
                 ? isAr ? (
                     <>
                       بث من{" "}
                       <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
-                        {activeStreamHost}
+                        {displayStreamHost}
                       </span>
                     </>
                   ) : (
                     <>
                       Shared by{" "}
                       <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/85">
-                        {activeStreamHost}
+                        {displayStreamHost}
                       </span>
                     </>
                   )

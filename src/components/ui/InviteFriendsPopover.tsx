@@ -21,6 +21,7 @@ import {
   AppFriendsHubIcon,
   AppInviteFriendsIcon,
   AppPaperPlaneInviteIcon,
+  AppSearchIcon,
   AppUserAddIcon,
 } from "./AppIcons";
 import { GlassHoverTip } from "./GlassHoverTip";
@@ -84,8 +85,13 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
 
   const [coords, setCoords] = useState<PopoverCoords | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const boxRef = useRef<HTMLDivElement | null>(null);
   const linkTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open) setSearchQuery("");
+  }, [open]);
 
   useEffect(() => {
     return () => {
@@ -239,13 +245,22 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
     }
 
     return Array.from(merged.values()).sort((a, b) => {
+      const aHere = presentNames.has(a.username.trim().toLowerCase());
+      const bHere = presentNames.has(b.username.trim().toLowerCase());
+      if (aHere !== bHere) return aHere ? 1 : -1;
       if (a.isFriend !== b.isFriend) return a.isFriend ? -1 : 1;
       const aOnline = a.online ? 1 : 0;
       const bOnline = b.online ? 1 : 0;
       if (aOnline !== bOnline) return bOnline - aOnline;
       return b.lastSeenAt - a.lastSeenAt;
     });
-  }, [confirmedFriends, watchers, onlineMap]);
+  }, [confirmedFriends, watchers, onlineMap, presentNames]);
+
+  const filteredWatchers = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return sortedWatchers;
+    return sortedWatchers.filter((w) => w.username.toLowerCase().includes(q));
+  }, [sortedWatchers, searchQuery]);
 
   const handleCopyInviteLink = async () => {
     const link = formatInviteLink(roomCode, literalRoom, serverEndpoint);
@@ -337,8 +352,37 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
           </p>
         </div>
       ) : (
-        <div className="ep-menu-scroll max-h-[240px] overflow-y-auto overflow-x-hidden space-y-1 pr-0.5">
-          {sortedWatchers.map((watcher) => {
+        <>
+          {sortedWatchers.length > 6 && (
+            <div className="flex items-center gap-2 h-8 px-2.5 rounded-xl bg-white/[0.05]">
+              <AppSearchIcon size={12} className="text-muted shrink-0" />
+              <input
+                type="text"
+                dir="auto"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={isAr ? "بحث…" : "Search…"}
+                aria-label={isAr ? "بحث عن صديق" : "Search watchers"}
+                className="flex-1 min-w-0 bg-transparent text-[11.5px] text-white placeholder:text-muted/70 focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label={isAr ? "مسح البحث" : "Clear search"}
+                  className="text-muted hover:text-white cursor-pointer"
+                >
+                  <AppCloseIcon size={10} />
+                </button>
+              )}
+            </div>
+          )}
+          <div className="ep-menu-scroll max-h-[240px] overflow-y-auto overflow-x-hidden space-y-1 pe-0.5">
+          {filteredWatchers.length === 0 ? (
+            <p className="py-4 text-center text-[11px] text-muted">
+              {isAr ? "لا توجد نتائج مطابقة" : "No matching watchers"}
+            </p>
+          ) : filteredWatchers.map((watcher) => {
             const isOnline = watcher.online;
             const sendState = sendStateByWatcher[watcher.watcherId] ?? "idle";
             const alreadyHere = presentNames.has(watcher.username.trim().toLowerCase());
@@ -377,14 +421,14 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
                     />
                     <span
                       aria-hidden="true"
-                      className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0e0e18] ${
+                      className={`absolute -bottom-0.5 -end-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#0e0e18] ${
                         isOnline ? "bg-ok" : "bg-white/25"
                       }`}
                     />
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1 min-w-0">
-                      <span className="text-[12px] font-medium text-white/95 truncate leading-tight">
+                      <span dir="auto" className="text-[12px] font-medium text-white/95 truncate leading-tight">
                         {watcher.username}
                       </span>
                       {watcher.isFriend && (
@@ -507,6 +551,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
             );
           })}
         </div>
+        </>
       )}
 
       <div className="pt-1 flex items-center justify-between gap-2 px-0.5">

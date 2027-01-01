@@ -3870,6 +3870,7 @@ export function renderAdminDashboardJs() {
     broadcastDraftSeverity: "info",
     broadcastDraftHours: 24,
     broadcastBusy: false,
+    broadcastConfirmEnd: false,
     ipBansDrawerOpen: false,
     ipBansList: [],
     ipBanDraftInput: "",
@@ -3882,6 +3883,7 @@ export function renderAdminDashboardJs() {
     bugsData: null,
     bugsStatusFilter: "open",
     bugsExpandedId: null,
+    bugConfirmDeleteId: null,
     quotaData: null,
     quotaDailyHours: 2,
     team: null,
@@ -4699,9 +4701,15 @@ export function renderAdminDashboardJs() {
             el("span", { style: { fontSize: "11.5px", color: "#8A8A98" }, text: active.expiresAtMs ? "Ends " + new Date(active.expiresAtMs).toLocaleString() : "Active" }),
             el("button", {
               type: "button",
-              className: "ep-btn-inline-reset is-confirm",
+              className: "ep-btn-inline-reset" + (state.broadcastConfirmEnd ? " is-confirm" : ""),
               disabled: busy,
               onClick: async () => {
+                if (!state.broadcastConfirmEnd) {
+                  state.broadcastConfirmEnd = true;
+                  render();
+                  return;
+                }
+                state.broadcastConfirmEnd = false;
                 state.broadcastBusy = true;
                 render();
                 const res = await apiFetch("/admin/api/broadcasts/" + encodeURIComponent(active.id), { method: "DELETE" });
@@ -4715,7 +4723,7 @@ export function renderAdminDashboardJs() {
                 }
                 render();
               },
-            }, "End"),
+            }, state.broadcastConfirmEnd ? "Confirm End?" : "End"),
           ]),
         ])
       : null;
@@ -4737,7 +4745,7 @@ export function renderAdminDashboardJs() {
           el("h2", { style: { margin: 0, fontSize: "17px", fontWeight: "650", color: "#FFFFFF", letterSpacing: "-0.01em" }, text: "Global Broadcast" }),
           el("p", { style: { margin: "3px 0 0", fontSize: "12.5px", color: "#8E8E9B" }, text: "Reaches all online and incoming watchers" }),
         ]),
-        el("button", { type: "button", className: "ep-drawer-close", "aria-label": "Close broadcast drawer", onClick: () => { state.broadcastDrawerOpen = false; render(); } }, [
+        el("button", { type: "button", className: "ep-drawer-close", "aria-label": "Close broadcast drawer", onClick: () => { state.broadcastDrawerOpen = false; state.broadcastConfirmEnd = false; render(); } }, [
           makeSvg(14, [{ d: "M6 6L18 18M18 6L6 18", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" }]),
         ]),
       ]),
@@ -5194,12 +5202,24 @@ export function renderAdminDashboardJs() {
   }
 
   async function apiFetch(path, opts) {
-    const res = await fetch(path, {
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json", ...(opts && opts.headers) },
-      ...opts,
-    });
+    let res;
+    try {
+      res = await fetch(path, {
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", ...(opts && opts.headers) },
+        ...opts,
+      });
+    } catch {
+      return {
+        status: 0,
+        data: { ok: false, error: "Network error — check your connection and try again." },
+      };
+    }
     const data = await res.json().catch(() => ({ ok: false, error: "Invalid server response" }));
+    if (res.status === 401 && path !== "/admin/api/login" && path !== "/admin/api/me" && state.user) {
+      state.user = null;
+      render();
+    }
     return { status: res.status, data };
   }
 
@@ -6733,31 +6753,57 @@ export function renderAdminDashboardJs() {
                   type: "button",
                   className: "ep-btn-glass ep-press",
                   text: item.status === "resolved" ? "Reopen" : "Resolve",
-                  onClick: async () => {
+                  onClick: async (e) => {
+                    e.stopPropagation();
                     const next = item.status === "resolved" ? "open" : "resolved";
-                    await apiFetch("/admin/api/bugs/" + encodeURIComponent(item.id), {
+                    const res = await apiFetch("/admin/api/bugs/" + encodeURIComponent(item.id), {
                       method: "PATCH",
                       body: JSON.stringify({ status: next }),
                     });
-                    await loadActiveData(false);
+                    if (res.data?.ok) {
+                      showToast(next === "resolved" ? "Bug marked resolved" : "Bug reopened", "ok");
+                      await loadActiveData(false);
+                    } else {
+                      showToast(res.data?.error || "Could not update bug status", "bad");
+                    }
                   },
                 }),
-                el("button", {
-                  type: "button",
-                  className: "ep-btn-ghost-danger ep-press",
-                  text: "Delete",
-                  onClick: async () => {
-                    await apiFetch("/admin/api/bugs/" + encodeURIComponent(item.id), { method: "DELETE" });
-                    await loadActiveData(false);
-                  },
-                }),
+                (() => {
+                  const isConfirmDel = state.bugConfirmDeleteId === item.id;
+                  return el("button", {
+                    type: "button",
+                    className: "ep-btn-ghost-danger ep-press" + (isConfirmDel ? " is-confirm" : ""),
+                    text: isConfirmDel ? "Confirm?" : "Delete",
+                    onClick: async (e) => {
+                      e.stopPropagation();
+                      if (!isConfirmDel) {
+                        state.bugConfirmDeleteId = item.id;
+                        render();
+                        return;
+                      }
+                      state.bugConfirmDeleteId = null;
+                      const res = await apiFetch("/admin/api/bugs/" + encodeURIComponent(item.id), { method: "DELETE" });
+                      if (res.data?.ok) {
+                        showToast("Bug report deleted", "ok");
+                        await loadActiveData(false);
+                      } else {
+                        showToast(res.data?.error || "Delete failed", "bad");
+                        render();
+                      }
+                    },
+                  });
+                })(),
               ),
             ),
           ) : null;
 
           return el("div", {
             className: "ep-grouped-row is-tap" + (isExp ? " is-expanded" : ""),
-            onClick: () => { state.bugsExpandedId = isExp ? null : item.id; render(); },
+            onClick: () => {
+              state.bugConfirmDeleteId = null;
+              state.bugsExpandedId = isExp ? null : item.id;
+              render();
+            },
           }, top, detail);
         }));
 
@@ -7385,6 +7431,8 @@ export function renderAdminDashboardJs() {
     state.tab = nextTab;
     state.removeConfirmEmail = null;
     state.logoutAllConfirm = false;
+    state.bugConfirmDeleteId = null;
+    state.broadcastConfirmEnd = false;
     if (window.location.hash !== "#" + nextTab) {
       window.location.hash = nextTab;
     }

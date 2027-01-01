@@ -15,6 +15,7 @@ import {
   AppPlaybackCategoryIcon,
   AppProfileCategoryIcon,
   AppResetIcon,
+  AppSearchIcon,
   AppSlidersIcon,
   AppSpeakerVolumeIcon,
   AppStorageCategoryIcon,
@@ -92,8 +93,18 @@ import {
 } from "../store/useAppStore";
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { getLocale, useI18n, switchLocaleWithTransition, type TranslationKey } from "../i18n";
+import { formatPlural } from "../i18n/plural";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
+import { searchSettings, type SettingsSearchItem } from "../lib/settingsSearchIndex";
+import { FALLBACK_APP_VERSION } from "../lib/appVersion";
+import { maskPeerDisplayName } from "../lib/syncController";
+import { requestConfirm } from "../store/useConfirmStore";
+import {
+  clearGrantedWebviewPermissions,
+  getGrantedWebviewPermissionsCount,
+} from "./ui/WebviewPermissionModal";
 import { useNotificationStore } from "../store/useNotificationStore";
+import { useConfirmStore } from "../store/useConfirmStore";
 import { useNotificationPrefsStore } from "../store/useNotificationPrefsStore";
 import { formatUserError } from "../lib/errors";
 import { buildRatingsExportJson } from "../lib/ratingsExport";
@@ -208,6 +219,7 @@ function InfoTipDot({ tip }: { tip: string }) {
 }
 
 function ComfortSwitchRow({
+  settingId,
   title,
   description,
   tip,
@@ -215,6 +227,7 @@ function ComfortSwitchRow({
   onChange,
   flush = false,
 }: {
+  settingId?: string;
   title: string;
   description?: string;
   tip?: string;
@@ -225,6 +238,7 @@ function ComfortSwitchRow({
   return (
     <button
       type="button"
+      data-setting-id={settingId}
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
@@ -394,6 +408,7 @@ function SettingsModalContent({
   const commitUsername = useAppStore((s) => s.commitUsername);
   const setAvatarId = useAppStore((s) => s.setAvatarId);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
+  const [openStudioSeq, setOpenStudioSeq] = useState(0);
   const [telemetryEnabled, setTelemetryEnabledState] = useState<boolean>(() => isTelemetryEnabled());
   const setServerEndpoint = useAppStore((s) => s.setServerEndpoint);
   const setServerPassword = useAppStore((s) => s.setServerPassword);
@@ -510,6 +525,7 @@ function SettingsModalContent({
   const voiceNoisyRoomMode = useVoiceStore((s) => s.noisyRoomMode);
   const voiceDuckingMode = useVoiceStore((s) => s.duckingMode);
   const voiceEchoGuard = useVoiceStore((s) => s.echoGuardEnabled);
+  const voiceAecEnabled = useVoiceStore((s) => s.aecEnabled);
   const voiceEngineMode = useVoiceStore((s) => s.engineMode);
   const voiceUseWindowsCommAec = useVoiceStore((s) => s.useWindowsCommAec);
   const voiceAllowRelayForOthers = useVoiceStore((s) => s.allowRelayForOthers);
@@ -539,6 +555,8 @@ function SettingsModalContent({
   );
   const [voiceDiag, setVoiceDiag] = useState<VoiceDiagnosticsDto | null>(null);
   const [voiceAdvancedOpen, setVoiceAdvancedOpen] = useState(false);
+  const [voiceDevicesRefreshing, setVoiceDevicesRefreshing] = useState(false);
+  const voiceRefreshTimerRef = useRef<number | null>(null);
   const [storageStats, setStorageStats] = useState<StorageStats | null>(null);
   const [chatHistoryRooms, setChatHistoryRooms] = useState<ChatRoomStorageInfo[]>([]);
   const [confirmClearAllChats, setConfirmClearAllChats] = useState(false);
@@ -588,6 +606,7 @@ function SettingsModalContent({
 
   useEffect(() => {
     if (open && tab === "storage") {
+      setGrantedWebviewPermCount(getGrantedWebviewPermissionsCount());
       void refreshStorageStats();
     } else if (!open) {
       setPendingRestore(null);
@@ -608,13 +627,108 @@ function SettingsModalContent({
     }
   }, [tab]);
   const prevNavTabRef = useRef<SettingsTab>(tab);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [activeSearchIdx, setActiveSearchIdx] = useState(0);
+  const [grantedWebviewPermCount, setGrantedWebviewPermCount] = useState(() =>
+    getGrantedWebviewPermissionsCount(),
+  );
+  const [pendingHighlightId, setPendingHighlightId] = useState<string | null>(null);
+  const searchResults = useMemo(() => searchSettings(searchQuery), [searchQuery]);
+  const isSearching = searchQuery.trim().length > 0;
+  const selectSearchResult = useCallback(
+    (item: SettingsSearchItem) => {
+      if (item.tab === "server" || item.tab === "logs") {
+        setAdvancedOpen(true);
+      }
+      if (
+        item.id === "voice-echo" ||
+        item.id === "voice-hw-aec" ||
+        item.id === "voice-p2p-relay" ||
+        item.id === "voice-data-saver"
+      ) {
+        setVoiceAdvancedOpen(true);
+      }
+      if (item.id === "opensubtitles-key") {
+        setPlaybackAdvancedOpen(true);
+      }
+      if (avatarStudioOpen) {
+        setAvatarStudioOpen(false);
+      }
+      setTab(item.tab);
+      setSearchQuery("");
+      setActiveSearchIdx(0);
+      setPendingHighlightId(item.id);
+    },
+    [avatarStudioOpen],
+  );
+  useEffect(() => {
+    setActiveSearchIdx(0);
+  }, [searchQuery]);
   const [navIndicator, setNavIndicator] = useState<{ top: number; height: number; visible: boolean }>({
     top: 0,
     height: 0,
     visible: false,
   });
   const [navMorphing, setNavMorphing] = useState(false);
-  useModalFocusTrap(open && !exiting, modalSheetRef);
+  useModalFocusTrap(open && !exiting && !discordGuideOpen && !avatarStudioOpen, modalSheetRef);
+
+  useEffect(() => {
+    if (!open) {
+      setSearchQuery("");
+      setPendingHighlightId(null);
+      setAvatarStudioOpen(false);
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (avatarStudioOpen || discordGuideOpen || useConfirmStore.getState().pending !== null) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyF") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (e.key === "Escape" && searchQuery.trim().length > 0) {
+        e.preventDefault();
+        e.stopPropagation();
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [open, searchQuery, avatarStudioOpen, discordGuideOpen]);
+
+  useEffect(() => {
+    if (!pendingHighlightId) return;
+    const targetId = pendingHighlightId;
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    let clearTimer: number | null = null;
+    const highlightTarget = (isRetry: boolean) => {
+      if (cancelled) return;
+      const container = contentScrollRef.current;
+      const target = container?.querySelector<HTMLElement>(`[data-setting-id="${targetId}"]`);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.classList.remove("ep-setting-highlight");
+        void target.offsetWidth;
+        target.classList.add("ep-setting-highlight");
+        clearTimer = window.setTimeout(() => target.classList.remove("ep-setting-highlight"), 1400);
+        setPendingHighlightId(null);
+      } else if (!isRetry) {
+        retryTimer = window.setTimeout(() => highlightTarget(true), 220);
+      } else {
+        setPendingHighlightId(null);
+      }
+    };
+    const timer = window.setTimeout(() => highlightTarget(false), 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+      if (clearTimer !== null) window.clearTimeout(clearTimer);
+    };
+  }, [pendingHighlightId, tab]);
 
   useLayoutEffect(() => {
     const wrap = navTrackRef.current;
@@ -804,6 +918,9 @@ function SettingsModalContent({
 
   useEffect(() => {
     return () => {
+      if (voiceRefreshTimerRef.current !== null) {
+        window.clearTimeout(voiceRefreshTimerRef.current);
+      }
       if (wasVoiceTabOpenRef.current) {
         wasVoiceTabOpenRef.current = false;
         if (releaseMicMonitorSurface() === 0) {
@@ -877,7 +994,7 @@ function SettingsModalContent({
   }, [capturingBind, voiceHotkeyScope, updateVoiceConfig]);
 
   useEffect(() => {
-    if (!open || exiting || capturingBind) return;
+    if (!open || exiting || capturingBind || discordGuideOpen || avatarStudioOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
       if (useAppStore.getState().shortcutsOpen) return;
@@ -888,7 +1005,7 @@ function SettingsModalContent({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, exiting, capturingBind, onClose]);
+  }, [open, exiting, capturingBind, discordGuideOpen, avatarStudioOpen, onClose]);
 
   const loadLogs = async () => {
     setLogsLoading(true);
@@ -918,7 +1035,6 @@ function SettingsModalContent({
     setServerPassword(passwordDraft);
     onApplyServerConfig?.(CLOUD_ENDPOINT, passwordDraft);
     pushNote("success", isAr ? "تم تحديث كلمة سر الغرفة." : "Room password updated.");
-    onClose();
   };
 
   const availability = updateStatus?.availability ?? "upToDate";
@@ -953,7 +1069,11 @@ function SettingsModalContent({
         tabIndex={-1}
         className={`ep-glass-sheet ep-settings-sheet ${
           exiting ? "anim-modal-out" : "anim-modal-in"
-        } relative z-10 w-full max-w-[696px] h-[548px] max-h-[86vh] rounded-[28px] overflow-hidden grid grid-cols-12 focus:outline-none`}
+        } ${
+          !exiting && (avatarStudioOpen || discordGuideOpen)
+            ? "scale-[0.985] opacity-75"
+            : ""
+        } transition-[transform,opacity] duration-250 ease-out relative z-10 w-full max-w-[696px] h-[548px] max-h-[86vh] rounded-[28px] overflow-hidden grid grid-cols-12 focus:outline-none`}
       >
         {/* Left Navigation Rail — clean smoked-obsidian frosted glass pane */}
         <aside className="col-span-4 ep-settings-sidebar flex flex-col min-h-0 min-w-0 overflow-hidden">
@@ -983,7 +1103,7 @@ function SettingsModalContent({
             }}
             className="ep-settings-scroll relative z-10 flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-4 py-3 my-1 flex flex-col justify-between gap-3"
           >
-            {navIndicator.height > 0 && (
+            {navIndicator.height > 0 && !isSearching && (
               <span
                 aria-hidden="true"
                 data-morphing={navMorphing ? "true" : undefined}
@@ -1003,6 +1123,86 @@ function SettingsModalContent({
                 <h2 className="text-sm font-semibold tracking-tight text-white">{t("settings.title")}</h2>
               </div>
 
+              <div className="px-1">
+                <div className="flex items-center gap-2 h-8 px-2.5 rounded-xl bg-white/[0.06] border border-white/[0.08] focus-within:border-accent/50 transition-colors">
+                  <AppSearchIcon size={13} className="text-muted shrink-0" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (!isSearching || searchResults.length === 0) return;
+                      if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        setActiveSearchIdx((idx) => (idx + 1) % searchResults.length);
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setActiveSearchIdx((idx) => (idx - 1 + searchResults.length) % searchResults.length);
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        const chosen = searchResults[activeSearchIdx] ?? searchResults[0];
+                        if (chosen) selectSearchResult(chosen);
+                      }
+                    }}
+                    placeholder={isAr ? "بحث في الإعدادات…" : "Search settings…"}
+                    aria-label={isAr ? "بحث في الإعدادات" : "Search settings"}
+                    className="w-full min-w-0 bg-transparent text-[11.5px] text-white placeholder:text-muted/80 focus:outline-none"
+                  />
+                  {isSearching && (
+                    <GlassHoverTip label={isAr ? "مسح البحث" : "Clear search"}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery("");
+                          searchInputRef.current?.focus();
+                        }}
+                        aria-label={isAr ? "مسح البحث" : "Clear search"}
+                        className="h-4 w-4 rounded-full inline-flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
+                      >
+                        <AppCloseIcon size={10} />
+                      </button>
+                    </GlassHoverTip>
+                  )}
+                </div>
+              </div>
+
+              {isSearching ? (
+                <div className="space-y-1" role="listbox" aria-label={isAr ? "نتائج البحث" : "Search results"}>
+                  {searchResults.length === 0 ? (
+                    <div className="px-3 py-6 text-center text-[11.5px] text-muted">
+                      {isAr ? "لا توجد إعدادات مطابقة" : "No matching settings"}
+                    </div>
+                  ) : (
+                    searchResults.map((item, idx) => {
+                      const activeOpt = idx === activeSearchIdx;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="option"
+                          aria-selected={activeOpt}
+                          onMouseEnter={() => setActiveSearchIdx(idx)}
+                          onClick={() => selectSearchResult(item)}
+                          className={`ep-menu-row ep-press w-full px-3 py-2 flex items-center gap-2.5 text-start cursor-pointer ${
+                            activeOpt ? "bg-white/[0.09] text-white" : ""
+                          }`}
+                        >
+                          {renderCategoryIcon(item.tab, false)}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[11.5px] font-medium text-white truncate">
+                              {isAr ? item.titleAr : item.titleEn}
+                            </div>
+                            <div className="text-[10px] text-muted truncate">
+                              {t(`settings.tab.${item.tab}` as TranslationKey)}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              ) : (
               <nav className="space-y-1" aria-label={t("settings.title")}>
                 {PRIMARY_NAV.map((item) => {
                   const active = tab === item.value;
@@ -1026,6 +1226,7 @@ function SettingsModalContent({
                   );
                 })}
               </nav>
+              )}
             </div>
 
             {/* Tucked-away Advanced section */}
@@ -1095,45 +1296,50 @@ function SettingsModalContent({
             <span className="text-xs font-medium text-muted">
               {t(`settings.heading.${tab}` as TranslationKey)}
             </span>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t("settings.close")}
-              className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
-            >
-              <AppCloseIcon size={16} />
-            </button>
+            <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={t("settings.close")}
+                className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer"
+              >
+                <AppCloseIcon size={16} />
+              </button>
+            </GlassHoverTip>
           </div>
 
           <div
             ref={contentScrollRef}
-            className={`ep-settings-scroll flex-1 min-h-0 min-w-0 ps-6 pe-[18px] me-1.5 mt-1 mb-4 pb-2 ${
-              tab === "profile" && avatarStudioOpen
-                ? "pt-0 overflow-hidden flex flex-col"
-                : "pt-2 overflow-y-auto overflow-x-hidden"
-            }`}
+            className="ep-settings-scroll flex-1 min-h-0 min-w-0 ps-6 pe-[18px] me-1.5 mt-1 mb-4 pb-2 pt-2 overflow-y-auto overflow-x-hidden"
           >
             {tab === "profile" && (
-              <div
-                className={`anim-tab-in px-3 ${
-                  avatarStudioOpen ? "flex-1 min-h-0 flex flex-col" : "py-1 space-y-4"
-                }`}
-              >
-                <AnimatedCollapse open={!avatarStudioOpen} durationMs={220} className="-mx-2" innerClassName="px-2 pt-0.5 pb-1">
+              <div className="anim-tab-in px-3 py-1 space-y-4">
+                <div>
                   <div>
-                    <div className="flex items-end gap-3">
-                      <ProfileAvatar
-                        avatarId={avatarId}
-                        size={40}
-                        className="ring-2 ring-accent/55 shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
-                      />
+                    <div data-setting-id="display-name" className="flex items-end gap-3">
+                      <GlassHoverTip label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"} className="flex shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setOpenStudioSeq((n) => n + 1)}
+                          aria-label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"}
+                          className="group/avbtn ep-press flex items-center justify-center shrink-0 rounded-full cursor-pointer"
+                        >
+                          <ProfileAvatar
+                            avatarId={avatarId}
+                            size={40}
+                            className="ring-2 ring-accent/55 shadow-[0_6px_18px_rgba(124,58,237,0.3)] transition-[box-shadow,transform] duration-180 group-hover/avbtn:ring-accent-soft group-hover/avbtn:shadow-[0_6px_22px_rgba(167,139,250,0.45)]"
+                          />
+                        </button>
+                      </GlassHoverTip>
                       <div className="flex-1 min-w-0">
                         <TextField
                           label={t("home.displayName")}
                           value={username}
                           maxLength={48}
                           dir="auto"
+                          className="rtl:text-right"
                           placeholder={t("profile.placeholder")}
+                          labelSlot={<InfoTipDot tip={t("profile.tagHelper")} />}
                           onChange={(e) => setUsernameDraft(e.target.value)}
                           onBlur={() => commitUsername()}
                           onKeyDown={(e) => {
@@ -1144,24 +1350,25 @@ function SettingsModalContent({
                         />
                       </div>
                     </div>
-                    <p className="mt-1.5 ps-[52px] text-[10.5px] text-muted leading-snug">
-                      {t("profile.tagHelper")}
-                    </p>
                   </div>
-                </AnimatedCollapse>
+                </div>
 
-                <AvatarPicker
-                  value={avatarId}
-                  onChange={setAvatarId}
-                  compact
-                  onStudioModeChange={setAvatarStudioOpen}
-                />
+                <div data-setting-id="avatar">
+                  <AvatarPicker
+                    value={avatarId}
+                    onChange={setAvatarId}
+                    compact
+                    parentOpen={open}
+                    openStudioSeq={openStudioSeq}
+                    onStudioModeChange={setAvatarStudioOpen}
+                  />
+                </div>
               </div>
             )}
 
             {tab === "appearance" && (
               <div className="anim-tab-in space-y-1">
-                <div className="px-3 py-3 space-y-2.5">
+                <div data-setting-id="language" className="px-3 py-3 space-y-2.5">
                   <div className="flex items-center gap-1.5">
                     <div className="text-xs font-medium text-white">
                       {t("lang.label")}
@@ -1183,7 +1390,7 @@ function SettingsModalContent({
                     }}
                   />
                 </div>
-                <div className="px-3 py-3 space-y-2.5">
+                <div data-setting-id="play-bar-style" className="px-3 py-3 space-y-2.5">
                   <div className="flex items-center gap-1.5">
                     <div className="text-xs font-medium text-white">
                       {t("settings.playBarStyle")}
@@ -1209,7 +1416,7 @@ function SettingsModalContent({
                   />
                 </div>
 
-                <div className="px-3 py-3 space-y-2">
+                <div data-setting-id="play-bar-opacity" className="px-3 py-3 space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <div className="text-xs font-medium text-white">
                       {t("settings.playBarOpacity")}
@@ -1246,6 +1453,7 @@ function SettingsModalContent({
                 </div>
 
                 <ComfortSwitchRow
+                  settingId="calm-motion"
                   title={t("settings.calmMotion")}
                   tip={t("settings.calmMotionTip")}
                   checked={reducedMotion}
@@ -1253,6 +1461,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="low-power"
                   title={t("settings.lowPower")}
                   tip={t("settings.lowPowerTip")}
                   checked={lowPowerMode}
@@ -1268,7 +1477,7 @@ function SettingsModalContent({
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
                     {isAr ? "التشغيل والحلقات" : "Playback & Episodes"}
                   </div>
-                  <div className="px-3 py-2.5 space-y-2">
+                  <div data-setting-id="skip-intro-mode" className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center gap-1.5">
                       <div className="text-[13px] font-medium text-white">{isAr ? "تخطي المقدمة" : "Skip Intro"}</div>
                       <InfoTipDot tip={isAr ? "يتعرف على شارة البداية ويعرض زر تخطي أو يتخطاها تلقائياً" : "Detects opening credits to show a skip pill or skip automatically"} />
@@ -1287,7 +1496,7 @@ function SettingsModalContent({
                     />
                   </div>
 
-                  <div className="px-3 py-2.5 space-y-2">
+                  <div data-setting-id="outro-next-mode" className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center gap-1.5">
                       <div className="text-[13px] font-medium text-white">{isAr ? "الحلقة التالية في النهاية" : "Next Episode on Outro"}</div>
                       <InfoTipDot tip={isAr ? "يتعرف على تتر النهاية ويعرض زر الحلقة التالية أو ينتقل تلقائياً" : "Detects end credits to offer Next Episode or advance automatically"} />
@@ -1307,6 +1516,7 @@ function SettingsModalContent({
                   </div>
 
                   <ComfortSwitchRow
+                    settingId="remember-position"
                     title={isAr ? "تذكّر موضع المشاهدة" : "Remember playback position"}
                     tip={isAr ? "يستكمل الفيديوهات الفردية من حيث توقفت" : "Resumes solo videos from where you left off"}
                     checked={rememberPlaybackPosition}
@@ -1314,6 +1524,7 @@ function SettingsModalContent({
                   />
 
                   <ComfortSwitchRow
+                    settingId="track-watched"
                     title={isAr ? "تتبع الحلقات المُشاهدة" : "Track watched episodes"}
                     tip={isAr ? "يحدد الحلقات كمُشاهدة محلياً بعد تجاوز 90%" : "Marks episodes watched after 90% locally"}
                     checked={trackWatchedEpisodes}
@@ -1321,6 +1532,7 @@ function SettingsModalContent({
                   />
 
                   <ComfortSwitchRow
+                    settingId="outro-rating"
                     title={isAr ? "تقييم نهاية الحلقة (1–10)" : "Outro rating vote (1–10)"}
                     tip={isAr ? "يعرض بطاقة تقييم الغرفة عند نهاية الأفلام والحلقات" : "Shows a room rating card at the end of movies and episodes"}
                     checked={outroRatingEnabled}
@@ -1330,6 +1542,7 @@ function SettingsModalContent({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex-1 min-w-0">
                       <ComfortSwitchRow
+                        settingId="seekbar-thumbs"
                         title={isAr ? "معاينة مصغرة على شريط التقديم" : "Seekbar thumbnail previews"}
                         tip={isAr ? "يعرض معاينة الإطارات عند مرور الماوس على شريط التقديم" : "Shows video frame previews when hovering the seekbar"}
                         checked={seekbarThumbnails}
@@ -1369,7 +1582,7 @@ function SettingsModalContent({
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted px-3 pb-0.5">
                     {isAr ? "الترجمة" : "Subtitles"}
                   </div>
-                  <div className="px-3 py-2.5 space-y-2">
+                  <div data-setting-id="auto-fetch-subs" className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center gap-1.5">
                       <div className="text-[13px] font-medium text-white">
                         {isAr ? "جلب الترجمة تلقائياً" : "Auto-Fetch Online Subtitles"}
@@ -1390,7 +1603,7 @@ function SettingsModalContent({
                     />
                   </div>
 
-                  <div className="px-3 py-2.5 space-y-2">
+                  <div data-setting-id="preferred-sub-langs" className="px-3 py-2.5 space-y-2">
                     <div className="text-[13px] font-medium text-white">
                       {isAr ? "لغة الترجمة المفضلة" : "Preferred Subtitle Language"}
                     </div>
@@ -1407,7 +1620,7 @@ function SettingsModalContent({
                     />
                   </div>
 
-                  <div className="px-3 py-2.5 space-y-2">
+                  <div data-setting-id="subtitle-font" className="px-3 py-2.5 space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <div className="text-[13px] font-medium text-white">
                         {isAr ? "الارتفاع الرأسي للترجمة" : "Subtitle Vertical Position"}
@@ -1430,6 +1643,7 @@ function SettingsModalContent({
                   </div>
 
                   <ComfortSwitchRow
+                    settingId="bold-subtitles"
                     title={isAr ? "خط ترجمة عريض (Bold)" : "Bold Subtitle Font"}
                     checked={boldSubtitles}
                     onChange={(enabled) => {
@@ -1446,6 +1660,7 @@ function SettingsModalContent({
                   />
 
                   <ComfortSwitchRow
+                    settingId="override-fansubs"
                     title={isAr ? "توحيد تنسيق الترجمات الملوّنة" : "Override Styled Fansubs"}
                     tip={isAr ? "يطبق خط وحجم ولون Epilod فوق تنسيقات ASS/SSA المخصصة" : "Applies Epilod's font, size, and color over custom anime ASS/SSA styles"}
                     checked={overrideAssStyle}
@@ -1463,6 +1678,7 @@ function SettingsModalContent({
                   />
 
                   <ComfortSwitchRow
+                    settingId="arabic-punctuation"
                     title={isAr ? "ضبط علامات الترقيم العربية" : "Fix Arabic punctuation"}
                     tip={isAr ? "يحافظ على ترتيب علامات الترقيم والأرقام المختلطة في الترجمة العربية" : "Keeps punctuation and mixed numbers ordered in Arabic subtitles"}
                     checked={fixArabicPunctuation}
@@ -1488,14 +1704,16 @@ function SettingsModalContent({
                       />
                     </button>
                     <AnimatedCollapse open={playbackAdvancedOpen} innerClassName="px-3 pt-2 pb-1">
-                      <TextField
-                        label={isAr ? "مفتاح OpenSubtitles API (اختياري)" : "OpenSubtitles API Key (Optional)"}
-                        type="password"
-                        value={openSubtitlesApiKey}
-                        onChange={(e) => setOpenSubtitlesApiKey(e.target.value)}
-                        placeholder={isAr ? "غير مطلوب — البحث المدمج يعمل تلقائياً" : "Not required — built-in search works automatically"}
-                        hint={isAr ? "مفتاح REST شخصي من opensubtitles.com لنتائج إضافية." : "Personal opensubtitles.com REST key for extra results."}
-                      />
+                      <div data-setting-id="opensubtitles-key">
+                        <TextField
+                          label={isAr ? "مفتاح OpenSubtitles API (اختياري)" : "OpenSubtitles API Key (Optional)"}
+                          type="password"
+                          value={openSubtitlesApiKey}
+                          onChange={(e) => setOpenSubtitlesApiKey(e.target.value)}
+                          placeholder={isAr ? "غير مطلوب — البحث المدمج يعمل تلقائياً" : "Not required — built-in search works automatically"}
+                          hint={isAr ? "مفتاح REST شخصي من opensubtitles.com لنتائج إضافية." : "Personal opensubtitles.com REST key for extra results."}
+                        />
+                      </div>
                     </AnimatedCollapse>
                   </div>
                 </div>
@@ -1506,6 +1724,7 @@ function SettingsModalContent({
                     {isAr ? "التحكم والسجل" : "Controls & History"}
                   </div>
                   <ComfortSwitchRow
+                    settingId="global-shortcuts"
                     title={isAr ? "اختصارات عامة (Ctrl+Alt+Space / ← / →)" : "Global shortcuts (Ctrl+Alt+Space / ← / →)"}
                     tip={isAr ? "تشغيل/إيقاف وتقديم/تأخير 10ث حتى لو التطبيق في الخلفية" : "Play/pause and seek 10s even when Epilod Party is in the background"}
                     checked={globalShortcutsEnabled}
@@ -1520,13 +1739,14 @@ function SettingsModalContent({
                   />
 
                   <ComfortSwitchRow
+                    settingId="video-osd"
                     title={isAr ? "تنبيهات داخل الفيديو (OSD)" : "On-screen video notices (OSD)"}
                     tip={isAr ? "يعرض نصاً مختصراً فوق الفيديو عند دخول أو خروج أو إيقاف صديق" : "Shows brief text on video when friends join, leave, or pause"}
                     checked={osdEnabled}
                     onChange={setOsdEnabled}
                   />
 
-                  <div className="px-3 py-2 flex items-center justify-between gap-3">
+                  <div data-setting-id="watch-history" className="px-3 py-2 flex items-center justify-between gap-3">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <div className="text-[13px] font-medium text-white">
                         {isAr ? "سجل المشاهدة" : "Watch history"}
@@ -1536,18 +1756,29 @@ function SettingsModalContent({
                     <button
                       type="button"
                       onClick={() => {
-                        useResumeStore.getState().clearAll();
-                        useSeriesProgressStore.getState().clearAll();
-                        useRecentRoomsStore.getState().clearSeriesLinks();
-                        setHistoryCleared(true);
-                        if (historyTimerRef.current !== null) {
-                          window.clearTimeout(historyTimerRef.current);
-                        }
-                        historyTimerRef.current = window.setTimeout(() => {
-                          setHistoryCleared(false);
-                          historyTimerRef.current = null;
-                        }, 2200);
-                        pushNote("success", isAr ? "تم مسح سجل المشاهدة." : "Watch history cleared.");
+                        void requestConfirm({
+                          title: isAr ? "مسح سجل المشاهدة؟" : "Clear watch history?",
+                          message: isAr
+                            ? "سيتم مسح جميع مواضع الاستكمال وعلامات الحلقات المُشاهدة وربط المسلسلات بالغرف. لا يمكن التراجع عن ذلك."
+                            : "This will clear all saved resume positions, watched episode marks, and room series links. This cannot be undone.",
+                          confirmLabel: isAr ? "مسح الكل" : "Clear all",
+                          cancelLabel: isAr ? "إلغاء" : "Cancel",
+                          tone: "danger",
+                        }).then((ok) => {
+                          if (!ok) return;
+                          useResumeStore.getState().clearAll();
+                          useSeriesProgressStore.getState().clearAll();
+                          useRecentRoomsStore.getState().clearSeriesLinks();
+                          setHistoryCleared(true);
+                          if (historyTimerRef.current !== null) {
+                            window.clearTimeout(historyTimerRef.current);
+                          }
+                          historyTimerRef.current = window.setTimeout(() => {
+                            setHistoryCleared(false);
+                            historyTimerRef.current = null;
+                          }, 2200);
+                          pushNote("success", isAr ? "تم مسح سجل المشاهدة." : "Watch history cleared.");
+                        });
                       }}
                       className={`ep-press px-3 h-8 rounded-xl inline-flex items-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer ${
                         historyCleared
@@ -1594,6 +1825,7 @@ function SettingsModalContent({
                 </div>
 
                 <ComfortSwitchRow
+                  settingId="floating-reactions"
                   title={t("settings.floatingReactions")}
                   tip={t("settings.floatingReactionsTip")}
                   checked={reactionsEnabled}
@@ -1601,6 +1833,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="ambient-chat-peeks"
                   title={t("settings.ambientChatPeeks")}
                   tip={t("settings.ambientChatPeeksTip")}
                   checked={chatPeeksEnabled}
@@ -1703,6 +1936,7 @@ function SettingsModalContent({
                 )}
 
                 <ComfortSwitchRow
+                  settingId="save-chat-history"
                   title={t("settings.saveChatHistory")}
                   tip={t("settings.saveChatHistoryTip")}
                   checked={saveChatHistory}
@@ -1710,6 +1944,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="party-sound-cues"
                   title={t("settings.partySoundCues")}
                   tip={t("settings.partySoundCuesTip")}
                   checked={soundEffectsEnabled}
@@ -1722,6 +1957,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="streamer-mode"
                   title={t("settings.streamerMode")}
                   tip={t("settings.streamerModeTip")}
                   checked={hideParticipants}
@@ -1729,6 +1965,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="private-file-titles"
                   title={t("settings.privateFileTitles")}
                   tip={t("settings.privateFileTitlesTip")}
                   checked={hashFilenames}
@@ -1736,6 +1973,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="auto-fix-fps"
                   title={t("settings.autoFixFps")}
                   tip={t("settings.autoFixFpsTip")}
                   checked={autoFixFileMismatch}
@@ -1743,6 +1981,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="start-when-ready"
                   title={t("settings.startWhenAllReady")}
                   tip={t("settings.startWhenAllReadyTip")}
                   checked={startWhenAllReady}
@@ -1750,6 +1989,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="pause-on-leave"
                   title={t("settings.pauseOnLeave")}
                   tip={t("settings.pauseOnLeaveTip")}
                   checked={pauseOnPeerDisconnect}
@@ -1757,6 +1997,7 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="auto-mini-mode"
                   title={t("settings.autoMiniMode")}
                   tip={t("settings.autoMiniModeTip")}
                   checked={autoMiniModeOnBlur}
@@ -1764,14 +2005,16 @@ function SettingsModalContent({
                 />
 
                 <ComfortSwitchRow
+                  settingId="minimize-to-tray"
                   title={t("settings.minimizeToTray")}
                   tip={t("settings.minimizeToTrayTip")}
                   checked={minimizeToTrayOnClose}
                   onChange={setMinimizeToTrayOnClose}
                 />
 
-                <div className="pt-2 space-y-2.5">
+                <div data-setting-id="media-library-folders" className="pt-2 space-y-2.5">
                   <ComfortSwitchRow
+                    settingId="discord-rpc"
                     title={t("settings.discordRpc")}
                     tip={t("settings.discordRpcTip")}
                     checked={discordRpcEnabled}
@@ -1791,7 +2034,7 @@ function SettingsModalContent({
                   <AnimatedCollapse open={discordRpcEnabled}>
                     <div className="space-y-2.5 ps-1">
                       {discordRpcStatus && (
-                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.045] ring-1 ring-white/10 text-[11px]">
+                        <div className="inline-flex items-center gap-1.5 px-1 py-0.5 text-[11px]">
                           <span
                             aria-hidden="true"
                             className={`w-1.5 h-1.5 rounded-full ${
@@ -1825,6 +2068,7 @@ function SettingsModalContent({
                         />
                       </div>
                       <ComfortSwitchRow
+                        settingId="discord-allow-join"
                         title={t("settings.discordAllowJoin")}
                         tip={t("settings.discordAllowJoinTip")}
                         checked={discordRpcAllowJoin}
@@ -1835,6 +2079,7 @@ function SettingsModalContent({
                 </div>
 
                 <ComfortSwitchRow
+                  settingId="analytics"
                   title={t("settings.analytics")}
                   tip={t("settings.analyticsTip")}
                   checked={telemetryEnabled}
@@ -1849,6 +2094,7 @@ function SettingsModalContent({
             {tab === "notifications" && (
               <div className="anim-tab-in space-y-3">
                 <ComfortSwitchRow
+                  settingId="notif-enable"
                   title={isAr ? "تفعيل الإشعارات" : "Enable Notifications"}
                   description={isAr ? "المفتاح الرئيسي لكل التنبيهات والأصوات غير الأساسية" : "Master switch for all non-essential alerts, popups, and notification sounds"}
                   checked={notifPrefs.enabled}
@@ -1873,24 +2119,28 @@ function SettingsModalContent({
                       {isAr ? "الأصدقاء والغرف" : "Social & Party"}
                     </div>
                     <ComfortSwitchRow
+                      settingId="notif-friend-requests"
                       title={isAr ? "طلبات الصداقة" : "Friend Requests"}
                       description={isAr ? "تنبيه عند وصول طلب صداقة جديد" : "Alerts when someone sends you a friend request"}
                       checked={notifPrefs.friendRequests}
                       onChange={(v) => setNotifPref("friendRequests", v)}
                     />
                     <ComfortSwitchRow
+                      settingId="notif-friend-updates"
                       title={isAr ? "قبول الصداقة والتحديثات" : "Friend Accepted & Updates"}
                       description={isAr ? "تنبيه عند قبول طلب صداقتك" : "Alerts when a friend request is accepted"}
                       checked={notifPrefs.friendUpdates}
                       onChange={(v) => setNotifPref("friendUpdates", v)}
                     />
                     <ComfortSwitchRow
+                      settingId="notif-dm"
                       title={isAr ? "الرسائل الخاصة" : "Direct Messages"}
                       description={isAr ? "إشعارات سريعة عند وصول رسالة خاصة" : "Peek popups and knocks for incoming private messages"}
                       checked={notifPrefs.directMessages}
                       onChange={(v) => setNotifPref("directMessages", v)}
                     />
                     <ComfortSwitchRow
+                      settingId="notif-invites"
                       title={isAr ? "دعوات المشاهدة" : "Party Invitations"}
                       description={isAr ? "بطاقات دعوة عائمة من أصدقائك" : "Floating invitation cards from friends"}
                       checked={notifPrefs.partyInvitations}
@@ -1903,12 +2153,14 @@ function SettingsModalContent({
                       {isAr ? "غرفة المشاهدة والتشغيل" : "Watch Room & Playback"}
                     </div>
                     <ComfortSwitchRow
+                      settingId="notif-room-events"
                       title={isAr ? "نشاط وأحداث الغرفة" : "Room Activity & Events"}
                       description={isAr ? "تنبيهات الدخول والخروج وإشعارات الدردشة السريعة وحالة الجاهزية" : "Join/leave pills, chat peeks, and ready status chimes"}
                       checked={notifPrefs.roomEvents}
                       onChange={(v) => setNotifPref("roomEvents", v)}
                     />
                     <ComfortSwitchRow
+                      settingId="notif-playback"
                       title={isAr ? "تحديثات التشغيل والحلقات" : "Playback & Episode Updates"}
                       description={isAr ? "تنبيهات الحلقة التالية وتحديثات الترجمة" : "Auto-next episode notices and subtitle fetch updates"}
                       checked={notifPrefs.playbackEvents}
@@ -1921,26 +2173,27 @@ function SettingsModalContent({
                       {isAr ? "طرق الوصول" : "Delivery Channels"}
                     </div>
                     <ComfortSwitchRow
+                      settingId="notif-desktop"
                       title={isAr ? "إشعارات ويندوز" : "Windows Desktop Notifications"}
                       description={isAr ? "إشعارات ويندوز العائمة عندما يكون التطبيق في الخلفية" : "Floating Windows notifications when the app is minimized or unfocused"}
                       checked={notifPrefs.windowsDesktop}
                       onChange={(v) => setNotifPref("windowsDesktop", v)}
                     />
                     <ComfortSwitchRow
+                      settingId="notif-sounds"
                       title={isAr ? "أصوات الإشعارات" : "Notification Sounds"}
                       description={isAr ? "نغمات للرسائل والدعوات وأحداث الغرفة (منفصلة عن أصوات الواجهة)" : "Audio chimes for messages, invites, and room alerts (independent of UI sound effects)"}
                       checked={notifPrefs.notificationSounds}
                       onChange={(v) => setNotifPref("notificationSounds", v)}
                     />
                     <ComfortSwitchRow
+                      settingId="notif-streamer-privacy"
                       title={isAr ? "وضع البث (إخفاء نص الرسائل)" : "Streamer Privacy (Hide DM Previews)"}
                       description={isAr ? "إخفاء نص الرسائل الخاصة داخل الإشعارات العائمة وإشعارات ويندوز" : "Mask direct message text inside floating and Windows desktop notifications"}
                       checked={notifPrefs.hideMessagePreview}
                       onChange={(v) => setNotifPref("hideMessagePreview", v)}
                     />
                   </div>
-
-                  <ActiveSessionsSection />
 
                   <div className="px-3 pt-1">
                     <button
@@ -1970,6 +2223,7 @@ function SettingsModalContent({
               return (
               <div className="anim-tab-in space-y-1">
                 <ComfortSwitchRow
+                  settingId="voice-enable"
                   title={isAr ? "تفعيل المحادثة الصوتية" : "Enable Voice Chat"}
                   checked={voiceEnabled}
                   onChange={(v) => updateVoiceConfig({ voiceEnabled: v })}
@@ -1985,12 +2239,27 @@ function SettingsModalContent({
                       <span className="text-bad font-medium">
                         {isAr ? "إذن الميكروفون محظور من إعدادات خصوصية ويندوز." : "Microphone permission blocked by Windows Privacy Settings."}
                       </span>
-                      <a
-                        href="ms-settings:privacy-microphone"
-                        className="ep-bar-pill px-2.5 py-1 rounded-full text-[11px] font-medium text-white shrink-0"
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void safeInvoke("open_windows_mic_privacy_settings").catch((err) => {
+                            pushNote(
+                              "error",
+                              formatUserError(
+                                err,
+                                isAr
+                                  ? "تعذّر فتح إعدادات خصوصية الميكروفون في ويندوز."
+                                  : "Could not open Windows Microphone Privacy Settings.",
+                              ),
+                              5000,
+                              "voice-privacy",
+                            );
+                          });
+                        }}
+                        className="ep-bar-pill ep-press px-2.5 py-1 rounded-full text-[11px] font-medium text-white shrink-0 cursor-pointer"
                       >
                         {isAr ? "فتح الخصوصية" : "Open Privacy"}
-                      </a>
+                      </button>
                     </div>
                   )}
 
@@ -2041,71 +2310,79 @@ function SettingsModalContent({
                       </span>
                       <button
                         type="button"
-                        onClick={() =>
+                        disabled={voiceDevicesRefreshing}
+                        onClick={() => {
+                          if (voiceDevicesRefreshing) return;
+                          setVoiceDevicesRefreshing(true);
                           void voiceListDevices(voiceInputDevice, voiceOutputDevice)
                             .then((d) => setVoiceDevices(d))
                             .catch(() => undefined)
-                        }
-                        className="ep-press inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
+                            .finally(() => {
+                              if (voiceRefreshTimerRef.current !== null) {
+                                window.clearTimeout(voiceRefreshTimerRef.current);
+                              }
+                              voiceRefreshTimerRef.current = window.setTimeout(() => {
+                                voiceRefreshTimerRef.current = null;
+                                setVoiceDevicesRefreshing(false);
+                              }, 300);
+                            });
+                        }}
+                        className="ep-press inline-flex items-center gap-1 text-[11px] font-medium text-secondary hover:text-white cursor-pointer disabled:opacity-60"
                       >
-                        <AppResetIcon size={12} />
+                        <AppResetIcon size={12} className={voiceDevicesRefreshing ? "animate-spin" : ""} />
                         <span>{isAr ? "تحديث" : "Refresh"}</span>
                       </button>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div className="space-y-1.5 min-w-0">
                         <div className="text-xs text-secondary">{isAr ? "الميكروفون" : "Microphone"}</div>
-                        <div dir="ltr">
-                          <SelectMenu
-                            ariaLabel={isAr ? "جهاز الميكروفون" : "Voice Input Device"}
-                            triggerIcon={<AppMicIcon size={13} />}
-                            value={voiceInputDevice}
-                            options={[
-                              {
-                                value: "default",
-                                label: voiceDevices?.defaultCommInput
-                                  ? isAr
-                                    ? `الافتراضي (${voiceDevices.defaultCommInput})`
-                                    : `Default (${voiceDevices.defaultCommInput})`
-                                  : isAr
-                                    ? "الافتراضي (الاتصالات)"
-                                    : "Default (Communications)",
-                              },
-                              ...(voiceDevices?.inputs ?? []).map((d) => ({
-                                value: d.id,
-                                label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
-                              })),
-                            ]}
-                            onChange={(val) => updateVoiceConfig({ inputDevice: val })}
-                          />
-                        </div>
+                        <SelectMenu
+                          ariaLabel={isAr ? "جهاز الميكروفون" : "Voice Input Device"}
+                          triggerIcon={<AppMicIcon size={13} />}
+                          value={voiceInputDevice}
+                          options={[
+                            {
+                              value: "default",
+                              label: voiceDevices?.defaultCommInput
+                                ? isAr
+                                  ? `الافتراضي (\u2066${voiceDevices.defaultCommInput}\u2069)`
+                                  : `Default (${voiceDevices.defaultCommInput})`
+                                : isAr
+                                  ? "الافتراضي (الاتصالات)"
+                                  : "Default (Communications)",
+                            },
+                            ...(voiceDevices?.inputs ?? []).map((d) => ({
+                              value: d.id,
+                              label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
+                            })),
+                          ]}
+                          onChange={(val) => updateVoiceConfig({ inputDevice: val })}
+                        />
                       </div>
                       <div className="space-y-1.5 min-w-0">
                         <div className="text-xs text-secondary">{isAr ? "السماعات" : "Output"}</div>
-                        <div dir="ltr">
-                          <SelectMenu
-                            ariaLabel={isAr ? "السماعة / جهاز الصوت" : "Voice Output Device"}
-                            triggerIcon={<AppHeadphonesIcon size={13} />}
-                            value={voiceOutputDevice}
-                            options={[
-                              {
-                                value: "default",
-                                label: voiceDevices?.defaultCommOutput
-                                  ? isAr
-                                    ? `الافتراضي (${voiceDevices.defaultCommOutput})`
-                                    : `Default (${voiceDevices.defaultCommOutput})`
-                                  : isAr
-                                    ? "الافتراضي (الاتصالات)"
-                                    : "Default (Communications)",
-                              },
-                              ...(voiceDevices?.outputs ?? []).map((d) => ({
-                                value: d.id,
-                                label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
-                              })),
-                            ]}
-                            onChange={(val) => updateVoiceConfig({ outputDevice: val })}
-                          />
-                        </div>
+                        <SelectMenu
+                          ariaLabel={isAr ? "السماعة / جهاز الصوت" : "Voice Output Device"}
+                          triggerIcon={<AppHeadphonesIcon size={13} />}
+                          value={voiceOutputDevice}
+                          options={[
+                            {
+                              value: "default",
+                              label: voiceDevices?.defaultCommOutput
+                                ? isAr
+                                  ? `الافتراضي (\u2066${voiceDevices.defaultCommOutput}\u2069)`
+                                  : `Default (${voiceDevices.defaultCommOutput})`
+                                : isAr
+                                  ? "الافتراضي (الاتصالات)"
+                                  : "Default (Communications)",
+                            },
+                            ...(voiceDevices?.outputs ?? []).map((d) => ({
+                              value: d.id,
+                              label: d.isBluetooth ? `${d.label} (Bluetooth)` : d.label,
+                            })),
+                          ]}
+                          onChange={(val) => updateVoiceConfig({ outputDevice: val })}
+                        />
                       </div>
                     </div>
                     <div className="space-y-1.5 pt-0.5">
@@ -2183,7 +2460,8 @@ function SettingsModalContent({
                       <div className="space-y-1">
                         <ComfortSwitchRow
                           flush
-                          title={isAr ? "حساسية تلقائية" : "Auto-Sensitivity"}
+                          settingId="voice-auto-sens"
+                            title={isAr ? "حساسية تلقائية" : "Auto-Sensitivity"}
                           tip={isAr ? "يضبط حساسية الميكروفون تلقائياً حسب ضوضاء الغرفة" : "Automatically adapts mic threshold to your room"}
                           checked={voiceAutoSensitivity}
                           onChange={(v) => updateVoiceConfig({ autoSensitivity: v })}
@@ -2282,7 +2560,8 @@ function SettingsModalContent({
 
                     <ComfortSwitchRow
                       flush
-                      title={isAr ? "عزل صوتي (للغرف المزدحمة)" : "Isolate My Voice (Noisy Room)"}
+                      settingId="voice-isolate"
+                        title={isAr ? "عزل صوتي (للغرف المزدحمة)" : "Isolate My Voice (Noisy Room)"}
                       tip={isAr ? "يركز على صوتك ويمنع الأصوات الجانبية في الغرف المزدحمة." : "For shared or noisy rooms: automatically locks onto your voice and blocks people talking nearby. Keep off in quiet rooms."}
                       checked={voiceNoisyRoomMode}
                       onChange={(v) => updateVoiceConfig({ noisyRoomMode: v })}
@@ -2371,18 +2650,19 @@ function SettingsModalContent({
                                   : formatVoiceHotkey(slot.vk, slot.mod)}
                               </button>
                               {slot.vk > 0 && !activeCap && (
-                                <button
-                                  type="button"
-                                  aria-label={isAr ? `مسح ${slot.label}` : `Clear ${slot.label}`}
-                                  title={isAr ? "إلغاء ربط الاختصار" : "Unbind hotkey"}
-                                  onClick={() => {
-                                    setHotkeyMessage(null);
-                                    slot.clear();
-                                  }}
-                                  className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
-                                >
-                                  <AppCloseIcon size={10} />
-                                </button>
+                                <GlassHoverTip label={isAr ? "إلغاء ربط الاختصار" : "Unbind hotkey"}>
+                                  <button
+                                    type="button"
+                                    aria-label={isAr ? `مسح ${slot.label}` : `Clear ${slot.label}`}
+                                    onClick={() => {
+                                      setHotkeyMessage(null);
+                                      slot.clear();
+                                    }}
+                                    className="ep-bar-icon-btn h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
+                                  >
+                                    <AppCloseIcon size={10} />
+                                  </button>
+                                </GlassHoverTip>
                               )}
                             </div>
                           </div>
@@ -2400,7 +2680,8 @@ function SettingsModalContent({
                     )}
                     <ComfortSwitchRow
                       flush
-                      title={isAr ? "فقط عندما يكون Epilod نشطاً" : "Only When Epilod Is Focused"}
+                      settingId="voice-ptt-focus"
+                        title={isAr ? "فقط عندما يكون Epilod نشطاً" : "Only When Epilod Is Focused"}
                       tip={isAr ? "يقصر اختصارات التحدث والكتم على وقت فتح التطبيق" : "Limits push-to-talk, mute, and deafen hotkeys to when Epilod is active"}
                       checked={voiceHotkeyScope === "focused"}
                       onChange={(v) => updateVoiceConfig({ hotkeyScope: v ? "focused" : "global" })}
@@ -2442,7 +2723,7 @@ function SettingsModalContent({
                             tip={
                               isAr
                                 ? "يستخدم Epilod Aura تقنية عزل الضوضاء وإزالة الصدى الحديثة. الوضع الكلاسيكي يعيد نظام الصوت السابق."
-                                : "Epilod Aura uses our custom neural denoiser, WPE dereverberation, and Discord-like VAD. Classic restores legacy behavior."
+                                : "Epilod Aura uses our custom neural denoiser, neural dereverberation (GTCRN), and acoustic echo cancellation (AEC3). Classic restores legacy behavior."
                             }
                           />
                         </div>
@@ -2461,19 +2742,21 @@ function SettingsModalContent({
 
                       <ComfortSwitchRow
                         flush
-                        title={isAr ? "حماية من الصدى" : "Echo Protection"}
+                        settingId="voice-echo"
+                          title={isAr ? "حماية من الصدى" : "Echo Protection"}
                         tip={
                           isAr
                             ? "يكتشف تسرب صوت السماعات إلى الميكروفون ويطبّق إلغاء الصدى تلقائياً"
                             : "Detects speaker-to-mic leak and applies echo cancellation when speakers are active"
                         }
-                        checked={voiceEchoGuard}
-                        onChange={(v) => updateVoiceConfig({ echoGuardEnabled: v })}
+                        checked={voiceEchoGuard && voiceAecEnabled}
+                        onChange={(v) => updateVoiceConfig({ echoGuardEnabled: v, aecEnabled: v })}
                       />
 
                       <ComfortSwitchRow
                         flush
-                        title={isAr ? "إلغاء الصدى عبر ويندوز (الاتصالات)" : "Windows Hardware AEC (Communications)"}
+                        settingId="voice-hw-aec"
+                          title={isAr ? "إلغاء الصدى عبر ويندوز (الاتصالات)" : "Windows Hardware AEC (Communications)"}
                         tip={
                           isAr
                             ? "يستخدم وضع الاتصالات في ويندوز (قد يفعّل معالجة صوتية مدمجة في بعض الحواسيب)"
@@ -2485,7 +2768,8 @@ function SettingsModalContent({
 
                       <ComfortSwitchRow
                         flush
-                        title={isAr ? "السماح بتمرير الصوت P2P" : "Allow P2P Voice Relay"}
+                        settingId="voice-p2p-relay"
+                          title={isAr ? "السماح بتمرير الصوت P2P" : "Allow P2P Voice Relay"}
                         tip={
                           isAr
                             ? "يمرّر الصوت المشفّر عبر أعضاء الغرفة إذا منعت الشبكة الاتصال المباشر"
@@ -2499,7 +2783,8 @@ function SettingsModalContent({
 
                       <ComfortSwitchRow
                         flush
-                        title={isAr ? "توفير بيانات الصوت (\u206628 kbps\u2069)" : "Voice Data Saver (28 kbps)"}
+                        settingId="voice-data-saver"
+                          title={isAr ? "توفير بيانات الصوت (\u206628 kbps\u2069)" : "Voice Data Saver (28 kbps)"}
                         tip={
                           isAr
                             ? "يحدّ معدل الصوت عند \u206628 kbps\u2069 ويتجنب تمرير صوت الأعضاء (يتفعّل تلقائياً على الشبكات المحدودة)"
@@ -2532,10 +2817,12 @@ function SettingsModalContent({
                             <div className="text-secondary num">
                               {isAr ? (
                                 <>
-                                  NAT: {voiceDiag.natMode} · البث: {voiceDiag.streamStatus} · الالتقاط:{" "}
-                                  {voiceDiag.captureBackend} · إلغاء الصدى: {voiceDiag.aecBackend} · معدل البت:{" "}
-                                  {voiceDiag.bitrateKbps} kbps · التحويل:{" "}
-                                  {voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">NAT: {voiceDiag.natMode}</span> · البث:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.streamStatus}</span> · الالتقاط:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.captureBackend}</span> · إلغاء الصدى:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.aecBackend}</span> · معدل البت:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.bitrateKbps} kbps</span> · التحويل:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.activeRelayStreams}/{voiceDiag.relayCapacityStreams}</span>
                                 </>
                               ) : (
                                 <>
@@ -2549,8 +2836,10 @@ function SettingsModalContent({
                             <div className="text-secondary num">
                               {isAr ? (
                                 <>
-                                  الوجهات: {voiceDiag.txTargetCount} · متوسط الفقد: {voiceDiag.avgLossPct.toFixed(1)}% ·
-                                  التذبذب: {voiceDiag.avgJitterMs} ms · خفض الصوت: {Math.round(voiceDiag.duckFactor * 100)}%
+                                  الوجهات: <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.txTargetCount}</span> · متوسط الفقد:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.avgLossPct.toFixed(1)}%</span> · التذبذب:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.avgJitterMs} ms</span> · خفض الصوت:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{Math.round(voiceDiag.duckFactor * 100)}%</span>
                                 </>
                               ) : (
                                 <>
@@ -2562,11 +2851,13 @@ function SettingsModalContent({
                             <div className="text-secondary num">
                               {isAr ? (
                                 <>
-                                  DSP: {voiceDiag.dspAvgFrameUs} µs متوسط / {voiceDiag.dspMaxFrameUs} µs أقصى (
-                                  {voiceDiag.dspOverrunFrames} تجاوزات) · فقد إرسال:{" "}
-                                  {voiceDiag.txFifoDroppedFrames} · تبديل البوابة:{" "}
-                                  {voiceDiag.gateTransitions} · نقص استقبال: {voiceDiag.rxJitterUnderruns} ·
-                                  تقييد المعدل: {voiceDiag.rxRateLimitedDrops}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">DSP: {voiceDiag.dspAvgFrameUs} µs</span> متوسط /{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.dspMaxFrameUs} µs</span> أقصى (
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.dspOverrunFrames}</span> تجاوزات) · فقد إرسال:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.txFifoDroppedFrames}</span> · تبديل البوابة:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.gateTransitions}</span> · نقص استقبال:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.rxJitterUnderruns}</span> · تقييد المعدل:{" "}
+                                  <span dir="ltr" className="num [unicode-bidi:isolate]">{voiceDiag.rxRateLimitedDrops}</span>
                                 </>
                               ) : (
                                 <>
@@ -2590,18 +2881,28 @@ function SettingsModalContent({
                                   >
                                     <div className="flex items-center justify-between gap-2">
                                       <span className="font-medium text-white truncate">
-                                        {peer.username}
+                                        {maskPeerDisplayName(peer.username, hideParticipants, isAr)}
                                       </span>
                                       <span className="text-secondary num">
-                                        {peer.transport === "relayed" && peer.relayVia
-                                          ? isAr
-                                            ? `عبر ${peer.relayVia}`
-                                            : `Relayed via ${peer.relayVia}`
-                                          : peer.transport}{" "}
-                                        · {peer.rttMs ?? "—"} ms · {peer.lossPct.toFixed(1)}%{" "}
-                                        {isAr ? "فقد" : "loss"} · {peer.jitterMs} ms{" "}
-                                        {isAr ? "تذبذب" : "jitter"} · {peer.bitrateKbps} kbps ·{" "}
-                                        {peer.qualityBars}/4 {isAr ? "أشرطة" : "bars"}
+                                        {peer.transport === "relayed" && peer.relayVia ? (
+                                          isAr ? (
+                                            <>
+                                              عبر <span dir="ltr" className="[unicode-bidi:isolate]">{peer.relayVia}</span>
+                                            </>
+                                          ) : (
+                                            `Relayed via ${peer.relayVia}`
+                                          )
+                                        ) : (
+                                          <span dir="ltr" className="[unicode-bidi:isolate]">{peer.transport}</span>
+                                        )}{" "}
+                                        · <span dir="ltr" className="num [unicode-bidi:isolate]">{peer.rttMs ?? "—"} ms</span> ·{" "}
+                                        <span dir="ltr" className="num [unicode-bidi:isolate]">{peer.lossPct.toFixed(1)}%</span>{" "}
+                                        {isAr ? "فقد" : "loss"} ·{" "}
+                                        <span dir="ltr" className="num [unicode-bidi:isolate]">{peer.jitterMs} ms</span>{" "}
+                                        {isAr ? "تذبذب" : "jitter"} ·{" "}
+                                        <span dir="ltr" className="num [unicode-bidi:isolate]">{peer.bitrateKbps} kbps</span> ·{" "}
+                                        <span dir="ltr" className="num [unicode-bidi:isolate]">{peer.qualityBars}/4</span>{" "}
+                                        {isAr ? "أشرطة" : "bars"}
                                       </span>
                                     </div>
                                     {peer.healthReason && (
@@ -2714,8 +3015,8 @@ function SettingsModalContent({
                                   ? `تم الحفظ ${voiceDiagResult.durationSec.toFixed(1)} ث @ ${voiceDiagResult.sampleRate} Hz:`
                                   : `Saved ${voiceDiagResult.durationSec.toFixed(1)}s @ ${voiceDiagResult.sampleRate} Hz:`}
                               </div>
-                              <div>{isAr ? "قبل المعالجة:" : "Raw:"} {voiceDiagResult.rawPath}</div>
-                              <div>{isAr ? "معالج:" : "Processed:"} {voiceDiagResult.processedPath}</div>
+                              <div>{isAr ? "قبل المعالجة:" : "Raw:"} <span dir="ltr" className="[unicode-bidi:isolate]">{voiceDiagResult.rawPath}</span></div>
+                              <div>{isAr ? "معالج:" : "Processed:"} <span dir="ltr" className="[unicode-bidi:isolate]">{voiceDiagResult.processedPath}</span></div>
                             </div>
                           )}
                         </div>
@@ -2728,8 +3029,8 @@ function SettingsModalContent({
             })()}
 
             {tab === "storage" && (
-              <div className="anim-tab-in px-3 space-y-5">
-                <div className="rounded-2xl bg-[#5865F2]/[0.11] p-3.5 space-y-2.5">
+              <div data-setting-id="storage-backup" className="anim-tab-in px-3 space-y-5">
+                <div data-setting-id="discord-recovery" className="rounded-2xl bg-[#5865F2]/[0.11] p-3.5 space-y-2.5">
                   {/* Top header row */}
                   <div className="flex items-center justify-between gap-2 px-0.5">
                     <span className="text-[11px] font-medium uppercase tracking-wider text-[#b4bdfb]">
@@ -2809,7 +3110,7 @@ function SettingsModalContent({
                             try {
                               const next = await syncLinkedAccountBackup(
                                 serverEndpoint,
-                                updateStatus?.currentVersion ?? "0.6.4",
+                                updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                               );
                               setLinkedAccount(next);
                               setLegacyPassPrompt(null);
@@ -2848,9 +3149,19 @@ function SettingsModalContent({
                           size="sm"
                           disabled={oauthBusy !== null}
                           onClick={async () => {
-                            setOauthBusy("unlink");
                             const providerLabel =
                               linkedAccount?.provider === "google" ? "Google" : "Discord";
+                            const ok = await requestConfirm({
+                              title: isAr ? `فك ربط ${providerLabel}؟` : `Unlink ${providerLabel}?`,
+                              message: isAr
+                                ? "سيتوقف النسخ الاحتياطي السحابي التلقائي على هذا الجهاز حتى تعيد الربط لاحقاً."
+                                : "Automatic cloud backups on this device will pause until you reconnect.",
+                              confirmLabel: isAr ? "فك الربط" : "Unlink",
+                              cancelLabel: isAr ? "إلغاء" : "Cancel",
+                              tone: "danger",
+                            });
+                            if (!ok) return;
+                            setOauthBusy("unlink");
                             try {
                               await unlinkLinkedAccount(serverEndpoint);
                               setLinkedAccount(null);
@@ -2888,6 +3199,16 @@ function SettingsModalContent({
                             size="sm"
                             disabled={oauthBusy !== null}
                             onClick={async () => {
+                              const ok = await requestConfirm({
+                                title: isAr ? "فصل الحساب محلياً؟" : "Disconnect locally?",
+                                message: isAr
+                                  ? "سيُزال ربط الحساب من هذا الجهاز فقط دون حذف النسخة المحفوظة على الخادم."
+                                  : "This only clears the link on this device without deleting your server backup.",
+                                confirmLabel: isAr ? "فصل محلياً" : "Disconnect locally",
+                                cancelLabel: isAr ? "إلغاء" : "Cancel",
+                                tone: "danger",
+                              });
+                              if (!ok) return;
                               setOauthBusy("force-unlink");
                               try {
                                 await unlinkLinkedAccount(serverEndpoint, { forceLocal: true });
@@ -2924,7 +3245,7 @@ function SettingsModalContent({
                                 provider: "discord",
                                 mode: "link",
                                 serverEndpoint,
-                                appVersion: updateStatus?.currentVersion ?? "0.6.4",
+                                appVersion: updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                               });
                               if (res.ok) {
                                 setLinkedAccount(res.linked);
@@ -2983,7 +3304,7 @@ function SettingsModalContent({
                                 provider: "discord",
                                 mode: "restore",
                                 serverEndpoint,
-                                appVersion: updateStatus?.currentVersion ?? "0.6.4",
+                                appVersion: updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                               });
                               if (res.ok) {
                                 setLinkedAccount(res.linked);
@@ -3062,7 +3383,7 @@ function SettingsModalContent({
                               provider: "discord",
                               mode: "restore",
                               serverEndpoint,
-                              appVersion: updateStatus?.currentVersion ?? "0.6.4",
+                              appVersion: updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                             });
                             if (res.ok) {
                               setLinkedAccount(res.linked);
@@ -3126,7 +3447,7 @@ function SettingsModalContent({
                                   legacyPassPrompt.pendingRestore,
                                   oauthPassphrase,
                                   serverEndpoint,
-                                  updateStatus?.currentVersion ?? "0.6.4",
+                                  updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                                 );
                                 setLinkedAccount(restored);
                                 setLegacyPassPrompt(null);
@@ -3141,7 +3462,7 @@ function SettingsModalContent({
                               } else {
                                 const next = await syncLinkedAccountBackup(
                                   serverEndpoint,
-                                  updateStatus?.currentVersion ?? "0.6.4",
+                                  updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                                   oauthPassphrase,
                                 );
                                 setLinkedAccount(next);
@@ -3194,6 +3515,63 @@ function SettingsModalContent({
                   </AnimatedCollapse>
                 </div>
 
+                <div data-setting-id="active-sessions">
+                  <ActiveSessionsSection />
+                </div>
+
+                <div
+                  data-setting-id="webview-permissions"
+                  className="rounded-2xl bg-white/[0.03] px-4 py-3 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-white">
+                      {isAr ? "أذونات المتصفح المضمّن" : "Embedded WebView Permissions"}
+                    </div>
+                    <div className="text-[11px] text-secondary">
+                      {grantedWebviewPermCount > 0
+                        ? isAr
+                          ? formatPlural("ar", grantedWebviewPermCount, {
+                              one: "تم منح إذن واحد محفوظ",
+                              two: "تم منح إذنين محفوظين",
+                              few: "تم منح {count} أذونات محفوظة",
+                              many: "تم منح {count} إذناً محفوظاً",
+                              other: "تم منح {count} إذن محفوظ",
+                            })
+                          : `${grantedWebviewPermCount} saved ${grantedWebviewPermCount === 1 ? "permission" : "permissions"} granted`
+                        : isAr
+                          ? "لا توجد أذونات محفوظة"
+                          : "No saved permissions"}
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={grantedWebviewPermCount === 0}
+                    onClick={async () => {
+                      const ok = await requestConfirm({
+                        title: isAr ? "إعادة ضبط الأذونات؟" : "Reset permissions?",
+                        message: isAr
+                          ? "سيتم سحب جميع أذونات المتصفح المضمّن المحفوظة، وسيُطلب منك الإذن مجدداً عند الحاجة."
+                          : "All saved WebView permissions will be cleared and you will be prompted again when needed.",
+                        confirmLabel: isAr ? "إعادة ضبط" : "Reset",
+                        cancelLabel: isAr ? "إلغاء" : "Cancel",
+                        tone: "danger",
+                      });
+                      if (!ok) return;
+                      clearGrantedWebviewPermissions();
+                      setGrantedWebviewPermCount(0);
+                      pushNote(
+                        "info",
+                        isAr ? "تمت إعادة ضبط أذونات المتصفح المضمّن." : "WebView permissions reset.",
+                        3200,
+                        "settings-permissions",
+                      );
+                    }}
+                  >
+                    {isAr ? "إعادة ضبط" : "Reset"}
+                  </Button>
+                </div>
+
                 {(() => {
                   const totalCacheBytes = storageStats
                     ? storageStats.thumbsBytes +
@@ -3223,7 +3601,7 @@ function SettingsModalContent({
                               setStorageBusyAction("snapshot");
                               try {
                                 const payload = buildBackupEnvelopeJson(
-                                  updateStatus?.currentVersion ?? "0.1.5",
+                                  updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                                 );
                                 await storageCreateSnapshot("manual", payload);
                                 await refreshStorageStats();
@@ -3268,7 +3646,7 @@ function SettingsModalContent({
                                 setStorageBusyAction("export");
                                 try {
                                   const payload = buildBackupEnvelopeJson(
-                                    updateStatus?.currentVersion ?? "0.1.5",
+                                    updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                                   );
                                   const dateTag = new Date().toISOString().slice(0, 10);
                                   const defaultName = `epilod-party-backup-${dateTag}.epilodbackup`;
@@ -3406,13 +3784,13 @@ function SettingsModalContent({
                                 ? isAr
                                   ? (
                                     <>
-                                      {ratedCount === 1
-                                        ? "تقييم واحد"
-                                        : ratedCount === 2
-                                          ? "تقييمان"
-                                          : ratedCount >= 3 && ratedCount <= 10
-                                            ? `${ratedCount} تقييمات`
-                                            : `${ratedCount} تقييم`}{" "}
+                                      {formatPlural("ar", ratedCount, {
+                                        one: "تقييم واحد",
+                                        two: "تقييمان",
+                                        few: "{count} تقييمات",
+                                        many: "{count} تقييماً",
+                                        other: "{count} تقييم",
+                                      })}{" "}
                                       · ملف <bdi dir="ltr">.json</bdi> لنقله لموقع Epilod مستقبلاً
                                     </>
                                   )
@@ -3431,7 +3809,7 @@ function SettingsModalContent({
                                 setStorageBusyAction("export-ratings");
                                 try {
                                   const payload = buildRatingsExportJson(
-                                    updateStatus?.currentVersion ?? "0.1.5",
+                                    updateStatus?.currentVersion ?? FALLBACK_APP_VERSION,
                                   );
                                   const dateTag = new Date().toISOString().slice(0, 10);
                                   const defaultName = `epilod-ratings-${dateTag}.json`;
@@ -3500,7 +3878,25 @@ function SettingsModalContent({
                                 <div className="text-[11px] text-secondary truncate">
                                   {new Date(pendingRestore.summary.envelope.createdAt).toLocaleDateString(isAr ? "ar-EG-u-nu-latn" : undefined)} ·{" "}
                                   {isAr
-                                    ? `${pendingRestore.summary.ratingsCount} تقييم · ${pendingRestore.summary.seriesCount} مسلسل · ${pendingRestore.summary.resumeCount} استكمال`
+                                    ? `${formatPlural("ar", pendingRestore.summary.ratingsCount, {
+                                        one: "تقييم واحد",
+                                        two: "تقييمان",
+                                        few: "{count} تقييمات",
+                                        many: "{count} تقييماً",
+                                        other: "{count} تقييم",
+                                      })} · ${formatPlural("ar", pendingRestore.summary.seriesCount, {
+                                        one: "مسلسل واحد",
+                                        two: "مسلسلان",
+                                        few: "{count} مسلسلات",
+                                        many: "{count} مسلسلاً",
+                                        other: "{count} مسلسل",
+                                      })} · ${formatPlural("ar", pendingRestore.summary.resumeCount, {
+                                        one: "استكمال واحد",
+                                        two: "استكمالين",
+                                        few: "{count} استكمالات",
+                                        many: "{count} استكمالاً",
+                                        other: "{count} استكمال",
+                                      })}`
                                     : `${pendingRestore.summary.ratingsCount} ratings · ${pendingRestore.summary.seriesCount} shows · ${pendingRestore.summary.resumeCount} resume`}
                                 </div>
                               </div>
@@ -3615,7 +4011,9 @@ function SettingsModalContent({
                                               ? "يومي"
                                               : snap.reason === "pre-update"
                                                 ? "قبل التحديث"
-                                                : snap.reason
+                                                : snap.reason === "pre-oauth-restore"
+                                                  ? "قبل استعادة الحساب"
+                                                  : snap.reason
                                         : snap.reason}
                                     </span>
                                     <span dir="ltr" className="text-[10.5px] text-muted num shrink-0 [unicode-bidi:isolate]">
@@ -3716,10 +4114,15 @@ function SettingsModalContent({
                                     onClick={() => setChatRoomsExpanded((v) => !v)}
                                     className="hover:text-white transition-colors cursor-pointer"
                                   >
-                                    {chatHistoryRooms.length}{" "}
                                     {isAr
-                                      ? chatHistoryRooms.length === 1 ? "غرفة" : "غرف"
-                                      : chatHistoryRooms.length === 1 ? "room" : "rooms"}{" "}
+                                      ? formatPlural("ar", chatHistoryRooms.length, {
+                                          one: "غرفة واحدة",
+                                          two: "غرفتان",
+                                          few: "{count} غرف",
+                                          many: "{count} غرفة",
+                                          other: "{count} غرفة",
+                                        })
+                                      : `${chatHistoryRooms.length} ${chatHistoryRooms.length === 1 ? "room" : "rooms"}`}{" "}
                                     ·{" "}
                                     <span dir="ltr" className="inline-block">
                                       {formatBytesCompact(
@@ -3727,8 +4130,12 @@ function SettingsModalContent({
                                           chatHistoryRooms.reduce((sum, r) => sum + r.sizeBytes, 0),
                                       )}
                                     </span>{" "}
-                                    <span className="text-accent-soft">
-                                      {chatRoomsExpanded ? (isAr ? "▾ إخفاء" : "▾ Hide") : (isAr ? "◂ إدارة" : "▸ Manage")}
+                                    <span className="text-accent-soft inline-flex items-center gap-1">
+                                      <AppChevronIcon
+                                        size={10}
+                                        direction={chatRoomsExpanded ? "down" : isAr ? "left" : "right"}
+                                      />
+                                      <span>{chatRoomsExpanded ? (isAr ? "إخفاء" : "Hide") : (isAr ? "إدارة" : "Manage")}</span>
                                     </span>
                                   </button>
                                 ) : (
@@ -3832,40 +4239,51 @@ function SettingsModalContent({
                                       <span className="text-[11px] font-medium text-secondary num">
                                         {formatBytesCompact(room.sizeBytes)}
                                       </span>
-                                      <button
-                                        type="button"
-                                        disabled={storageBusyAction !== null}
-                                        title={isAr ? `حذف سجل دردشة ${label}` : `Delete chat history for ${label}`}
-                                        aria-label={isAr ? `حذف سجل دردشة ${label}` : `Delete chat history for ${label}`}
-                                        onClick={async () => {
-                                          setStorageBusyAction(`chat:${room.roomHash}`);
-                                          setConfirmClearAllChats(false);
-                                          try {
-                                            await deleteChatHistoryRoom(
-                                              room.roomHash,
-                                              room.roomId || undefined,
-                                            );
-                                            await refreshStorageStats();
-                                          } catch (err) {
-                                            pushNote(
-                                              "error",
-                                              formatUserError(
-                                                err,
-                                                isAr
-                                                  ? "تعذّر حذف سجل دردشة الغرفة."
-                                                  : "Could not delete room chat history.",
-                                              ),
-                                              5000,
-                                              "settings-cache",
-                                            );
-                                          } finally {
-                                            setStorageBusyAction(null);
-                                          }
-                                        }}
-                                        className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer disabled:opacity-40"
-                                      >
-                                        <PlayerTrashIcon size={12} />
-                                      </button>
+                                      <GlassHoverTip label={isAr ? `حذف سجل دردشة ${label}` : `Delete chat history for ${label}`}>
+                                        <button
+                                          type="button"
+                                          disabled={storageBusyAction !== null}
+                                          aria-label={isAr ? `حذف سجل دردشة ${label}` : `Delete chat history for ${label}`}
+                                          onClick={async () => {
+                                            const ok = await requestConfirm({
+                                              title: isAr ? "حذف سجل الغرفة؟" : "Delete room chat history?",
+                                              message: isAr
+                                                ? `سيتم حذف سجل الدردشة المحفوظ للغرفة "${label}" نهائياً.`
+                                                : `This will permanently delete the saved chat history for "${label}".`,
+                                              confirmLabel: isAr ? "حذف" : "Delete",
+                                              cancelLabel: isAr ? "إلغاء" : "Cancel",
+                                              tone: "danger",
+                                            });
+                                            if (!ok) return;
+                                            setStorageBusyAction(`chat:${room.roomHash}`);
+                                            setConfirmClearAllChats(false);
+                                            try {
+                                              await deleteChatHistoryRoom(
+                                                room.roomHash,
+                                                room.roomId || undefined,
+                                              );
+                                              await refreshStorageStats();
+                                            } catch (err) {
+                                              pushNote(
+                                                "error",
+                                                formatUserError(
+                                                  err,
+                                                  isAr
+                                                    ? "تعذّر حذف سجل دردشة الغرفة."
+                                                    : "Could not delete room chat history.",
+                                                ),
+                                                5000,
+                                                "settings-cache",
+                                              );
+                                            } finally {
+                                              setStorageBusyAction(null);
+                                            }
+                                          }}
+                                          className="ep-press p-1 rounded-lg text-muted hover:text-bad hover:bg-white/[0.08] cursor-pointer disabled:opacity-40"
+                                        >
+                                          <PlayerTrashIcon size={12} />
+                                        </button>
+                                      </GlassHoverTip>
                                     </div>
                                   </div>
                                 );
@@ -3903,6 +4321,18 @@ function SettingsModalContent({
                                     3400,
                                     "settings-cache",
                                   );
+                                } catch (err) {
+                                  pushNote(
+                                    "error",
+                                    formatUserError(
+                                      err,
+                                      isAr
+                                        ? "تعذّر مسح بعض الملفات المؤقتة."
+                                        : "Could not clear temporary caches.",
+                                    ),
+                                    5000,
+                                    "settings-cache",
+                                  );
                                 } finally {
                                   setStorageBusyAction(null);
                                 }
@@ -3916,11 +4346,17 @@ function SettingsModalContent({
                             <button
                               type="button"
                               onClick={() => setCacheDetailsExpanded((v) => !v)}
-                              className="text-[11px] text-secondary hover:text-white transition-colors cursor-pointer"
+                              className="inline-flex items-center gap-1 text-[11px] text-secondary hover:text-white transition-colors cursor-pointer"
                             >
-                              {cacheDetailsExpanded
-                                ? (isAr ? "▾ إخفاء التفاصيل وحد الصور المصغرة" : "▾ Hide breakdown & thumbnail limit")
-                                : (isAr ? "◂ التفاصيل وحد الصور المصغرة" : "▸ Breakdown & thumbnail cache limit")}
+                              <AppChevronIcon
+                                size={10}
+                                direction={cacheDetailsExpanded ? "down" : isAr ? "left" : "right"}
+                              />
+                              <span>
+                                {cacheDetailsExpanded
+                                  ? (isAr ? "إخفاء التفاصيل وحد الصور المصغرة" : "Hide breakdown & thumbnail limit")
+                                  : (isAr ? "التفاصيل وحد الصور المصغرة" : "Breakdown & thumbnail cache limit")}
+                              </span>
                             </button>
 
                             {cacheDetailsExpanded && (
@@ -3952,7 +4388,14 @@ function SettingsModalContent({
                                 <div className="flex items-center justify-between text-secondary">
                                   <span>
                                     {isAr
-                                      ? `ترجمات مؤقتة (${storageStats ? `${storageStats.subtitlesFiles} ملف` : "—"})`
+                                      ? `ترجمات مؤقتة (${storageStats ? formatPlural("ar", storageStats.subtitlesFiles, {
+                                          zero: "لا توجد ملفات",
+                                          one: "ملف واحد",
+                                          two: "ملفان",
+                                          few: "{count} ملفات",
+                                          many: "{count} ملفاً",
+                                          other: "{count} ملف",
+                                        }) : "—"})`
                                       : `Subtitle cache (${storageStats ? `${storageStats.subtitlesFiles} files` : "—"})`}
                                   </span>
                                   <span dir="ltr" className="text-white num">
@@ -4012,7 +4455,7 @@ function SettingsModalContent({
             )}
 
             {tab === "updates" && (
-              <div className="anim-tab-in space-y-5 px-3">
+              <div data-setting-id="updates-section" className="anim-tab-in space-y-5 px-3">
                 {/* 1. Version Status & Primary Action Header */}
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0">
@@ -4029,7 +4472,7 @@ function SettingsModalContent({
                         }`}
                       />
                       <span className="text-[14px] font-semibold text-white">
-                        Epilod Party v{updateStatus?.currentVersion ?? "0.1.0"}
+                        Epilod Party v{updateStatus?.currentVersion ?? FALLBACK_APP_VERSION}
                       </span>
                     </div>
                     <p className="text-xs text-secondary leading-relaxed">
@@ -4236,7 +4679,7 @@ function SettingsModalContent({
                 )}
 
                 {/* 4. Automatic Updates */}
-                <div className="pt-2 space-y-2.5">
+                <div data-setting-id="media-library-folders" className="pt-2 space-y-2.5">
                   <div className="flex items-center gap-1.5">
                     <div className="text-[13px] font-medium text-white">{isAr ? "التحديثات التلقائية" : "Automatic Updates"}</div>
                     <InfoTipDot tip={isAr ? "التلقائي يثبت التحديثات في الخلفية؛ إشعار يبلغك وتقوم بالتنزيل يدوياً" : "Auto installs updates in the background; Notify checks and lets you download manually"} />
@@ -4269,7 +4712,7 @@ function SettingsModalContent({
             )}
 
             {tab === "server" && (
-              <div className="anim-tab-in space-y-4">
+              <div data-setting-id="server-endpoint" className="anim-tab-in space-y-4">
                 <div className="space-y-1.5">
                   <div className="flex items-center gap-1.5">
                     <div className="text-xs font-medium text-white">{isAr ? "خادم المزامنة" : "Sync Server"}</div>
@@ -4301,7 +4744,8 @@ function SettingsModalContent({
                 <div className="pt-1">
                   <ComfortSwitchRow
                     flush
-                    title={isAr ? "السماح بمجلدات الشبكة المحلية (UNC / SMB)" : "Allow Shared LAN Folders (UNC / SMB)"}
+                    settingId="server-lan-smb"
+                      title={isAr ? "السماح بمجلدات الشبكة المحلية (UNC / SMB)" : "Allow Shared LAN Folders (UNC / SMB)"}
                     description={isAr ? "السماح بفتح الأفلام من مسارات الشبكة المشتركة على شبكة الواي فاي المنزلية." : "Permit opening movies from mapped network paths on your home Wi-Fi."}
                     checked={allowNetworkShares}
                     onChange={(allow) => {
@@ -4311,7 +4755,7 @@ function SettingsModalContent({
                   />
                 </div>
 
-                <div className="pt-2 space-y-2.5">
+                <div data-setting-id="media-library-folders" className="pt-2 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="text-xs font-medium text-white">{isAr ? "مجلدات مكتبة الوسائط" : "Media Library Folders"}</div>
@@ -4349,9 +4793,11 @@ function SettingsModalContent({
                           key={folder}
                           className="ep-menu-row rounded-xl px-3 py-1.5 flex items-center justify-between gap-2 text-xs"
                         >
-                          <span className="truncate text-primary" title={folder}>
-                            {folder}
-                          </span>
+                          <GlassHoverTip label={folder} className="min-w-0 flex-1">
+                            <span dir="ltr" className="block truncate text-primary [unicode-bidi:isolate]">
+                              {folder}
+                            </span>
+                          </GlassHoverTip>
                           <button
                             type="button"
                             aria-label={isAr ? `إزالة ${folder}` : `Remove ${folder}`}
@@ -4378,7 +4824,7 @@ function SettingsModalContent({
             )}
 
             {tab === "logs" && (
-              <div className="anim-tab-in space-y-3">
+              <div data-setting-id="diagnostics-logs" className="anim-tab-in space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <p dir={logsPath ? "ltr" : dir} className="text-[11px] text-muted truncate">
                     {logsPath || (isAr ? "سجل الجلسة" : "Session log")}
@@ -4518,16 +4964,41 @@ function ActiveSessionsSection() {
   }, [isAr]);
 
   const handleRevokeOthers = async () => {
+    const otherCount = sessions?.filter((s) => !s.isCurrent).length ?? 0;
+    const ok = await requestConfirm({
+      title: isAr ? "تسجيل خروج الأجهزة الأخرى؟" : "Sign out other devices?",
+      message: isAr
+        ? formatPlural("ar", otherCount, {
+            one: "سيتم تسجيل خروج جهاز آخر مرتبط بحسابك فوراً.",
+            two: "سيتم تسجيل خروج جهازين آخرين مرتبطين بحسابك فوراً.",
+            few: "سيتم تسجيل خروج {count} أجهزة أخرى مرتبطة بحسابك فوراً.",
+            many: "سيتم تسجيل خروج {count} جهازاً آخراً مرتبطاً بحسابك فوراً.",
+            other: "سيتم تسجيل خروج {count} جهاز آخر مرتبط بحسابك فوراً.",
+          })
+        : `This will immediately sign out ${otherCount} other linked ${otherCount === 1 ? "device" : "devices"}.`,
+      confirmLabel: isAr ? "تسجيل الخروج" : "Sign out",
+      cancelLabel: isAr ? "إلغاء" : "Cancel",
+      tone: "danger",
+    });
+    if (!ok) return;
     setRevoking(true);
     try {
       const res = await presenceRpc<{ ok?: boolean; revokedCount?: number }>({
         type: "revokeOtherSessions",
       });
       if (res?.ok) {
+        const revoked = res.revokedCount ?? 0;
         setStatusMsg(
           isAr
-            ? `تم تسجيل خروج ${res.revokedCount ?? 0} جهاز آخر.`
-            : `Signed out ${res.revokedCount ?? 0} other session(s).`,
+            ? formatPlural("ar", revoked, {
+                zero: "لم يتم تسجيل خروج أي جهاز.",
+                one: "تم تسجيل خروج جهاز واحد آخر.",
+                two: "تم تسجيل خروج جهازين آخرين.",
+                few: "تم تسجيل خروج {count} أجهزة أخرى.",
+                many: "تم تسجيل خروج {count} جهازاً آخراً.",
+                other: "تم تسجيل خروج {count} جهاز آخر.",
+              })
+            : `Signed out ${revoked} other session(s).`,
         );
         void loadSessions();
       }
@@ -4539,8 +5010,8 @@ function ActiveSessionsSection() {
   };
 
   return (
-    <div className="px-3 pt-2">
-      <div className="rounded-xl border border-white/[0.08] bg-white/[0.03] p-3 space-y-2">
+    <div className="pt-1">
+      <div className="rounded-2xl bg-white/[0.03] p-4 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <AppLinkedDevicesIcon size={14} className="text-accent-bright shrink-0" />

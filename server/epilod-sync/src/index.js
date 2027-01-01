@@ -1326,7 +1326,12 @@ export default {
         return sendAdmin(res, auth.refreshedCookie);
       }
       if (url.pathname.startsWith("/admin/api/broadcasts/") && request.method === "DELETE") {
-        const id = url.pathname.slice("/admin/api/broadcasts/".length).trim();
+        let id = url.pathname.slice("/admin/api/broadcasts/".length);
+        try { id = decodeURIComponent(id); } catch {}
+        id = id.trim();
+        if (!id) {
+          return jsonResponse({ ok: false, error: "Invalid broadcast ID" }, 400);
+        }
         const res = await cancelGlobalBroadcast(env.ANALYTICS_DB, {
           id,
           actorEmail: auth.user.email,
@@ -1358,7 +1363,12 @@ export default {
         return sendAdmin(res, auth.refreshedCookie);
       }
       if (url.pathname.startsWith("/admin/api/ip-bans/") && request.method === "DELETE") {
-        const targetIpHash = url.pathname.slice("/admin/api/ip-bans/".length).trim();
+        let targetIpHash = url.pathname.slice("/admin/api/ip-bans/".length);
+        try { targetIpHash = decodeURIComponent(targetIpHash); } catch {}
+        targetIpHash = targetIpHash.trim();
+        if (!targetIpHash) {
+          return jsonResponse({ ok: false, error: "Invalid IP hash" }, 400);
+        }
         const res = await deleteIpBan(env.ANALYTICS_DB, {
           ipHash: targetIpHash,
           actorEmail: auth.user.email,
@@ -1374,6 +1384,7 @@ export default {
           status: 200,
           headers: {
             "Content-Type": "image/svg+xml; charset=utf-8",
+            "Content-Security-Policy": "sandbox",
             "Cache-Control": "private, max-age=3600",
             "X-Content-Type-Options": "nosniff",
           },
@@ -1416,6 +1427,9 @@ export default {
       }
       if (url.pathname.startsWith("/admin/api/bugs/") && url.pathname.endsWith("/screenshot") && request.method === "GET") {
         const id = url.pathname.slice("/admin/api/bugs/".length, -"/screenshot".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        if (!id) {
+          return jsonResponse({ ok: false, error: "Invalid bug ID" }, 400);
+        }
         const r2Key = await getBetaIssueScreenshotKey(env.ANALYTICS_DB, id);
         if (!r2Key || !env.BUG_MEDIA) {
           return jsonResponse({ ok: false, error: "Screenshot not found" }, 404);
@@ -1433,6 +1447,9 @@ export default {
       }
       if (url.pathname.startsWith("/admin/api/bugs/") && request.method === "PATCH") {
         const id = url.pathname.slice("/admin/api/bugs/".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        if (!id) {
+          return jsonResponse({ ok: false, error: "Invalid bug ID" }, 400);
+        }
         let body = {};
         try { body = await request.json(); } catch {}
         const ok = await updateBetaIssueStatus(env.ANALYTICS_DB, id, String(body?.status || ""));
@@ -1440,6 +1457,9 @@ export default {
       }
       if (url.pathname.startsWith("/admin/api/bugs/") && request.method === "DELETE") {
         const id = url.pathname.slice("/admin/api/bugs/".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        if (!id) {
+          return jsonResponse({ ok: false, error: "Invalid bug ID" }, 400);
+        }
         const ok = await deleteBetaIssue(env.ANALYTICS_DB, env.BUG_MEDIA, id);
         return sendAdmin({ status: ok ? 200 : 404, body: { ok } }, auth.refreshedCookie);
       }

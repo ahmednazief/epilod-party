@@ -85,6 +85,7 @@ const SCORE_COLOR_STOPS: ReadonlyArray<{ score: number; rgb: [number, number, nu
 export function getRatingScorePalette(score: number): {
   top: string;
   bottom: string;
+  rgb: string;
   glow: string;
   text: string;
   tintBg: string;
@@ -108,8 +109,9 @@ export function getRatingScorePalette(score: number): {
   const lg = Math.min(255, Math.round(g + (255 - g) * 0.28));
   const lb = Math.min(255, Math.round(b + (255 - b) * 0.28));
   return {
-    top: `rgba(${lr}, ${lg}, ${lb}, 0.56)`,
-    bottom: `rgba(${r}, ${g}, ${b}, 0.44)`,
+    top: `rgba(${lr}, ${lg}, ${lb}, 0.60)`,
+    bottom: `rgba(${r}, ${g}, ${b}, 0.46)`,
+    rgb: `${r}, ${g}, ${b}`,
     glow: `rgba(${r}, ${g}, ${b}, 0.62)`,
     text: `rgb(${lr}, ${lg}, ${lb})`,
     tintBg: `rgba(${r}, ${g}, ${b}, 0.16)`,
@@ -157,7 +159,7 @@ const RATING_LABELS_AR: Record<number, string> = {
   1: "سيء جداً",
   2: "مخيب",
   3: "ضعيف",
-  4: "أقل من العادي",
+  4: "متواضع",
   5: "متوسط",
   6: "مقبول",
   7: "جيد",
@@ -175,27 +177,121 @@ export function getRatingLabel(score: number): string {
   return RATING_LABELS[base] ?? "Good";
 }
 
+const GENERIC_MEDIA_STEMS: ReadonlySet<string> = new Set([
+  "stream",
+  "video",
+  "movie",
+  "film",
+  "media",
+  "clip",
+  "file",
+  "index",
+  "master",
+  "playlist",
+  "download",
+  "videoplayback",
+  "untitled",
+  "temp",
+  "test",
+  "sample",
+  "watch",
+  "episode",
+  "ep",
+  "faselhd",
+  "egybest",
+  "mycima",
+  "wecima",
+  "cimanow",
+  "cima4u",
+  "arabseed",
+  "akwam",
+  "shahed4u",
+  "shahid",
+  "topcinema",
+  "aflam",
+  "فيلم",
+  "فيديو",
+  "حلقة",
+  "مسلسل",
+]);
+
+function isGenericStem(stem: string): boolean {
+  const clean = stem.trim().toLowerCase();
+  if (!clean) return true;
+  if (/^\d+$/.test(clean)) return true;
+  return GENERIC_MEDIA_STEMS.has(clean);
+}
+
+const RELEASE_TAG_RE =
+  /\b(2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|bluray|bdrip|brrip|web[-.\s]?dl|webrip|hdtv|dvdrip|remux|x264|x265|h\.?264|h\.?265|hevc|av1|10bit|8bit|aac|ac3|eac3|dts(?:-hd)?|truehd|atmos|flac|proper|repack)\b/g;
+
 function normalizeMediaStem(fileName: string | null | undefined): string {
   const cleanName = (fileName ?? "").trim();
   if (!cleanName) return "";
-  return cleanName
-    .replace(/\.[^.]+$/, "")
-    .toLowerCase()
+  const withoutExt = cleanName.replace(/\.[^.]+$/, "").toLowerCase();
+  const stripped = withoutExt
     // Strip common release/codec/resolution tags so 1080p vs 720p encodes match
     .replace(/\[[^\]]*\]|\([^)]*\)/g, " ")
-    .replace(
-      /\b(2160p|1080p|720p|480p|4k|uhd|hdr10?|dv|bluray|bdrip|brrip|web[-.\s]?dl|webrip|hdtv|dvdrip|remux|x264|x265|h\.?264|h\.?265|hevc|av1|10bit|8bit|aac|ac3|eac3|dts(?:-hd)?|truehd|atmos|flac|proper|repack)\b/g,
-      " ",
-    )
+    .replace(RELEASE_TAG_RE, " ")
     .replace(/[._-]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  if (!isGenericStem(stripped)) {
+    return stripped;
+  }
+  // If stripping brackets collapsed a site-branded or numbered title
+  // (e.g. "FaselHD [Inception] 1080p.mp4" or "videoplayback (2).mp4"),
+  // keep the bracket contents so distinct movies never collide.
+  const preserved = withoutExt
+    .replace(/[[\]()]/g, " ")
+    .replace(RELEASE_TAG_RE, " ")
+    .replace(/[._-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return preserved || stripped;
+}
+
+export function isGenericRatingMediaName(fileName: string | null | undefined): boolean {
+  return isGenericStem(normalizeMediaStem(fileName));
+}
+
+export function extractDurationBucketFromRatingKey(key: string | null | undefined): number | null {
+  if (!key) return null;
+  const match = key.match(/_(\d+)$/);
+  if (!match) return null;
+  const bucket = Number(match[1]);
+  if (!Number.isFinite(bucket) || bucket <= 0 || !Number.isInteger(bucket)) return null;
+  return bucket;
+}
+
+export function isSavedRatingDurationCompatible(
+  savedDurationSecs: number | undefined,
+  currentDurationSecs: number | null | undefined,
+): boolean {
+  if (
+    typeof savedDurationSecs !== "number" ||
+    !Number.isFinite(savedDurationSecs) ||
+    savedDurationSecs <= 0 ||
+    typeof currentDurationSecs !== "number" ||
+    !Number.isFinite(currentDurationSecs) ||
+    currentDurationSecs <= 0
+  ) {
+    return true;
+  }
+  const tolerance = Math.max(180, currentDurationSecs * 0.15);
+  return Math.abs(savedDurationSecs - currentDurationSecs) <= tolerance;
 }
 
 /**
- * Builds a deterministic, duration-free ID for persisting personal episode/movie ratings locally.
+ * Builds a deterministic ID for persisting personal episode/movie ratings locally.
+ * Normal titled media remains duration-free for backward compatibility with saved ratings;
+ * generic/placeholder names (e.g. "Stream", "video.mp4") are bucketed by duration so
+ * unrelated videos never collide.
  */
-export function buildEpisodeRatingId(fileName: string | null | undefined): string | null {
+export function buildEpisodeRatingId(
+  fileName: string | null | undefined,
+  durationSecs?: number | null,
+): string | null {
   const rawStem = normalizeMediaStem(fileName);
   if (!rawStem) return null;
   const epMatch = rawStem.match(/^(.+?\bs\d{1,2}e\d{1,3})\b/i);
@@ -210,6 +306,13 @@ export function buildEpisodeRatingId(fileName: string | null | undefined): strin
     hash = Math.imul(hash, 0x01000193);
   }
   const hex = (hash >>> 0).toString(36);
+  if (isGenericStem(rawStem)) {
+    if (typeof durationSecs === "number" && Number.isFinite(durationSecs) && durationSecs >= 30) {
+      const durBucket = Math.round(durationSecs / 30);
+      return `${slug || "media"}_${hex}_d${durBucket}`.slice(0, 48);
+    }
+    return null;
+  }
   return `${slug || "media"}_${hex}`.slice(0, 48);
 }
 

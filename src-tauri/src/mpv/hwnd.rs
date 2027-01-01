@@ -446,17 +446,6 @@ pub fn destroy_child_hwnd(app: &AppHandle, hwnd: isize) {
     });
 }
 
-struct ScopedDc(HDC);
-impl Drop for ScopedDc {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                DeleteDC(self.0);
-            }
-        }
-    }
-}
-
 struct ScopedScreenDc(HDC);
 impl Drop for ScopedScreenDc {
     fn drop(&mut self) {
@@ -468,30 +457,176 @@ impl Drop for ScopedScreenDc {
     }
 }
 
-struct ScopedGdiObj(*mut std::ffi::c_void);
-impl Drop for ScopedGdiObj {
+/// Cached GDI handles and bitmaps for `PrintWindow` backdrop readback so continuous
+/// captures do not allocate and free full-resolution 8–33 MB bitmaps every frame.
+pub struct BackdropCaptureScratch {
+    full_dc: HDC,
+    dst_dc: HDC,
+    full_bmp: *mut c_void,
+    dst_bmp: *mut c_void,
+    old_full: *mut c_void,
+    old_dst: *mut c_void,
+    dib_bits: *mut c_void,
+    src_w: i32,
+    src_h: i32,
+    dst_w: i32,
+    dst_h: i32,
+}
+
+unsafe impl Send for BackdropCaptureScratch {}
+
+impl Drop for BackdropCaptureScratch {
     fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                DeleteObject(self.0);
+        unsafe {
+            if !self.full_dc.is_null() {
+                if !self.old_full.is_null() {
+                    SelectObject(self.full_dc, self.old_full);
+                    self.old_full = std::ptr::null_mut();
+                }
+                if !self.full_bmp.is_null() {
+                    DeleteObject(self.full_bmp);
+                    self.full_bmp = std::ptr::null_mut();
+                }
+                DeleteDC(self.full_dc);
+                self.full_dc = std::ptr::null_mut();
+            } else if !self.full_bmp.is_null() {
+                DeleteObject(self.full_bmp);
+                self.full_bmp = std::ptr::null_mut();
+            }
+            if !self.dst_dc.is_null() {
+                if !self.old_dst.is_null() {
+                    SelectObject(self.dst_dc, self.old_dst);
+                    self.old_dst = std::ptr::null_mut();
+                }
+                if !self.dst_bmp.is_null() {
+                    DeleteObject(self.dst_bmp);
+                    self.dst_bmp = std::ptr::null_mut();
+                }
+                DeleteDC(self.dst_dc);
+                self.dst_dc = std::ptr::null_mut();
+            } else if !self.dst_bmp.is_null() {
+                DeleteObject(self.dst_bmp);
+                self.dst_bmp = std::ptr::null_mut();
+            }
+            self.dib_bits = std::ptr::null_mut();
+        }
+    }
+}
+
+impl BackdropCaptureScratch {
+    unsafe fn ensure_buffers(
+        &mut self,
+        screen_dc: HDC,
+        src_w: i32,
+        src_h: i32,
+        dst_w: i32,
+        dst_h: i32,
+    ) -> Result<(), String> {
+        if self.full_dc.is_null() {
+            self.full_dc = CreateCompatibleDC(screen_dc);
+            if self.full_dc.is_null() {
+                return Err("CreateCompatibleDC failed".to_string());
             }
         }
+        if self.dst_dc.is_null() {
+            self.dst_dc = CreateCompatibleDC(screen_dc);
+            if self.dst_dc.is_null() {
+                return Err("CreateCompatibleDC failed".to_string());
+            }
+        }
+        if self.full_bmp.is_null() || self.src_w != src_w || self.src_h != src_h {
+            if !self.old_full.is_null() {
+                SelectObject(self.full_dc, self.old_full);
+                self.old_full = std::ptr::null_mut();
+            }
+            if !self.full_bmp.is_null() {
+                DeleteObject(self.full_bmp);
+                self.full_bmp = std::ptr::null_mut();
+            }
+            let bmp = CreateCompatibleBitmap(screen_dc, src_w, src_h);
+            if bmp.is_null() {
+                return Err("CreateCompatibleBitmap failed".to_string());
+            }
+            self.old_full = SelectObject(self.full_dc, bmp);
+            self.full_bmp = bmp;
+            self.src_w = src_w;
+            self.src_h = src_h;
+        }
+        if self.dst_bmp.is_null()
+            || self.dib_bits.is_null()
+            || self.dst_w != dst_w
+            || self.dst_h != dst_h
+        {
+            if !self.old_dst.is_null() {
+                SelectObject(self.dst_dc, self.old_dst);
+                self.old_dst = std::ptr::null_mut();
+            }
+            if !self.dst_bmp.is_null() {
+                DeleteObject(self.dst_bmp);
+                self.dst_bmp = std::ptr::null_mut();
+            }
+            self.dib_bits = std::ptr::null_mut();
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: dst_w,
+                    biHeight: -dst_h, // Negative height = top-down row order matching HTML Canvas ImageData
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed()],
+            };
+            let mut dib_bits: *mut std::ffi::c_void = std::ptr::null_mut();
+            let bmp = CreateDIBSection(
+                self.dst_dc,
+                &bmi,
+                DIB_RGB_COLORS,
+                &mut dib_bits,
+                std::ptr::null_mut(),
+                0,
+            );
+            if bmp.is_null() || dib_bits.is_null() {
+                if !bmp.is_null() {
+                    DeleteObject(bmp);
+                }
+                return Err("CreateDIBSection failed".to_string());
+            }
+            self.old_dst = SelectObject(self.dst_dc, bmp);
+            self.dst_bmp = bmp;
+            self.dib_bits = dib_bits;
+            self.dst_w = dst_w;
+            self.dst_h = dst_h;
+        }
+        Ok(())
     }
 }
 
 /// Capture the native hardware `EpilodMpvSurface` window via `PrintWindow(PW_RENDERFULLCONTENT)`
 /// and downsample via GDI HALFTONE StretchBlt into `[u16 LE width, u16 LE height, RGBA...]`.
-/// Runs off the UI thread so DWM readback never blocks WebView2 or window input messages.
+/// Runs off the UI thread while holding `scratch_slot` so teardown synchronizes cleanly
+/// before destroying the HWND and frees cached GDI bitmaps.
 pub fn capture_child_backdrop_rgba(
     hwnd: isize,
     max_width: i32,
     max_height: i32,
     closing: &AtomicBool,
+    scratch_slot: &Mutex<Option<BackdropCaptureScratch>>,
 ) -> Result<Vec<u8>, String> {
     if hwnd == 0 || closing.load(Ordering::Acquire) {
         return Ok(Vec::new());
     }
     const PW_RENDERFULLCONTENT: u32 = 2;
+
+    let mut scratch_guard = scratch_slot.lock().unwrap_or_else(|e| e.into_inner());
+    if closing.load(Ordering::Acquire) {
+        return Ok(Vec::new());
+    }
 
     unsafe {
         let hwnd_ptr = hwnd as HWND;
@@ -526,62 +661,44 @@ pub fn capture_child_backdrop_rgba(
         }
         let _screen_guard = ScopedScreenDc(screen_dc);
 
-        let full_dc = ScopedDc(CreateCompatibleDC(screen_dc));
-        let dst_dc = ScopedDc(CreateCompatibleDC(screen_dc));
-        if full_dc.0.is_null() || dst_dc.0.is_null() {
-            return Err("CreateCompatibleDC failed".to_string());
-        }
+        let scratch = scratch_guard.get_or_insert_with(|| BackdropCaptureScratch {
+            full_dc: std::ptr::null_mut(),
+            dst_dc: std::ptr::null_mut(),
+            full_bmp: std::ptr::null_mut(),
+            dst_bmp: std::ptr::null_mut(),
+            old_full: std::ptr::null_mut(),
+            old_dst: std::ptr::null_mut(),
+            dib_bits: std::ptr::null_mut(),
+            src_w: 0,
+            src_h: 0,
+            dst_w: 0,
+            dst_h: 0,
+        });
+        scratch.ensure_buffers(screen_dc, src_w, src_h, dst_w, dst_h)?;
 
-        let full_bmp = ScopedGdiObj(CreateCompatibleBitmap(screen_dc, src_w, src_h));
-        if full_bmp.0.is_null() {
-            return Err("CreateCompatibleBitmap failed".to_string());
-        }
-
-        let bmi = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: dst_w,
-                biHeight: -dst_h, // Negative height = top-down row order matching HTML Canvas ImageData
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB,
-                biSizeImage: 0,
-                biXPelsPerMeter: 0,
-                biYPelsPerMeter: 0,
-                biClrUsed: 0,
-                biClrImportant: 0,
-            },
-            bmiColors: [std::mem::zeroed()],
-        };
-
-        let mut dib_bits: *mut std::ffi::c_void = std::ptr::null_mut();
-        let dst_bmp = ScopedGdiObj(CreateDIBSection(
-            dst_dc.0,
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut dib_bits,
-            std::ptr::null_mut(),
-            0,
-        ));
-        if dst_bmp.0.is_null() || dib_bits.is_null() {
-            return Err("CreateDIBSection failed".to_string());
-        }
-
-        let old_full = SelectObject(full_dc.0, full_bmp.0);
-        let old_dst = SelectObject(dst_dc.0, dst_bmp.0);
-
-        let pw_ok = PrintWindow(hwnd_ptr, full_dc.0, PW_RENDERFULLCONTENT);
+        let pw_ok = PrintWindow(hwnd_ptr, scratch.full_dc, PW_RENDERFULLCONTENT);
         let mut out = Vec::new();
 
-        if pw_ok != 0 {
-            SetStretchBltMode(dst_dc.0, HALFTONE);
-            SetBrushOrgEx(dst_dc.0, 0, 0, std::ptr::null_mut());
+        if pw_ok != 0 && !closing.load(Ordering::Acquire) {
+            SetStretchBltMode(scratch.dst_dc, HALFTONE);
+            SetBrushOrgEx(scratch.dst_dc, 0, 0, std::ptr::null_mut());
             let blt_ok = StretchBlt(
-                dst_dc.0, 0, 0, dst_w, dst_h, full_dc.0, 0, 0, src_w, src_h, SRCCOPY,
+                scratch.dst_dc,
+                0,
+                0,
+                dst_w,
+                dst_h,
+                scratch.full_dc,
+                0,
+                0,
+                src_w,
+                src_h,
+                SRCCOPY,
             );
             if blt_ok != 0 {
                 let px_count = (dst_w as usize) * (dst_h as usize);
-                let src_slice = std::slice::from_raw_parts(dib_bits as *const u8, px_count * 4);
+                let src_slice =
+                    std::slice::from_raw_parts(scratch.dib_bits as *const u8, px_count * 4);
                 out.resize(4 + px_count * 4, 0);
                 let w_bytes = (dst_w as u16).to_le_bytes();
                 let h_bytes = (dst_h as u16).to_le_bytes();
@@ -607,13 +724,6 @@ pub fn capture_child_backdrop_rgba(
                     out.clear();
                 }
             }
-        }
-
-        if !old_full.is_null() {
-            SelectObject(full_dc.0, old_full);
-        }
-        if !old_dst.is_null() {
-            SelectObject(dst_dc.0, old_dst);
         }
 
         Ok(out)

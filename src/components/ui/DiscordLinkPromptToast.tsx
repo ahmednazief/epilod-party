@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { isDesktop } from "../../lib/bridge";
+import { FALLBACK_APP_VERSION } from "../../lib/appVersion";
 import { readLinkedAccount, runOAuthAccountAction } from "../../lib/oauthRecovery";
 import { playSoundCue } from "../../lib/soundEffects";
 import { formatUserError } from "../../lib/errors";
@@ -9,6 +10,7 @@ import { useUpdaterStore } from "../../store/useUpdaterStore";
 import { useI18n } from "../../i18n";
 import { AppCloseIcon, AppDiscordBrandIcon } from "./AppIcons";
 import { DiscordRecoveryGuideModal } from "./DiscordRecoveryGuide";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 const PROMPT_SEEN_STORAGE_KEY = "ep.discordLinkPromptSeen.v1";
 const SHOW_DELAY_MS = 2500;
@@ -45,6 +47,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
   const isAr = locale === "ar";
   const currentVersion = useUpdaterStore((s) => s.status?.currentVersion ?? "");
   const serverEndpoint = useAppStore((s) => s.serverEndpoint);
+  const screen = useAppStore((s) => s.screen);
   const pushNote = useNotificationStore((s) => s.push);
 
   const [visible, setVisible] = useState(false);
@@ -54,8 +57,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
   const [guideOpen, setGuideOpen] = useState(false);
   const dismissTimerRef = useRef<number | null>(null);
 
-  const dismiss = useCallback(() => {
-    markPromptSeen();
+  const hideToast = useCallback(() => {
     setExiting(true);
     if (dismissTimerRef.current !== null) {
       window.clearTimeout(dismissTimerRef.current);
@@ -66,6 +68,15 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
       setExiting(false);
     }, 220);
   }, []);
+
+  const dismiss = useCallback(() => {
+    markPromptSeen();
+    hideToast();
+  }, [hideToast]);
+
+  const autoDismiss = useCallback(() => {
+    hideToast();
+  }, [hideToast]);
 
   useEffect(() => {
     return () => {
@@ -82,24 +93,25 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
       return;
     }
     if (!isDesktop()) return;
+    if (screen === "room") return;
     if (readLinkedAccount() || hasSeenPrompt()) return;
 
     const timer = window.setTimeout(() => {
-      if (!readLinkedAccount() && !hasSeenPrompt()) {
+      if (useAppStore.getState().screen !== "room" && !readLinkedAccount() && !hasSeenPrompt()) {
         setVisible(true);
       }
     }, SHOW_DELAY_MS);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [screen]);
 
   useEffect(() => {
     if (isDevPreviewEnabled()) return;
     if (!visible || exiting || hovered || connecting || guideOpen) return;
     const timer = window.setTimeout(() => {
-      dismiss();
+      autoDismiss();
     }, AUTO_DISMISS_MS);
     return () => window.clearTimeout(timer);
-  }, [visible, exiting, hovered, connecting, guideOpen, dismiss]);
+  }, [visible, exiting, hovered, connecting, guideOpen, autoDismiss]);
 
   const handleConnect = async () => {
     if (connecting) return;
@@ -109,7 +121,7 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
         provider: "discord",
         mode: "link",
         serverEndpoint,
-        appVersion: currentVersion || "0.6.4",
+        appVersion: currentVersion || FALLBACK_APP_VERSION,
       });
       if (res.ok) {
         playSoundCue("codeCopied");
@@ -175,22 +187,24 @@ export const DiscordLinkPromptToast = memo(function DiscordLinkPromptToast() {
             <div className="flex-1 min-w-0">
               <div className="flex items-start justify-between gap-2">
                 <p className="text-[12.5px] font-semibold text-white leading-tight">
-                  {isAr ? "احفظ حسابك مع Discord" : "Back up with Discord"}
+                  {isAr ? "احفظ بياناتك على Discord" : "Back up with Discord"}
                 </p>
-                <button
-                  type="button"
-                  onClick={dismiss}
-                  aria-label={isAr ? "إغلاق تذكير نسخ Discord" : "Dismiss Discord backup reminder"}
-                  className="ep-bar-icon-btn -mt-0.5 -me-0.5 h-5 w-5 rounded-full flex items-center justify-center text-white/45 hover:text-white cursor-pointer shrink-0"
-                >
-                  <AppCloseIcon size={12} />
-                </button>
+                <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+                  <button
+                    type="button"
+                    onClick={dismiss}
+                    aria-label={isAr ? "إغلاق تذكير نسخ Discord" : "Dismiss Discord backup reminder"}
+                    className="ep-bar-icon-btn -mt-0.5 -me-0.5 h-5 w-5 rounded-full flex items-center justify-center text-white/45 hover:text-white cursor-pointer shrink-0"
+                  >
+                    <AppCloseIcon size={12} />
+                  </button>
+                </GlassHoverTip>
               </div>
 
               <p className="mt-1 text-[11.5px] leading-snug text-white/65">
                 {isAr
-                  ? "بضغطة واحدة وبدون كلمة سر — احفظ أصدقاءك وتقييماتك وسجل مشاهدتك."
-                  : "One click, no password — keep your friends, ratings, and watch history safe."}
+                  ? "خلي أصدقاءك وتقييماتك وسجل مشاهدتك محفوظين لو غيّرت جهازك أو نزّلت ويندوز."
+                  : "Keep your friends, ratings, and history safe if you switch PCs or reinstall Windows."}
               </p>
 
               <div className="mt-3 flex items-center justify-between gap-2">

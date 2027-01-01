@@ -24,6 +24,7 @@ import { clampPartySidebarWidth, DEFAULT_PARTY_SIDEBAR_WIDTH } from "../lib/part
 import { useChatStore } from "./useChatStore";
 import { usePollStore } from "./usePollStore";
 import { useRatingStore } from "./useRatingStore";
+import { useStreamStore } from "./useStreamStore";
 import {
   sanitizeRoomCodeInput,
   sanitizeUsername,
@@ -210,6 +211,7 @@ interface AppState {
   settingsTab: SettingsTab;
   shortcutsOpen: boolean;
   myRatingsOpen: boolean;
+  overlayModalCount: number;
   selectedFilePath: string | null;
   selectedFileName: string | null;
   roomEntryPrePlayEligible: boolean;
@@ -294,6 +296,8 @@ interface AppState {
   closeShortcuts: () => void;
   openMyRatings: () => void;
   closeMyRatings: () => void;
+  incrementOverlayModal: () => void;
+  decrementOverlayModal: () => void;
   enterRoom: (
     code: string,
     literalRoom?: boolean,
@@ -577,6 +581,7 @@ export const useAppStore = create<AppState>((set) => ({
   settingsTab: "server",
   shortcutsOpen: false,
   myRatingsOpen: false,
+  overlayModalCount: 0,
   selectedFilePath: null,
   selectedFileName: null,
   roomEntryPrePlayEligible: false,
@@ -1014,6 +1019,7 @@ export const useAppStore = create<AppState>((set) => ({
       settingsOpen: true,
       shortcutsOpen: false,
       myRatingsOpen: false,
+  overlayModalCount: 0,
       settingsTab:
         tab === "prefs"
           ? "profile"
@@ -1027,6 +1033,9 @@ export const useAppStore = create<AppState>((set) => ({
   closeShortcuts: () => set({ shortcutsOpen: false }),
   openMyRatings: () => set({ myRatingsOpen: true, settingsOpen: false, shortcutsOpen: false }),
   closeMyRatings: () => set({ myRatingsOpen: false }),
+  incrementOverlayModal: () => set((s) => ({ overlayModalCount: s.overlayModalCount + 1 })),
+  decrementOverlayModal: () =>
+    set((s) => ({ overlayModalCount: Math.max(0, s.overlayModalCount - 1) })),
 
   enterRoom: (code, literalRoom, hostOnlyRoom, creatingRoom) => {
     const prev = useAppStore.getState();
@@ -1042,6 +1051,9 @@ export const useAppStore = create<AppState>((set) => ({
       noteStore.dismissByTag(VOICE_HEALTH_NOTE_TAG);
       noteStore.dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);
       useVoiceStore.getState().resetSession();
+      useRatingStore.getState().resetSession();
+      usePollStore.getState().resetSession();
+      useStreamStore.getState().reset();
     }
     set((s) => ({
       screen: "room",
@@ -1056,6 +1068,7 @@ export const useAppStore = create<AppState>((set) => ({
       settingsOpen: false,
       shortcutsOpen: false,
       myRatingsOpen: false,
+  overlayModalCount: 0,
     }));
   },
 
@@ -1078,6 +1091,7 @@ export const useAppStore = create<AppState>((set) => ({
     noteStore.dismissByTag(VOICE_PEER_BLOCKED_NOTE_TAG);
     useSubtitleStore.getState().clearSharedSubtitles();
     useVoiceStore.getState().resetSession();
+    useRatingStore.getState().resetSession();
     usePollStore.getState().resetSession();
     set({
       roomCode: "",
@@ -1132,6 +1146,7 @@ export const useAppStore = create<AppState>((set) => ({
       settingsOpen: false,
       shortcutsOpen: false,
       myRatingsOpen: false,
+  overlayModalCount: 0,
     });
   },
 

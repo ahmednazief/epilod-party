@@ -13,6 +13,7 @@ import { useRatingStore } from "../store/useRatingStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useI18n } from "../i18n";
 import { AppCloseIcon } from "./ui/AppIcons";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { PlayerSkipEpisodeIcon } from "./ui/PlayerIcons";
 
 const AUTO_NEXT_OUTRO_DELAY_MS = 4500;
@@ -23,6 +24,7 @@ interface NextEpisodeOverlayProps {
   popoverOpen: boolean;
   lockedForLocalUser: boolean;
   chromeVisible?: boolean;
+  inline?: boolean;
   onNextEpisode: () => void;
 }
 
@@ -37,6 +39,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   popoverOpen,
   lockedForLocalUser,
   chromeVisible = true,
+  inline = false,
   onNextEpisode,
 }: NextEpisodeOverlayProps) {
   const { dir, locale } = useI18n();
@@ -73,6 +76,12 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
   const [ratingWaitExpired, setRatingWaitExpired] = useState(false);
   const [postRatingQuickAdvance, setPostRatingQuickAdvance] = useState(false);
   const wasWaitingForRatingRef = useRef(false);
+
+  useEffect(() => {
+    setPostRatingQuickAdvance(false);
+    setRatingWaitExpired(false);
+    wasWaitingForRatingRef.current = false;
+  }, [videoKey]);
 
   useEffect(() => {
     if (waitingForRating) {
@@ -228,6 +237,65 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
     dismissOutro(current.outroKey);
   };
 
+  const groupNode = (
+    <div
+      dir={dir}
+      className={`inline-flex items-center gap-1.5 ${
+        presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
+      }`}
+    >
+      <GlassHoverTip label={titleText}>
+        <button
+          type="button"
+          data-glass-region="true"
+          onClick={handleGoNext}
+          aria-label={isAr ? `الحلقة التالية: ${current.nextLabel}` : `Next Episode: ${current.nextLabel}`}
+          className="ep-glass-liquid-pill ep-press relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none"
+        >
+          {shouldAutoAdvance && (
+            <span
+              aria-hidden="true"
+              className={`ep-intro-countdown-fill absolute inset-0 pointer-events-none ${
+                isAr ? "origin-right" : "origin-left"
+              }`}
+              style={{ transform: `scaleX(${autoProgress})` }}
+            />
+          )}
+          <span className="relative z-[1] flex items-center gap-2">
+            <PlayerSkipEpisodeIcon direction="next" size={15} className="rtl:-scale-x-100" />
+            <span>{isAr ? "الحلقة التالية" : "Next Episode"}</span>
+            {current.nextBadge && (
+              <span dir="ltr" className="text-[11px] font-medium text-white/75 num">
+                {current.nextBadge}
+              </span>
+            )}
+            {shouldAutoAdvance && (
+              <span dir={isAr ? "rtl" : "ltr"} className="text-[11px] font-medium text-accent-soft num">
+                {remainingSecs}{isAr ? "ث" : "s"}
+              </span>
+            )}
+          </span>
+        </button>
+      </GlassHoverTip>
+
+      <GlassHoverTip label={isAr ? "إغلاق تنبيه الحلقة التالية" : "Dismiss Next Episode prompt"}>
+        <button
+          type="button"
+          data-glass-region="true"
+          onClick={handleDismiss}
+          aria-label={isAr ? "البقاء في الحلقة الحالية" : "Stay on current episode"}
+          className="ep-glass-liquid-pill ep-press h-9.5 w-9.5 rounded-full inline-flex items-center justify-center text-white/75 hover:text-white cursor-pointer select-none shrink-0"
+        >
+          <AppCloseIcon size={13} />
+        </button>
+      </GlassHoverTip>
+    </div>
+  );
+
+  if (inline) {
+    return groupNode;
+  }
+
   return (
     <div
       style={{
@@ -240,56 +308,7 @@ export const NextEpisodeOverlay = memo(function NextEpisodeOverlay({
       }`}
     >
       <div className={`w-full flex justify-end ${fullWidthPlayBar ? "" : "max-w-[1140px]"}`}>
-        <div
-          dir={dir}
-          className={`inline-flex items-center gap-1.5 ${
-            presence.exiting ? "pointer-events-none ep-fluid-overlay-out" : "pointer-events-auto ep-fluid-overlay-in"
-          }`}
-        >
-          <button
-            type="button"
-            data-glass-region="true"
-            onClick={handleGoNext}
-            title={titleText}
-            aria-label={isAr ? `الحلقة التالية: ${current.nextLabel}` : `Next Episode: ${current.nextLabel}`}
-            className="ep-glass-liquid-pill relative overflow-hidden h-9.5 px-4 rounded-full inline-flex items-center gap-2 text-[13px] font-semibold tracking-tight text-white/95 hover:text-white cursor-pointer select-none"
-          >
-            {shouldAutoAdvance && (
-              <span
-                aria-hidden="true"
-                className={`ep-intro-countdown-fill absolute inset-0 pointer-events-none ${
-                  isAr ? "origin-right" : "origin-left"
-                }`}
-                style={{ transform: `scaleX(${autoProgress})` }}
-              />
-            )}
-            <span className="relative z-[1] flex items-center gap-2">
-              <PlayerSkipEpisodeIcon direction="next" size={15} className="rtl:-scale-x-100" />
-              <span>{isAr ? "الحلقة التالية" : "Next Episode"}</span>
-              {current.nextBadge && (
-                <span dir="ltr" className="text-[11px] font-medium text-white/75 num">
-                  {current.nextBadge}
-                </span>
-              )}
-              {shouldAutoAdvance && (
-                <span dir={isAr ? "rtl" : "ltr"} className="text-[11px] font-medium text-accent-soft num">
-                  {remainingSecs}{isAr ? "ث" : "s"}
-                </span>
-              )}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            data-glass-region="true"
-            onClick={handleDismiss}
-            aria-label={isAr ? "البقاء في الحلقة الحالية" : "Stay on current episode"}
-            title={isAr ? "إغلاق تنبيه الحلقة التالية" : "Dismiss Next Episode prompt"}
-            className="ep-glass-liquid-pill h-9.5 w-9.5 rounded-full inline-flex items-center justify-center text-white/75 hover:text-white cursor-pointer select-none shrink-0"
-          >
-            <AppCloseIcon size={13} />
-          </button>
-        </div>
+        {groupNode}
       </div>
     </div>
   );

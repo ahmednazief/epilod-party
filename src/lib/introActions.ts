@@ -9,7 +9,11 @@ import { usePlayerStore } from "../store/usePlayerStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { mpvSeek, type DetectedIntro } from "./mpv";
 import { nextClientSeekSeq, resetSharedRelativeSeek } from "./seekCoalesce";
-import { getControllerLockState, resolveEffectiveUsername } from "./syncController";
+import {
+  getControllerLockState,
+  maskPeerDisplayName,
+  resolveEffectiveUsername,
+} from "./syncController";
 import { syncUserSeek } from "./syncplay";
 
 export interface IntroSeekDeps {
@@ -80,11 +84,18 @@ export async function executeSkipIntro(
 
   if (ctrlLock.lockedForLocalUser && !aligning) {
     const isAr = getLocale() === "ar";
-    player.flashFeedback(
+    const controllerLabel =
       ctrlLock.controllers.length > 0
-        ? (isAr ? `التحكم لدى ${ctrlLock.controllers[0]}` : `Controlled by ${ctrlLock.controllers[0]}`)
-        : ctrlLock.hostUsername
-          ? (isAr ? `التحكم للمضيف (${ctrlLock.hostUsername})` : `Host control (${ctrlLock.hostUsername})`)
+        ? maskPeerDisplayName(ctrlLock.controllers[0], app.hideParticipants, isAr, effectiveUser)
+        : null;
+    const hostLabel = ctrlLock.hostUsername
+      ? maskPeerDisplayName(ctrlLock.hostUsername, app.hideParticipants, isAr, effectiveUser)
+      : null;
+    player.flashFeedback(
+      controllerLabel
+        ? (isAr ? `التحكم لدى ${controllerLabel}` : `Controlled by ${controllerLabel}`)
+        : hostLabel
+          ? (isAr ? `التحكم للمضيف (${hostLabel})` : `Host control (${hostLabel})`)
           : (isAr ? "التحكم مقفل" : "Controller locked")
     );
     return false;

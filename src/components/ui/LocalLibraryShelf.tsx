@@ -1,177 +1,227 @@
-import { useEffect, useMemo, useState } from "react";
-import { buildContinueWatchingItems, type ContinueWatchingItem } from "../../lib/continueWatching";
-import { fetchMediaPoster, getCachedMediaPoster } from "../../lib/mediaPoster";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { ContinueWatchingItem } from "../../lib/continueWatching";
 import type { SeriesProgressEntry } from "../../lib/seriesProgress";
-import { useRecentRoomsStore } from "../../store/useRecentRoomsStore";
-import { useResumeStore } from "../../store/useResumeStore";
-import { useSeriesProgressStore } from "../../store/useSeriesProgressStore";
 import { useI18n } from "../../i18n";
-import { AppWatchInviteTicketIcon, AppWatchlistFilmIcon } from "./AppIcons";
+import { formatPlural } from "../../i18n/plural";
+import { AppCloseIcon, ContinuePosterPlaceholderIcon } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 
-interface LibraryCard {
-  id: string;
-  title: string;
-  subtitle: string;
-  kind: "series" | "movie";
-  progressPct: number;
-  seriesEntry?: SeriesProgressEntry;
-  movieItem?: ContinueWatchingItem;
-}
-
-interface LocalLibraryShelfProps {
+export interface LocalLibraryShelfProps {
+  items: readonly ContinueWatchingItem[];
+  posterByItemId: Record<string, string | null>;
+  failedPosters: Record<string, boolean>;
+  onPosterError: (itemId: string) => void;
   onOpenSeries: (entry: SeriesProgressEntry) => void;
   onOpenMovie: (item: ContinueWatchingItem) => void;
-  excludeItemId?: string | null;
+  onRemoveItem?: (item: ContinueWatchingItem) => void;
+  onLocateSeriesFolder?: (entry: SeriesProgressEntry) => void;
+  missingSeriesKey?: string | null;
 }
 
 export function LocalLibraryShelf({
+  items,
+  posterByItemId,
+  failedPosters,
+  onPosterError,
   onOpenSeries,
   onOpenMovie,
-  excludeItemId,
+  onRemoveItem,
+  onLocateSeriesFolder,
+  missingSeriesKey = null,
 }: LocalLibraryShelfProps) {
-  const seriesMap = useSeriesProgressStore((s) => s.series);
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
-  const resumeEntries = useResumeStore((s) => s.entries);
-  const recentRooms = useRecentRoomsStore((s) => s.rooms);
-  const [posterUrls, setPosterUrls] = useState<Record<string, string>>({});
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollMask, setScrollMask] = useState<{ top: boolean; bottom: boolean }>({
+    top: false,
+    bottom: false,
+  });
 
-  const cards = useMemo<LibraryCard[]>(() => {
-    const out: LibraryCard[] = [];
-    const continueItems = buildContinueWatchingItems(seriesMap, resumeEntries, recentRooms, 10);
-    for (const item of continueItems) {
-      if (excludeItemId && item.id === excludeItemId) continue;
-      if (item.kind === "series" && item.seriesEntry) {
-        const s = item.seriesEntry;
-        const watchedCount = s.watchedKeys?.length ?? 0;
-        const total = s.totalEpisodes ?? Math.max(1, watchedCount);
-        const pct =
-          item.progressRatio !== null
-            ? Math.min(100, Math.round(item.progressRatio * 100))
-            : Math.min(100, Math.round((watchedCount / total) * 100));
-        out.push({
-          id: `ser-${s.seriesKey}`,
-          title: item.title,
-          subtitle:
-            item.badgeText ||
-            item.timeLeftLabel ||
-            (isAr ? `${watchedCount}/${total} حلقة` : `${watchedCount}/${total} eps`),
-          kind: "series",
-          progressPct: pct,
-          seriesEntry: s,
-        });
-      } else {
-        const pct =
-          item.progressRatio !== null
-            ? Math.min(100, Math.round(item.progressRatio * 100))
-            : 0;
-        out.push({
-          id: `mov-${item.id}`,
-          title: item.title,
-          subtitle:
-            item.timeLeftLabel ||
-            item.badgeText ||
-            (isAr ? `تمت مشاهدة ${pct}%` : `${pct}% watched`),
-          kind: "movie",
-          progressPct: pct,
-          movieItem: item,
-        });
-      }
-    }
-    return out.slice(0, 10);
-  }, [seriesMap, resumeEntries, recentRooms, excludeItemId, isAr]);
+  const syncScrollMask = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const top = el.scrollTop > 4;
+    const bottom = el.scrollTop + el.clientHeight < el.scrollHeight - 4;
+    setScrollMask((prev) =>
+      prev.top === top && prev.bottom === bottom ? prev : { top, bottom },
+    );
+  }, []);
 
-  useEffect(() => {
-    let active = true;
-    for (const card of cards) {
-      const cached = getCachedMediaPoster(card.title, card.kind);
-      if (cached) {
-        setPosterUrls((prev) =>
-          prev[card.id] === cached ? prev : { ...prev, [card.id]: cached },
-        );
-        continue;
-      }
-      void fetchMediaPoster(card.title, card.kind).then((res) => {
-        if (!active || !res) return;
-        setPosterUrls((prev) =>
-          prev[card.id] === res ? prev : { ...prev, [card.id]: res },
-        );
-      });
-    }
-    return () => {
-      active = false;
-    };
-  }, [cards]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    syncScrollMask();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(syncScrollMask);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [syncScrollMask, items.length, missingSeriesKey]);
 
-  if (cards.length === 0) return null;
+  if (items.length === 0) return null;
+
+  const countLabel = formatPlural(
+    locale,
+    items.length,
+    isAr
+      ? {
+          one: "عنصر واحد",
+          two: "عنصران",
+          few: "{count} عناصر",
+          many: "{count} عنصراً",
+          other: "{count} عنصر",
+        }
+      : {
+          one: "{count} item",
+          other: "{count} items",
+        },
+  );
 
   return (
-    <section dir={dir} aria-label={isAr ? "مكتبتك المحلية" : "Local cinema library"} className="w-full max-w-[680px] mt-4">
-      <div className="mb-2 flex items-center justify-between px-1">
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.1em] text-white/50">
-          {isAr ? "مكتبتك المحلية" : "Local Cinema Library"}
-        </span>
-        <span className="text-[10px] text-white/35 num">
-          {isAr
-            ? cards.length === 1
-              ? "1 عنصر"
-              : cards.length === 2
-                ? "2 عنصران"
-                : cards.length <= 10
-                  ? `${cards.length} عناصر`
-                  : `${cards.length} عنصر`
-            : `${cards.length} ${cards.length === 1 ? "item" : "items"}`}
-        </span>
-      </div>
-      <div className="ep-menu-scroll flex gap-2.5 overflow-x-auto pb-1">
-        {cards.map((card) => {
-          const poster = posterUrls[card.id];
-          return (
-            <button
-              key={card.id}
-              type="button"
-              onClick={() => {
-                if (card.seriesEntry) onOpenSeries(card.seriesEntry);
-                else if (card.movieItem) onOpenMovie(card.movieItem);
-              }}
-              className="ep-press group relative w-28 shrink-0 overflow-hidden rounded-2xl border border-white/10 bg-white/[0.04] text-start transition hover:border-accent-soft/45 cursor-pointer"
-            >
-              <div className="relative h-36 w-full bg-gradient-to-br from-violet-950/60 via-[#151128] to-black/80 overflow-hidden">
-                {poster ? (
-                  <img
-                    src={poster}
-                    alt={card.title}
-                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-white/40">
-                    {card.kind === "series" ? (
-                      <AppWatchInviteTicketIcon size={24} />
+    <div
+      ref={scrollRef}
+      onScroll={syncScrollMask}
+      data-mask-top={scrollMask.top ? "true" : undefined}
+      data-mask-bottom={scrollMask.bottom ? "true" : undefined}
+      dir={dir}
+      aria-label={isAr ? `مكتبتك المحلية — ${countLabel}` : `Local library — ${countLabel}`}
+      className="ep-menu-scroll ep-recents-scroll max-h-[308px] overflow-y-auto px-3 pt-2.5 pb-3 space-y-0.5"
+    >
+      {items.map((item, idx) => {
+        const isSeries = item.kind === "series" && Boolean(item.seriesEntry);
+        const isMissing = isSeries && Boolean(missingSeriesKey) && missingSeriesKey === item.seriesEntry?.seriesKey;
+        const episodeOrKindLabel =
+          item.kind === "series"
+            ? item.badgeText?.replace(/^(?:Resume|متابعة)\s+/i, "") || null
+            : null;
+        const seriesMetaLabel =
+          item.kind === "series"
+            ? item.seasonLabel && (!episodeOrKindLabel || !/\bS\d+/i.test(episodeOrKindLabel))
+              ? episodeOrKindLabel
+                ? `${item.seasonLabel} · ${episodeOrKindLabel}`
+                : item.seasonLabel
+              : episodeOrKindLabel
+            : !item.timeLeftLabel
+              ? isAr
+                ? "فيلم"
+                : "Movie"
+              : null;
+        const posterUrl = !failedPosters[item.id] ? posterByItemId[item.id] : null;
+        const progressPct =
+          item.progressRatio !== null && item.progressRatio > 0.02
+            ? Math.min(100, Math.round(item.progressRatio * 100))
+            : null;
+
+        return (
+          <div
+            key={item.id}
+            style={{ animationDelay: `${40 + Math.min(idx, 5) * 45}ms` }}
+            className="ep-room-row ep-recent-card-in group relative rounded-[12px] px-3 py-2 min-h-[61px] flex flex-col gap-1.5 text-start"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <GlassHoverTip
+                label={isAr ? "متابعة بدون إنترنت" : "Resume offline"}
+                className="flex-1 flex min-w-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (item.kind === "series" && item.seriesEntry) {
+                      onOpenSeries(item.seriesEntry);
+                    } else {
+                      onOpenMovie(item);
+                    }
+                  }}
+                  className="flex-1 flex items-center gap-3 min-w-0 text-start cursor-pointer focus-visible:outline-none"
+                >
+                  <div className="w-[34px] h-[50px] rounded-[7px] overflow-hidden shrink-0">
+                    {posterUrl ? (
+                      <img
+                        src={posterUrl}
+                        alt=""
+                        onError={() => onPosterError(item.id)}
+                        className="w-full h-full object-cover bg-white/[0.06] ring-1 ring-white/[0.10] shadow-[0_4px_12px_-3px_rgba(0,0,0,0.55)]"
+                      />
                     ) : (
-                      <AppWatchlistFilmIcon size={24} />
+                      <div className="ep-room-poster-fallback w-full h-full flex items-center justify-center">
+                        <ContinuePosterPlaceholderIcon size={16} className="text-white/35" />
+                      </div>
                     )}
                   </div>
-                )}
-                <div className="absolute inset-x-0 bottom-0 h-14 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
-                <div className="absolute bottom-1.5 inset-x-2">
-                  <div className="h-1 w-full rounded-full bg-white/20 overflow-hidden">
+
+                  <div className="flex-1 min-w-0 flex flex-col justify-center gap-0.5 pe-5">
                     <div
-                      className="h-full rounded-full bg-[var(--color-accent)]"
-                      style={{ width: `${card.progressPct}%` }}
-                    />
+                      dir="auto"
+                      className="truncate font-semibold text-[13px] leading-snug text-white rtl:text-right"
+                    >
+                      {item.title}
+                    </div>
+                    {(seriesMetaLabel || item.timeLeftLabel) && (
+                      <div className="flex items-center gap-1.5 text-[11px] leading-tight text-white/48 min-w-0 overflow-hidden">
+                        {seriesMetaLabel && (
+                          <span className="text-secondary num shrink-0">{seriesMetaLabel}</span>
+                        )}
+                        {seriesMetaLabel && item.timeLeftLabel && (
+                          <span aria-hidden="true" className="shrink-0">
+                            ·
+                          </span>
+                        )}
+                        {item.timeLeftLabel && (
+                          <span className="num shrink-0">{item.timeLeftLabel}</span>
+                        )}
+                      </div>
+                    )}
+                    {progressPct !== null && (
+                      <div
+                        aria-hidden="true"
+                        className="mt-1.5 h-[2.5px] w-full rounded-full bg-white/[0.08] overflow-hidden pointer-events-none"
+                      >
+                        <div
+                          className="ep-episode-progress-fill block"
+                          style={{ width: `${progressPct}%` }}
+                        />
+                      </div>
+                    )}
                   </div>
+                </button>
+              </GlassHoverTip>
+
+              {onRemoveItem && !isMissing && (
+                <div className="absolute top-2 end-2 z-10 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
+                  <GlassHoverTip label={isAr ? "إزالة" : "Remove"}>
+                    <button
+                      type="button"
+                      aria-label={
+                        isAr
+                          ? `إزالة ${item.title} من متابعة المشاهدة`
+                          : `Remove ${item.title} from continue watching`
+                      }
+                      onClick={() => onRemoveItem(item)}
+                      className="ep-press p-1 rounded-lg text-white/45 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer"
+                    >
+                      <AppCloseIcon size={12} />
+                    </button>
+                  </GlassHoverTip>
                 </div>
+              )}
+            </div>
+
+            {isMissing && item.seriesEntry && onLocateSeriesFolder && (
+              <div className="flex items-center justify-between gap-2 ps-[46px] pt-0.5">
+                <span className="text-[11px] text-warn truncate">
+                  {isAr ? "المجلد غير موجود" : "Folder not found"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onLocateSeriesFolder(item.seriesEntry!)}
+                  className="ep-press px-2.5 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] font-medium text-white cursor-pointer shrink-0 whitespace-nowrap"
+                >
+                  {isAr ? "تحديد المجلد" : "Locate folder"}
+                </button>
               </div>
-              <div className="p-2">
-                <div dir="auto" className="text-[11px] font-semibold text-white truncate rtl:text-right">
-                  {card.title}
-                </div>
-                <div className="text-[9.5px] text-white/50 truncate">{card.subtitle}</div>
-              </div>
-            </button>
-          );
-        })}
-      </div>
-    </section>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }

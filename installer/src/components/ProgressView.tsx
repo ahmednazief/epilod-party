@@ -50,6 +50,7 @@ interface ProgressViewProps {
   mode: InstallMode;
   isUninstall: boolean;
   percent: number;
+  isCancelling?: boolean;
   onCancel: () => void;
 }
 
@@ -58,6 +59,7 @@ export function ProgressView({
   mode,
   isUninstall,
   percent,
+  isCancelling = false,
   onCancel,
 }: ProgressViewProps) {
   const pool = getPhrasePool(mode, isUninstall);
@@ -96,7 +98,14 @@ export function ProgressView({
       </div>
 
       <div className="mt-3.5 w-full space-y-2">
-        <div className="ep-scrubber-track h-1.5 w-full overflow-hidden rounded-full">
+        <div
+          role="progressbar"
+          aria-valuenow={pctRounded}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-label={getOperationFooterLabel(mode, isUninstall)}
+          className="ep-scrubber-track h-1.5 w-full overflow-hidden rounded-full"
+        >
           <div
             className="ep-scrubber-fill h-full rounded-full transition-[width,opacity] duration-150 ease-out"
             style={{
@@ -115,10 +124,11 @@ export function ProgressView({
       {!isUninstall && (
         <button
           type="button"
+          disabled={isCancelling}
           onClick={onCancel}
-          className="ep-glass-pill mt-4 h-7.5 cursor-pointer rounded-full px-4 text-xs font-medium text-white/65 hover:text-white"
+          className="ep-glass-pill mt-4 h-7.5 cursor-pointer rounded-full px-4 text-xs font-medium text-white/65 hover:text-white disabled:opacity-45 disabled:cursor-not-allowed"
         >
-          Cancel
+          {isCancelling ? "Cancelling…" : "Cancel"}
         </button>
       )}
     </div>

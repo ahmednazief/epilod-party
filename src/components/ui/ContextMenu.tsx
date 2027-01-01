@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { getOpenChatSidebarLeftEdge, POPOVER_SIDEBAR_GAP } from "../../lib/watchRoomLayout";
 import { useI18n } from "../../i18n";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 export interface ContextMenuItemEntry {
   type?: "item";
@@ -264,6 +265,32 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
         e.preventDefault();
         clearSubmenuTimer();
         setOpenSubmenu(null);
+      } else if (
+        e.key === "ArrowDown" ||
+        e.key === "ArrowUp" ||
+        e.key === "Home" ||
+        e.key === "End"
+      ) {
+        const container = openSubmenu && subMenuRef.current ? subMenuRef.current : menuRef.current;
+        if (!container) return;
+        const items = Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'),
+        );
+        if (items.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        let nextIdx = 0;
+        if (e.key === "ArrowDown") {
+          nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+        } else if (e.key === "ArrowUp") {
+          nextIdx = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+        } else if (e.key === "Home") {
+          nextIdx = 0;
+        } else if (e.key === "End") {
+          nextIdx = items.length - 1;
+        }
+        items[nextIdx]?.focus();
       }
     };
     const handleBlur = () => onClose();
@@ -331,37 +358,40 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
           {entry.emojis.map((em) => {
             const active = entry.activeEmojis?.has(em) ?? false;
             return (
-              <button
-                key={em}
-                type="button"
-                onClick={() => {
-                  onClose();
-                  entry.onSelectEmoji(em);
-                }}
-                aria-label={isAr ? `تفاعل ${em}` : `React ${em}`}
-                className={`ep-press h-7 w-7 rounded-full flex items-center justify-center text-[15px] leading-none cursor-pointer ${
-                  active
-                    ? "bg-accent/30 ring-1 ring-accent-soft/50"
-                    : "hover:bg-white/[0.12]"
-                }`}
-              >
-                {em}
-              </button>
+              <GlassHoverTip key={em} label={isAr ? `تفاعل ${em}` : `React ${em}`}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    entry.onSelectEmoji(em);
+                  }}
+                  aria-label={isAr ? `تفاعل ${em}` : `React ${em}`}
+                  className={`ep-press h-7 w-7 rounded-full flex items-center justify-center text-[15px] leading-none cursor-pointer ${
+                    active
+                      ? "bg-accent/30 ring-1 ring-accent-soft/50"
+                      : "hover:bg-white/[0.12]"
+                  }`}
+                >
+                  {em}
+                </button>
+              </GlassHoverTip>
             );
           })}
           {entry.onMore && (
-            <button
-              type="button"
-              onClick={(e) => {
-                const r = e.currentTarget.getBoundingClientRect();
-                onClose();
-                entry.onMore?.(r);
-              }}
-              aria-label={isAr ? "تفاعلات أكثر" : "More reactions"}
-              className="ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] cursor-pointer"
-            >
-              <AppPlusIcon size={13} />
-            </button>
+            <GlassHoverTip label={isAr ? "تفاعلات أكثر" : "More reactions"}>
+              <button
+                type="button"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  onClose();
+                  entry.onMore?.(r);
+                }}
+                aria-label={isAr ? "تفاعلات أكثر" : "More reactions"}
+                className="ep-press h-7 w-7 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.12] cursor-pointer"
+              >
+                <AppPlusIcon size={13} />
+              </button>
+            </GlassHoverTip>
           )}
         </div>
       );
@@ -483,7 +513,7 @@ export function ContextMenu({ position, entries, compact = false, onClose }: Con
             <span className="text-[10px] font-medium text-white/65 num">{entry.badge}</span>
           )}
           {entry.shortcut && (
-            <kbd className="ep-glass-tray px-1.5 py-0.5 text-[10px] font-medium text-white/80 rounded-md shrink-0">
+            <kbd dir="ltr" className="ep-glass-tray px-1.5 py-0.5 text-[10px] font-medium text-white/80 rounded-md shrink-0">
               {entry.shortcut}
             </kbd>
           )}

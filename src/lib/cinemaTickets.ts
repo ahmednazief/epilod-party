@@ -45,6 +45,19 @@ export function saveCinemaTicket(
   return entry;
 }
 
+export function removeCinemaTicketBySessionKey(sessionKey: string): void {
+  if (!sessionKey) return;
+  try {
+    const existing = loadCinemaTickets();
+    const filtered = existing.filter((t) => t.sessionKey !== sessionKey);
+    if (filtered.length !== existing.length) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(filtered));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function getTicketsWithFriend(friendUsername: string): CinemaTicketMemory[] {
   const target = friendUsername.trim().toLowerCase();
   if (!target) return [];

@@ -1,8 +1,9 @@
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 
 interface PlayerIconProps {
   size?: number;
   className?: string;
+  style?: CSSProperties;
 }
 
 /**
@@ -1536,6 +1537,7 @@ export function PlayerRatingHeartIcon({
   size = 16,
   active = true,
   className = "",
+  style,
 }: PlayerIconProps & { active?: boolean }) {
   const uid = useId().replace(/:/g, "");
   const bodyId = `ep-heart-body-${uid}`;
@@ -1565,6 +1567,7 @@ export function PlayerRatingHeartIcon({
       fill="none"
       aria-hidden="true"
       className={className}
+      style={style}
     >
       <defs>
         <linearGradient id={bodyId} x1="3.5" y1="3" x2="20.5" y2="21" gradientUnits="userSpaceOnUse">
@@ -1628,6 +1631,30 @@ export function PlayerRatingHeartIcon({
           />
         </>
       )}
+    </svg>
+  );
+}
+
+/**
+ * Featherweight single-path heart for continuous floating ambient particles.
+ * Zero gradients or clipPaths so GPU compositing stays virtually free.
+ */
+export function PlayerTinyHeartIcon({
+  size = 8,
+  className = "",
+  style,
+}: PlayerIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      aria-hidden="true"
+      className={className}
+      style={style}
+    >
+      <path d="M12 20.65C11.42 20.65 10.88 20.42 10.4 20.02C6.02 16.38 2.8 13.38 2.8 8.95C2.8 5.62 5.42 3.15 8.55 3.15C10.18 3.15 11.28 3.86 12 4.92C12.72 3.86 13.82 3.15 15.45 3.15C18.58 3.15 21.2 5.62 21.2 8.95C21.2 13.38 17.98 16.38 13.6 20.02C13.12 20.42 12.58 20.65 12 20.65Z" />
     </svg>
   );
 }
@@ -2016,8 +2043,6 @@ export function PartySignalIcon({
   size = 14,
   className = "",
 }: PlayerIconProps & { tier?: PartySignalTier }) {
-  const uid = useId().replace(/:/g, "");
-  const glowId = `ep-sig-glow-${uid}`;
   const activeColor =
     tier === "poor"
       ? "#F87171"
@@ -2026,10 +2051,7 @@ export function PartySignalIcon({
         : tier === "good"
           ? "#4ADE80"
           : "rgba(255,255,255,0.45)";
-  const dimColor =
-    tier === "poor"
-      ? "rgba(248, 113, 113, 0.20)"
-      : "rgba(255, 255, 255, 0.16)";
+  const dimColor = "rgba(255, 255, 255, 0.24)";
   const litCount =
     tier === "good" ? 4 : tier === "fair" ? 3 : tier === "poor" ? 1 : 0;
 
@@ -2042,13 +2064,6 @@ export function PartySignalIcon({
       aria-hidden="true"
       className={className}
     >
-      <defs>
-        <radialGradient id={glowId} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={activeColor} stopOpacity="0.45" />
-          <stop offset="100%" stopColor={activeColor} stopOpacity="0" />
-        </radialGradient>
-      </defs>
-      {tier === "poor" && <circle cx="17.5" cy="6.5" r="5" fill={`url(#${glowId})`} />}
       <rect
         x="3.2"
         y="14.2"
@@ -2081,9 +2096,6 @@ export function PartySignalIcon({
         rx="1.6"
         fill={litCount >= 4 ? activeColor : dimColor}
       />
-      {tier === "poor" && (
-        <circle cx="19.2" cy="5.4" r="2.1" fill="#EF4444" stroke="rgba(12,12,20,0.9)" strokeWidth="0.9" />
-      )}
     </svg>
   );
 }

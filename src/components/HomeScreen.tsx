@@ -18,7 +18,6 @@ import {
   AppMoreHorizontalIcon,
   AppSparkleIcon,
   AppGlobeIcon,
-  ContinuePosterPlaceholderIcon,
   ContinueSoloBadgeIcon,
   RoomCodeCopyIcon,
   RoomDeleteIcon,
@@ -84,7 +83,12 @@ import {
   sanitizeUsername,
 } from "../lib/webviewHardening";
 import { useAppStore } from "../store/useAppStore";
+import { useConfirmStore } from "../store/useConfirmStore";
 import { getLocale, useI18n, switchLocaleWithTransition } from "../i18n";
+import { normalizeAsciiDigits } from "../i18n/digits";
+import { formatPlural } from "../i18n/plural";
+import { requestConfirm } from "../store/useConfirmStore";
+import { useNotificationStore } from "../store/useNotificationStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { TopFriendsPill } from "./ui/TopFriendsPill";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -99,7 +103,6 @@ import {
 import { useRatingStore } from "../store/useRatingStore";
 import { useResumeStore } from "../store/useResumeStore";
 import { useSeriesProgressStore } from "../store/useSeriesProgressStore";
-import { useUpdaterStore } from "../store/useUpdaterStore";
 import { TitleBar } from "./TitleBar";
 import { AnimatedCollapse } from "./ui/AnimatedCollapse";
 import { ContextMenu, type ContextMenuEntry } from "./ui/ContextMenu";
@@ -325,6 +328,7 @@ function LivePresencePill({
   variant = "pill",
   showHoverRoster = false,
   hideLiveDot = false,
+  hideParticipants = false,
 }: {
   occupancy: RoomOccupancyDto | undefined;
   localUsername: string;
@@ -335,10 +339,11 @@ function LivePresencePill({
   variant?: "pill" | "strip";
   showHoverRoster?: boolean;
   hideLiveDot?: boolean;
+  hideParticipants?: boolean;
 }) {
   const { locale, dir } = useI18n();
   const isAr = locale === "ar";
-  const peers = resolveOccupancyPeers(occupancy);
+  const peers = hideParticipants ? [] : resolveOccupancyPeers(occupancy);
   const totalCount = occupancy?.onlineCount ?? 0;
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const waveRef = useRef<HTMLSpanElement | null>(null);
@@ -386,7 +391,7 @@ function LivePresencePill({
   const visibleAvatars = peers.slice(0, 3);
   const overflowCount = Math.max(0, totalCount - visibleAvatars.length);
   const tooltip =
-    peers.length > 0
+    !hideParticipants && peers.length > 0
       ? `${peers
           .slice(0, 6)
           .map((p) => p.username)
@@ -397,7 +402,7 @@ function LivePresencePill({
         ? `${totalCount} متصل الآن`
         : `${totalCount} ${totalCount === 1 ? "person" : "people"} live`;
 
-  const canHoverRoster = showHoverRoster && peers.length > 0;
+  const canHoverRoster = !hideParticipants && showHoverRoster && peers.length > 0;
 
   const openRoster = () => {
     if (!canHoverRoster) return;
@@ -542,7 +547,7 @@ function LivePresencePill({
                     </span>
                   </div>
                   {isFriend && (
-                    <span className="px-1.5 py-[1px] rounded-full bg-accent/18 border border-accent-soft/25 text-[9.5px] font-medium text-accent-soft shrink-0">
+                    <span className="text-[10px] font-medium text-accent-soft shrink-0">
                       {isAr ? "صديق" : "Friend"}
                     </span>
                   )}
@@ -595,7 +600,7 @@ function LivePresencePill({
         >
           {chipPeers.length > 0 ? (
             <>
-              <span className="flex items-center gap-1.5 pl-0.5 py-0.5 shrink-0">
+              <span className="flex items-center gap-1.5 ps-0.5 py-0.5 shrink-0">
                 {chipPeers.map((peer) => {
                   const avId = resolvePeerAvatarId(
                     peer.username,
@@ -683,7 +688,6 @@ function LivePresencePill({
   return (
     <span
       ref={pillRef}
-      title={canHoverRoster ? undefined : tooltip}
       aria-label={tooltip}
       onMouseEnter={canHoverRoster ? openRoster : undefined}
       onMouseLeave={canHoverRoster ? closeRoster : undefined}
@@ -745,26 +749,28 @@ function LivePresencePill({
   );
 }
 
+type HomeCardTab = "home" | "rooms" | "local";
+
 function HomeCardNav({
   value,
   onChange,
-  homeKind,
-  roomsLiveDot = false,
+  tabs,
 }: {
-  value: "home" | "rooms";
-  onChange: (next: "home" | "rooms") => void;
-  homeKind: "pinned" | "continue";
-  roomsLiveDot?: boolean;
+  value: HomeCardTab;
+  onChange: (next: HomeCardTab) => void;
+  tabs: ReadonlyArray<{ key: HomeCardTab; label: string; liveDot?: boolean }>;
 }) {
-  const { locale } = useI18n();
+  const { locale, dir } = useI18n();
   const isAr = locale === "ar";
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const btnRefs = useRef<Partial<Record<"home" | "rooms", HTMLButtonElement | null>>>({});
+  const btnRefs = useRef<Partial<Record<HomeCardTab, HTMLButtonElement | null>>>({});
   const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
     left: 0,
     width: 0,
     ready: false,
   });
+
+  const tabsKey = tabs.map((t) => `${t.key}:${t.label}:${t.liveDot ? 1 : 0}`).join("|");
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -781,23 +787,13 @@ function HomeCardNav({
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     if (trackRef.current) ro.observe(trackRef.current);
-    if (btnRefs.current.home) ro.observe(btnRefs.current.home);
-    if (btnRefs.current.rooms) ro.observe(btnRefs.current.rooms);
+    for (const tab of tabs) {
+      const el = btnRefs.current[tab.key];
+      if (el) ro.observe(el);
+    }
     return () => ro.disconnect();
-  }, [value, homeKind, roomsLiveDot, isAr]);
-
-  const homeLabel =
-    homeKind === "pinned"
-      ? isAr
-        ? "المثبّتة"
-        : "Pinned"
-      : isAr
-        ? "متابعة"
-        : "Continue";
-  const tabs: Array<{ key: "home" | "rooms"; label: string }> = [
-    { key: "home", label: homeLabel },
-    { key: "rooms", label: isAr ? "الغرف" : "Rooms" },
-  ];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value, tabsKey, isAr]);
 
   return (
     <div
@@ -807,7 +803,11 @@ function HomeCardNav({
       onKeyDown={(e) => {
         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
           e.preventDefault();
-          const next = value === "home" ? "rooms" : "home";
+          const idx = tabs.findIndex((t) => t.key === value);
+          if (idx === -1 || tabs.length < 2) return;
+          const forward = dir === "rtl" ? e.key === "ArrowLeft" : e.key === "ArrowRight";
+          const nextIdx = (idx + (forward ? 1 : -1) + tabs.length) % tabs.length;
+          const next = tabs[nextIdx].key;
           onChange(next);
           btnRefs.current[next]?.focus();
         }
@@ -825,7 +825,7 @@ function HomeCardNav({
       />
       {tabs.map((tab) => {
         const active = tab.key === value;
-        const showLiveDot = tab.key === "rooms" && roomsLiveDot && value === "home";
+        const showLiveDot = Boolean(tab.liveDot && value !== "rooms");
         return (
           <button
             key={tab.key}
@@ -862,7 +862,7 @@ export function HomeScreen() {
   const serverPassword = useAppStore((s) => s.serverPassword);
   const pendingDeepLinkPasswordRoomId = useAppStore((s) => s.pendingDeepLinkPasswordRoomId);
   const setPendingDeepLinkPasswordRoomId = useAppStore((s) => s.setPendingDeepLinkPasswordRoomId);
-  const autoCheckUpdates = useAppStore((s) => s.autoCheckUpdates);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const setUsernameDraft = useAppStore((s) => s.setUsernameDraft);
   const commitUsername = useAppStore((s) => s.commitUsername);
   const setAvatarId = useAppStore((s) => s.setAvatarId);
@@ -874,9 +874,6 @@ export function HomeScreen() {
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
   const enterRoom = useAppStore((s) => s.enterRoom);
   const setSelectedFile = useAppStore((s) => s.setSelectedFile);
-
-  const initUpdater = useUpdaterStore((s) => s.init);
-  const checkForUpdates = useUpdaterStore((s) => s.checkForUpdates);
 
   const friendsDrawerOpen = useFriendsStore((s) => s.drawerOpen);
   const ratedCount = useRatingStore((s) => Object.keys(s.personalByMediaId).length);
@@ -904,7 +901,8 @@ export function HomeScreen() {
   const [showPartyRecents, setShowPartyRecents] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
-  const [homeCardView, setHomeCardView] = useState<"home" | "rooms">("home");
+  const [openStudioSeq, setOpenStudioSeq] = useState(0);
+  const [homeCardView, setHomeCardView] = useState<HomeCardTab>("home");
   const [cardBodyHeight, setCardBodyHeight] = useState<number | null>(null);
   const [cardHeightReady, setCardHeightReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -960,6 +958,7 @@ export function HomeScreen() {
     const sevKey = buildSeriesKey("D:\\Shows\\Severance") || "dev-sev";
     const aotKey = buildSeriesKey("D:\\Anime\\Attack on Titan") || "dev-aot";
     const bbKey = buildSeriesKey("D:\\Shows\\Breaking Bad") || "dev-bb";
+    const bearKey = buildSeriesKey("D:\\Shows\\The Bear") || "dev-bear";
 
     useSeriesProgressStore.getState().hydrateSeriesMap({
       [sevKey]: {
@@ -988,6 +987,34 @@ export function HomeScreen() {
         watchedKeys: [],
         totalEpisodes: 13,
         updatedAt: now - 3_000,
+      },
+      [bearKey]: {
+        seriesKey: bearKey,
+        folderPath: "D:\\Shows\\The Bear",
+        folderName: "The Bear",
+        lastEpisodeKey: "S03E04",
+        watchedKeys: ["S03E01", "S03E02", "S03E03"],
+        totalEpisodes: 10,
+        updatedAt: now - 600_000,
+      },
+    });
+
+    useResumeStore.setState({
+      entries: {
+        "dune-part-two.mkv|9000": {
+          fileName: "Dune.Part.Two.2024.1080p.BluRay.mkv",
+          filePath: "D:\\Movies\\Dune Part Two (2024).mkv",
+          positionSecs: 4180,
+          durationSecs: 9960,
+          updatedAt: now - 120_000,
+        },
+        "oppenheimer.mkv|10800": {
+          fileName: "Oppenheimer.2023.1080p.WEB-DL.mkv",
+          filePath: "D:\\Movies\\Oppenheimer (2023).mkv",
+          positionSecs: 7620,
+          durationSecs: 10800,
+          updatedAt: now - 360_000,
+        },
       },
     });
 
@@ -1186,6 +1213,7 @@ export function HomeScreen() {
   const profileRef = useRef<HTMLDivElement | null>(null);
   const homePaneRef = useRef<HTMLDivElement | null>(null);
   const roomsPaneRef = useRef<HTMLDivElement | null>(null);
+  const localPaneRef = useRef<HTMLDivElement | null>(null);
   const recentsScrollRef = useRef<HTMLDivElement | null>(null);
   const [recentsScrollMask, setRecentsScrollMask] = useState<{ top: boolean; bottom: boolean }>({
     top: false,
@@ -1223,11 +1251,14 @@ export function HomeScreen() {
   const pinnedRooms = sortedRecentRooms.filter((r) => r.pinned);
   const featuredPinnedRoom = pinnedRooms[0] ?? null;
   const quickRecentRooms = sortedRecentRooms.slice(0, 5);
-  const continueItems = buildContinueWatchingItems(seriesMap, resumeEntries, recentRooms, 1);
-  const effectiveCardView: "home" | "rooms" =
-    homeCardView === "rooms" || (!featuredPinnedRoom && continueItems.length === 0)
-      ? "rooms"
-      : "home";
+  const continueItems = buildContinueWatchingItems(seriesMap, resumeEntries, recentRooms, 10);
+  const hasLocalTab = Boolean(featuredPinnedRoom) && continueItems.length > 0;
+  const effectiveCardView: HomeCardTab =
+    homeCardView === "local" && hasLocalTab
+      ? "local"
+      : homeCardView === "rooms" || (!featuredPinnedRoom && continueItems.length === 0)
+        ? "rooms"
+        : "home";
   const hasOtherLiveRoom = quickRecentRooms.some(
     (r) =>
       r.id !== featuredPinnedRoom?.id &&
@@ -1368,11 +1399,18 @@ export function HomeScreen() {
   useEffect(() => {
     if (quickRecentRooms.length === 0 && homeCardView === "rooms") {
       setHomeCardView("home");
+    } else if (!hasLocalTab && homeCardView === "local") {
+      setHomeCardView("home");
     }
-  }, [quickRecentRooms.length, homeCardView]);
+  }, [quickRecentRooms.length, hasLocalTab, homeCardView]);
 
   useLayoutEffect(() => {
-    const el = effectiveCardView === "rooms" ? roomsPaneRef.current : homePaneRef.current;
+    const el =
+      effectiveCardView === "rooms"
+        ? roomsPaneRef.current
+        : effectiveCardView === "local"
+          ? localPaneRef.current
+          : homePaneRef.current;
     if (!el) return;
     const syncHeight = () => {
       const h = el.offsetHeight;
@@ -1402,6 +1440,7 @@ export function HomeScreen() {
     featuredPinnedRoom?.id,
     continueItems.length,
     quickRecentRooms.length,
+    missingSeriesKey,
     cardHeightReady,
   ]);
 
@@ -1470,7 +1509,7 @@ export function HomeScreen() {
   }, [lobbyView]);
 
   useEffect(() => {
-    if (homeCardView !== "rooms") return;
+    if (homeCardView !== "rooms" && homeCardView !== "local") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setHomeCardView("home");
@@ -1485,11 +1524,13 @@ export function HomeScreen() {
   useEffect(() => {
     if (!editingName) return;
     const onPointerDown = (e: MouseEvent) => {
+      if (avatarStudioOpen || useConfirmStore.getState().pending) return;
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
         setEditingName(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (avatarStudioOpen || useConfirmStore.getState().pending) return;
       if (e.key === "Escape") {
         setEditingName(false);
       }
@@ -1500,7 +1541,23 @@ export function HomeScreen() {
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [editingName]);
+  }, [editingName, avatarStudioOpen]);
+
+  useEffect(() => {
+    if (lobbyView !== "party" || editingName || editingRoomId || settingsOpen || shortcutsOpen || friendsDrawerOpen || roomContextMenu || contextMenu) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (isTextEntryElement(e.target) && (e.target as HTMLInputElement).value) return;
+      e.preventDefault();
+      handleBackToEntry();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [lobbyView, editingName, editingRoomId, settingsOpen, shortcutsOpen, friendsDrawerOpen, roomContextMenu, contextMenu]);
 
   useEffect(() => {
     return () => {
@@ -1520,15 +1577,6 @@ export function HomeScreen() {
       }
     };
   }, []);
-
-  useEffect(() => {
-    void (async () => {
-      await initUpdater();
-      if (autoCheckUpdates) {
-        await checkForUpdates(true);
-      }
-    })();
-  }, [initUpdater, checkForUpdates, autoCheckUpdates]);
 
   useEffect(() => {
     if (!isDesktop()) return;
@@ -2108,7 +2156,6 @@ export function HomeScreen() {
             setError(check.errorMessage ?? (isAr ? "الغرفة غير موجودة." : "Room not found."));
             return;
           }
-          setServerPassword("");
           enterRoom(cleaned, false, false);
         } catch (err) {
           if (!cancelled) {
@@ -2154,7 +2201,7 @@ export function HomeScreen() {
         if (error) setError(null);
         return;
       }
-      const digits = clip.replace(/\D/g, "").slice(0, 6);
+      const digits = normalizeAsciiDigits(clip).replace(/\D/g, "").slice(0, 6);
       if (!digits) {
         setError(
           isAr
@@ -2178,12 +2225,45 @@ export function HomeScreen() {
     }
   };
 
+  const handleBackToEntry = () => {
+    verifyCancelRef.current?.();
+    verifyCancelRef.current = null;
+    if (verifyTimerRef.current !== null) {
+      window.clearTimeout(verifyTimerRef.current);
+      verifyTimerRef.current = null;
+    }
+    setVerifyingJoin(false);
+    if (passwordRoomId) {
+      setPasswordRoomId(null);
+      setPendingRecentHostOnly(false);
+      setServerPassword("");
+      usePlaylistStore.getState().clearPlaylist();
+      setSelectedFile(null, null);
+    }
+    setShowRoomPassword(false);
+    setEditingRoomId(null);
+    setLobbyView("entry");
+    setError(null);
+  };
+
   const handleCreateRoom = () => {
     roomTransitionGuard.runSync(() => {
       if (!ensureValidName()) return;
       try {
         const text = formatInviteClipboardText(draftRoomCode, false, serverEndpoint);
-        void navigator.clipboard?.writeText(text).catch(() => undefined);
+        void navigator.clipboard
+          ?.writeText(text)
+          .then(() => {
+            useNotificationStore
+              .getState()
+              .push(
+                "info",
+                isAr
+                  ? "تم إنشاء الغرفة ونسخ رابط الدعوة"
+                  : "Room created — invite link copied",
+              );
+          })
+          .catch(() => undefined);
       } catch {
         // ignore
       }
@@ -2545,7 +2625,19 @@ export function HomeScreen() {
             label: isAr ? "مسح جميع الغرف" : "Clear All Rooms",
             danger: true,
             icon: <RoomDeleteIcon size={14} />,
-            onSelect: () => clearAllRecentRooms(),
+            onSelect: () => {
+              void requestConfirm({
+                title: isAr ? "مسح جميع الغرف" : "Clear All Rooms",
+                message: isAr
+                  ? "سيتم حذف جميع الغرف الأخيرة والمثبتة والأسماء المستعارة وكلمات المرور المحفوظة من الشاشة الرئيسية."
+                  : "This will remove all recent and pinned rooms, nicknames, and saved passwords from Home.",
+                confirmLabel: isAr ? "مسح الكل" : "Clear All",
+                cancelLabel: isAr ? "إلغاء" : "Cancel",
+                tone: "danger",
+              }).then((ok) => {
+                if (ok) clearAllRecentRooms();
+              });
+            },
           });
         }
         return entries;
@@ -2556,7 +2648,11 @@ export function HomeScreen() {
     const occ = occupancyById[room.id];
     const hasPeople = Boolean(occ?.ok && occ.onlineCount > 0);
     const occTooltip = hasPeople
-      ? `${occ.usernamesPreview.join(", ")}${occ.activeMediaHint ? ` · ${occ.activeMediaHint}` : ""}`
+      ? hideParticipants
+        ? isAr
+          ? `${occ.onlineCount} متصل الآن`
+          : `${occ.onlineCount} ${occ.onlineCount === 1 ? "person" : "people"} live`
+        : `${occ.usernamesPreview.join(", ")}${occ.activeMediaHint ? ` · ${occ.activeMediaHint}` : ""}`
       : undefined;
     const isCustomHost =
       normalizeRecentServerHost(room.serverHost).toLowerCase() !==
@@ -2731,18 +2827,8 @@ export function HomeScreen() {
                   onClick={(e) => e.stopPropagation()}
                   className="flex items-center gap-1 shrink-0"
                 >
-                  <button
-                    type="button"
-                    aria-label={
-                      isCopied
-                        ? isAr
-                          ? "تم نسخ رمز الغرفة"
-                          : "Room code copied"
-                        : isAr
-                          ? `نسخ رمز الغرفة (${codeLabel})`
-                          : `Copy room code (${codeLabel})`
-                    }
-                    title={
+                  <GlassHoverTip
+                    label={
                       isCopied
                         ? isAr
                           ? "تم نسخ رمز الغرفة"
@@ -2751,36 +2837,50 @@ export function HomeScreen() {
                           ? `نسخ الرمز · ${codeLabel}`
                           : `Copy code · ${codeLabel}`
                     }
-                    onClick={() => void handleCopyRoomInvite(room)}
-                    className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
-                      isCopied
-                        ? "text-emerald-300 bg-emerald-400/12"
-                        : "text-white/48 hover:text-white hover:bg-white/[0.08]"
-                    }`}
                   >
-                    <RoomCodeCopyIcon size={12.5} copied={isCopied} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={isAr ? "إلغاء تثبيت الغرفة" : "Unpin room"}
-                    title={isAr ? "إلغاء تثبيت الغرفة" : "Unpin room"}
-                    onClick={() => togglePinRecentRoom(room.id)}
-                    className="ep-press ep-pinned-pill h-6 w-6 rounded-[7px] inline-flex items-center justify-center text-amber-300/90 hover:text-amber-200 cursor-pointer shrink-0"
-                  >
-                    <span
-                      key={room.pinned ? "pinned" : "unpinned"}
-                      className="ep-pin-pop inline-flex items-center justify-center"
+                    <button
+                      type="button"
+                      aria-label={
+                        isCopied
+                          ? isAr
+                            ? "تم نسخ رمز الغرفة"
+                            : "Room code copied"
+                          : isAr
+                            ? `نسخ رمز الغرفة (${codeLabel})`
+                            : `Copy room code (${codeLabel})`
+                      }
+                      onClick={() => void handleCopyRoomInvite(room)}
+                      className={`ep-press h-6 w-6 rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                        isCopied
+                          ? "text-emerald-300 bg-emerald-400/12"
+                          : "text-white/48 hover:text-white hover:bg-white/[0.08]"
+                      }`}
                     >
-                      <RoomPinIcon size={11.5} pinned />
-                    </span>
-                  </button>
+                      <RoomCodeCopyIcon size={12.5} copied={isCopied} />
+                    </button>
+                  </GlassHoverTip>
+                  <GlassHoverTip label={isAr ? "إلغاء تثبيت الغرفة" : "Unpin room"}>
+                    <button
+                      type="button"
+                      aria-label={isAr ? "إلغاء تثبيت الغرفة" : "Unpin room"}
+                      onClick={() => togglePinRecentRoom(room.id)}
+                      className="ep-press ep-pinned-pill h-6 w-6 rounded-[7px] inline-flex items-center justify-center text-amber-300/90 hover:text-amber-200 cursor-pointer shrink-0"
+                    >
+                      <span
+                        key={room.pinned ? "pinned" : "unpinned"}
+                        className="ep-pin-pop inline-flex items-center justify-center"
+                      >
+                        <RoomPinIcon size={11.5} pinned />
+                      </span>
+                    </button>
+                  </GlassHoverTip>
                 </div>
               </div>
 
               {/* Middle line: Full-width Apple-style Show · S2 E18 */}
               <div className="min-w-0">
                 {seriesProgress ? (
-                  <div className="text-[12.5px] leading-snug line-clamp-2">
+                  <div dir="auto" className="text-[12.5px] leading-snug line-clamp-2 rtl:text-right">
                     <span className="font-medium text-white/84">
                       {seriesHostLabel
                         ? `${seriesProgress.showTitle} · ${seriesHostLabel}`
@@ -2793,7 +2893,7 @@ export function HomeScreen() {
                     )}
                   </div>
                 ) : subLabel ? (
-                  <div className="text-[12.5px] leading-snug text-white/68 line-clamp-2">
+                  <div dir="auto" className="text-[12.5px] leading-snug text-white/68 line-clamp-2 rtl:text-right">
                     {subLabel}
                   </div>
                 ) : (
@@ -2816,7 +2916,11 @@ export function HomeScreen() {
                   className="flex items-center gap-1 min-w-0"
                 >
                   {hasPeople ? (
-                    visiblePeers.length > 0 ? (
+                    hideParticipants ? (
+                      <span className="text-[11.5px] font-medium text-emerald-300/90 num truncate">
+                        {isAr ? `${totalLive} متصل الآن` : `${totalLive} live now`}
+                      </span>
+                    ) : visiblePeers.length > 0 ? (
                       <>
                         <span className="flex items-center gap-1 shrink-0">
                           {visiblePeers.map((peer) => {
@@ -3101,7 +3205,7 @@ export function HomeScreen() {
 
               <div className="flex items-center gap-1.5 min-w-0 leading-snug">
                 {subtitleText ? (
-                  <span className="text-[12px] text-white/58 truncate">
+                  <span dir="auto" className="text-[12px] text-white/58 truncate rtl:text-right">
                     {subtitleText}
                   </span>
                 ) : room.nickname ? (
@@ -3134,18 +3238,8 @@ export function HomeScreen() {
               className="relative z-[1] flex items-center gap-2 shrink-0"
             >
               <div className="ep-row-actions-pill flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  aria-label={
-                    isCopied
-                      ? isAr
-                        ? "تم نسخ رمز الغرفة"
-                        : "Room code copied"
-                      : isAr
-                        ? `نسخ رمز الغرفة (${codeLabel})`
-                        : `Copy room code (${codeLabel})`
-                  }
-                  title={
+                <GlassHoverTip
+                  label={
                     isCopied
                       ? isAr
                         ? "تم نسخ رمز الغرفة"
@@ -3154,37 +3248,52 @@ export function HomeScreen() {
                         ? `نسخ الرمز · ${codeLabel}`
                         : `Copy code · ${codeLabel}`
                   }
-                  onClick={() => void handleCopyRoomInvite(room)}
-                  className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
-                    isCopied
-                      ? "text-emerald-300 bg-emerald-400/12"
-                      : "text-white/50 hover:text-white hover:bg-white/[0.08]"
-                  }`}
                 >
-                  <RoomCodeCopyIcon size={12.5} copied={isCopied} />
-                </button>
-                <button
-                  type="button"
-                  aria-label={isAr ? "المزيد من إجراءات الغرفة" : "More room actions"}
-                  title={isAr ? "المزيد من الإجراءات" : "More actions"}
-                  aria-haspopup="menu"
-                  aria-expanded={isMenuOpen}
-                  onClick={(e) => {
-                    const rect = e.currentTarget.getBoundingClientRect();
-                    setContextMenu(null);
-                    setRoomContextMenu({ x: rect.left, y: rect.bottom + 6, room });
-                  }}
-                  className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
-                    isMenuOpen
-                      ? "text-white bg-white/[0.10]"
-                      : "text-white/50 hover:text-white hover:bg-white/[0.08]"
-                  }`}
-                >
-                  <AppMoreHorizontalIcon size={13} />
-                </button>
+                  <button
+                    type="button"
+                    aria-label={
+                      isCopied
+                        ? isAr
+                          ? "تم نسخ رمز الغرفة"
+                          : "Room code copied"
+                        : isAr
+                          ? `نسخ رمز الغرفة (${codeLabel})`
+                          : `Copy room code (${codeLabel})`
+                    }
+                    onClick={() => void handleCopyRoomInvite(room)}
+                    className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                      isCopied
+                        ? "text-emerald-300 bg-emerald-400/12"
+                        : "text-white/50 hover:text-white hover:bg-white/[0.08]"
+                    }`}
+                  >
+                    <RoomCodeCopyIcon size={12.5} copied={isCopied} />
+                  </button>
+                </GlassHoverTip>
+                <GlassHoverTip label={isAr ? "المزيد من الإجراءات" : "More actions"}>
+                  <button
+                    type="button"
+                    aria-label={isAr ? "المزيد من إجراءات الغرفة" : "More room actions"}
+                    aria-haspopup="menu"
+                    aria-expanded={isMenuOpen}
+                    onClick={(e) => {
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      setContextMenu(null);
+                      setRoomContextMenu({ x: rect.left, y: rect.bottom + 6, room });
+                    }}
+                    className={`ep-press h-[26px] w-[26px] rounded-[7px] inline-flex items-center justify-center cursor-pointer shrink-0 ${
+                      isMenuOpen
+                        ? "text-white bg-white/[0.10]"
+                        : "text-white/50 hover:text-white hover:bg-white/[0.08]"
+                    }`}
+                  >
+                    <AppMoreHorizontalIcon size={13} />
+                  </button>
+                </GlassHoverTip>
               </div>
 
               <LivePresencePill
+            hideParticipants={hideParticipants}
                 compact
                 hideLiveDot
                 occupancy={occ}
@@ -3324,39 +3433,14 @@ export function HomeScreen() {
             dir={dir}
             aria-label={t("home.editProfileTip")}
             className={`ep-glass-sheet ${
-              profilePopover.exiting ? "anim-pop-out pointer-events-none" : "anim-pop-in"
-            } absolute left-4 top-12 z-50 ${
-              avatarStudioOpen ? "w-[416px]" : "w-[368px]"
-            } transition-[width] duration-250 max-w-[calc(100vw-2rem)] max-h-[calc(100vh-4rem)] overflow-hidden rounded-[24px] py-4 flex flex-col`}
+              profilePopover.exiting ? "ep-profile-popover-out pointer-events-none" : "ep-profile-popover-in"
+            } absolute left-4 top-12 z-50 w-[368px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-4rem)] overflow-hidden rounded-[24px] py-4 flex flex-col`}
           >
-            <div
-              className={`ep-menu-scroll flex-1 min-h-0 px-4 ${
-                avatarStudioOpen
-                  ? "overflow-hidden flex flex-col"
-                  : "overflow-y-auto overflow-x-hidden space-y-3.5"
-              }`}
-            >
-              <AnimatedCollapse
-                open={!avatarStudioOpen}
-                durationMs={220}
-                className="-mx-2"
-                innerClassName="px-2 pt-0.5 pb-1 space-y-3.5"
-              >
+            <div className="ep-menu-scroll flex-1 min-h-0 px-4 overflow-y-auto overflow-x-hidden space-y-3.5">
+              <div className="space-y-3.5">
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <ProfileAvatar
-                      avatarId={avatarId}
-                      size={38}
-                      className="shrink-0 ring-2 ring-accent/60 shadow-[0_6px_18px_rgba(124,58,237,0.35)]"
-                    />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">
-                        {t("profile.editTitle")}
-                      </div>
-                      <div className="text-[11px] text-secondary truncate">
-                        {t("profile.editSubtitle")}
-                      </div>
-                    </div>
+                  <div className="text-[13px] font-semibold text-white truncate">
+                    {t("profile.editTitle")}
                   </div>
                   <button
                     type="button"
@@ -3365,57 +3449,80 @@ export function HomeScreen() {
                       setAvatarStudioOpen(false);
                       setEditingName(false);
                     }}
-                    className="ep-glass-pill-active ep-press shrink-0 h-7 px-3 rounded-full text-[11px] font-semibold text-white cursor-pointer"
+                    className="ep-glass-pill ep-press shrink-0 h-7 px-3 rounded-full text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
                   >
                     {t("common.done")}
                   </button>
                 </div>
 
-                <label className="block space-y-1.5">
-                  <span className="text-[11px] font-medium text-secondary">
-                    {t("home.displayName")}
-                  </span>
-                  <input
-                    id="profile-display-name"
-                    name="displayName"
-                    type="text"
-                    autoFocus
-                    value={username}
-                    spellCheck={false}
-                    maxLength={24}
-                    dir="auto"
-                    placeholder={t("profile.placeholder")}
-                    aria-label={t("home.displayName")}
-                    onChange={(e) => {
-                      setUsernameDraft(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    onBlur={() => commitUsername()}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === "Escape") {
-                        e.preventDefault();
-                        commitUsername();
-                        setAvatarStudioOpen(false);
-                        setEditingName(false);
-                      }
-                    }}
-                    className="bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] transition-[background-color,box-shadow] duration-150 w-full h-9 px-3 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
-                  />
-                  <span className="block text-[10.5px] text-muted px-0.5 leading-snug">
-                    {t("profile.tagHelper")}
-                  </span>
-                </label>
-              </AnimatedCollapse>
+                <div className="flex items-end gap-3">
+                  <GlassHoverTip label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"} className="flex shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setOpenStudioSeq((n) => n + 1)}
+                      aria-label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"}
+                      className="group/avbtn ep-press flex items-center justify-center shrink-0 rounded-full cursor-pointer"
+                    >
+                      <ProfileAvatar
+                        avatarId={avatarId}
+                        size={40}
+                        className="ring-2 ring-accent/60 shadow-[0_6px_18px_rgba(124,58,237,0.35)] transition-[box-shadow,transform] duration-180 group-hover/avbtn:ring-accent-soft group-hover/avbtn:shadow-[0_6px_22px_rgba(167,139,250,0.48)]"
+                      />
+                    </button>
+                  </GlassHoverTip>
+
+                  <label className="flex-1 min-w-0 flex flex-col gap-1.5">
+                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-secondary">
+                      <span>{t("home.displayName")}</span>
+                      <GlassHoverTip label={t("profile.tagHelper")}>
+                        <span
+                          aria-label={t("profile.tagHelper")}
+                          className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white/[0.08] text-[9.5px] font-semibold text-white/55 hover:bg-white/[0.15] hover:text-white transition-colors shrink-0 cursor-default"
+                        >
+                          ?
+                        </span>
+                      </GlassHoverTip>
+                    </span>
+                    <input
+                      id="profile-display-name"
+                      name="displayName"
+                      type="text"
+                      autoFocus
+                      value={username}
+                      spellCheck={false}
+                      maxLength={48}
+                      dir="auto"
+                      placeholder={t("profile.placeholder")}
+                      aria-label={t("home.displayName")}
+                      onChange={(e) => {
+                        setUsernameDraft(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      onBlur={() => commitUsername()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === "Escape") {
+                          e.preventDefault();
+                          commitUsername();
+                          setAvatarStudioOpen(false);
+                          setEditingName(false);
+                        }
+                      }}
+                      className="rtl:text-right bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] transition-[background-color,box-shadow] duration-150 w-full h-10 px-3.5 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
+                    />
+                  </label>
+                </div>
+              </div>
 
               <AvatarPicker
                 value={avatarId}
                 onChange={setAvatarId}
                 compact
+                parentOpen={editingName}
+                openStudioSeq={openStudioSeq}
                 onStudioModeChange={setAvatarStudioOpen}
               />
 
-              {!avatarStudioOpen && (
-                <div className="mt-3">
+              <div className="mt-3">
                   <button
                     type="button"
                     onClick={() => {
@@ -3431,20 +3538,26 @@ export function HomeScreen() {
                     </span>
                     <span className="text-[11px] text-white/50 tabular-nums">
                       {ratedCount > 0
-                        ? isAr
-                          ? ratedCount === 1
-                            ? "تقييم واحد"
-                            : ratedCount === 2
-                              ? "تقييمان"
-                              : ratedCount >= 3 && ratedCount <= 10
-                                ? `${ratedCount} تقييمات`
-                                : `${ratedCount} تقييم`
-                          : `${ratedCount} ${t("ratings.rated")}`
+                        ? formatPlural(
+                            locale,
+                            ratedCount,
+                            isAr
+                              ? {
+                                  one: "تقييم واحد",
+                                  two: "تقييمان",
+                                  few: "{count} تقييمات",
+                                  many: "{count} تقييماً",
+                                  other: "{count} تقييم",
+                                }
+                              : {
+                                  one: `{count} ${t("ratings.rated")}`,
+                                  other: `{count} ${t("ratings.rated")}`,
+                                },
+                          )
                         : t("home.noRatingsYet")}
                     </span>
                   </button>
                 </div>
-              )}
             </div>
           </div>
         )}
@@ -3502,9 +3615,30 @@ export function HomeScreen() {
                 const hasNonFeaturedRooms = featuredPinnedRoom
                   ? quickRecentRooms.some((r) => r.id !== featuredPinnedRoom.id)
                   : quickRecentRooms.length > 0;
-                const showSwitcher =
-                  hasNonFeaturedRooms &&
-                  (Boolean(featuredPinnedRoom) || continueItems.length > 0);
+                const cardTabs: Array<{ key: HomeCardTab; label: string; liveDot?: boolean }> = [];
+                if (featuredPinnedRoom) {
+                  cardTabs.push({ key: "home", label: isAr ? "المثبّتة" : "Pinned" });
+                  if (hasNonFeaturedRooms) {
+                    cardTabs.push({
+                      key: "rooms",
+                      label: isAr ? "الغرف" : "Rooms",
+                      liveDot: hasOtherLiveRoom,
+                    });
+                  }
+                  if (hasLocalTab) {
+                    cardTabs.push({ key: "local", label: isAr ? "جهازي" : "Local" });
+                  }
+                } else if (continueItems.length > 0) {
+                  cardTabs.push({ key: "home", label: isAr ? "متابعة" : "Continue" });
+                  if (hasNonFeaturedRooms) {
+                    cardTabs.push({
+                      key: "rooms",
+                      label: isAr ? "الغرف" : "Rooms",
+                      liveDot: hasOtherLiveRoom,
+                    });
+                  }
+                }
+                const showSwitcher = cardTabs.length > 1;
                 const isPinnedCard = effectiveCardView === "home" && Boolean(featuredPinnedRoom);
                 const pinnedLive = Boolean(
                   isPinnedCard &&
@@ -3512,6 +3646,22 @@ export function HomeScreen() {
                     occupancyById[featuredPinnedRoom.id]?.ok &&
                     occupancyById[featuredPinnedRoom.id].onlineCount > 0,
                 );
+                const handleRemoveContinueItem = (item: ContinueWatchingItem) => {
+                  if (item.kind === "series" && item.seriesEntry) {
+                    const keys =
+                      item.relatedSeriesKeys && item.relatedSeriesKeys.length > 0
+                        ? item.relatedSeriesKeys
+                        : [item.seriesEntry.seriesKey];
+                    for (const key of keys) {
+                      removeSeries(key);
+                    }
+                  } else if (item.resumeKey) {
+                    removeResumePosition(item.resumeKey);
+                  }
+                  if (item.thumbKey) {
+                    void deleteResumeThumbnail(item.thumbKey);
+                  }
+                };
                 return (
                   <div
                     data-live={pinnedLive ? "true" : undefined}
@@ -3522,8 +3672,7 @@ export function HomeScreen() {
                         <HomeCardNav
                           value={effectiveCardView}
                           onChange={setHomeCardView}
-                          homeKind={featuredPinnedRoom ? "pinned" : "continue"}
-                          roomsLiveDot={hasOtherLiveRoom}
+                          tabs={cardTabs}
                         />
                       ) : (
                         <div className="flex-1 h-7 px-3 flex items-center justify-between gap-2">
@@ -3580,155 +3729,19 @@ export function HomeScreen() {
                           {featuredPinnedRoom ? (
                             renderPinnedRoomSpotlight(featuredPinnedRoom)
                           ) : (
-                            <div className="p-3 pt-2.5 space-y-1">
-                              {continueItems.map((item) => {
-                      const isSeries = item.kind === "series" && Boolean(item.seriesEntry);
-                      const isMissing = isSeries && missingSeriesKey === item.seriesEntry?.seriesKey;
-                      const episodeOrKindLabel =
-                        item.kind === "series"
-                          ? item.badgeText?.replace(/^Resume\s+/i, "") || null
-                          : null;
-                      const seriesMetaLabel =
-                        item.kind === "series"
-                          ? item.seasonLabel && (!episodeOrKindLabel || !/\bS\d+/i.test(episodeOrKindLabel))
-                            ? episodeOrKindLabel
-                              ? `${item.seasonLabel} · ${episodeOrKindLabel}`
-                              : item.seasonLabel
-                            : episodeOrKindLabel
-                          : !item.timeLeftLabel
-                            ? isAr
-                              ? "فيلم"
-                              : "Movie"
-                            : null;
-                      const posterUrl = !failedPosters[item.id] ? posterByItemId[item.id] : null;
-                      return (
-                        <div
-                          key={item.id}
-                          className="ep-menu-row relative rounded-[12px] px-3 py-2 flex flex-col gap-2 text-xs group"
-                        >
-                          <div className="flex items-center justify-between gap-2.5">
-                            <button
-                              type="button"
-                              title={isAr ? "متابعة بدون إنترنت" : "Resume offline"}
-                              onClick={() => {
-                                if (item.kind === "series" && item.seriesEntry) {
-                                  void handleContinueSeries(item.seriesEntry, { solo: true });
-                                } else {
-                                  void handleContinueMovie(item, { solo: true });
-                                }
-                              }}
-                              className="flex-1 flex items-center gap-3 min-w-0 p-0.5 text-start cursor-pointer"
-                            >
-                              {posterUrl ? (
-                                <img
-                                  src={posterUrl}
-                                  alt=""
-                                  onError={() => {
-                                    setFailedPosters((prev) =>
-                                      prev[item.id] ? prev : { ...prev, [item.id]: true },
-                                    );
-                                  }}
-                                  className="w-10 h-[56px] rounded-lg object-cover bg-white/[0.06] ring-1 ring-white/[0.08] shrink-0"
-                                />
-                              ) : (
-                                <div className="w-10 h-[56px] rounded-lg bg-white/[0.06] ring-1 ring-white/[0.08] flex items-center justify-center shrink-0">
-                                  <ContinuePosterPlaceholderIcon
-                                    size={18}
-                                    className="text-accent-soft/80"
-                                  />
-                                </div>
-                              )}
-                              <div className="flex-1 min-w-0 flex flex-col justify-center gap-1">
-                                <div className="flex items-center gap-1.5 min-w-0">
-                                  <span
-                                    dir="auto"
-                                    className="truncate font-semibold text-[13px] leading-snug text-white min-w-0 flex-1"
-                                    title={item.title}
-                                  >
-                                    {item.title}
-                                  </span>
-                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-white/[0.07] text-secondary ring-1 ring-white/[0.1] text-[10px] font-medium shrink-0 whitespace-nowrap">
-                                    <ContinueSoloBadgeIcon size={10} />
-                                    <span>{isAr ? "محلي" : "Offline"}</span>
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-1.5 text-[11px] leading-tight text-muted min-w-0 overflow-hidden">
-                                  {seriesMetaLabel && (
-                                    <span className="text-secondary num shrink-0">
-                                      {seriesMetaLabel}
-                                    </span>
-                                  )}
-                                  {seriesMetaLabel && item.timeLeftLabel && (
-                                    <span aria-hidden="true" className="shrink-0">·</span>
-                                  )}
-                                  {item.timeLeftLabel && (
-                                    <span className="num shrink-0">{item.timeLeftLabel}</span>
-                                  )}
-                                </div>
-                              </div>
-                            </button>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {!isMissing && (
-                                <button
-                                  type="button"
-                                  aria-label={
-                                    isAr
-                                      ? `إزالة ${item.title} من متابعة المشاهدة`
-                                      : `Remove ${item.title} from continue watching`
-                                  }
-                                  title={isAr ? "إزالة" : "Remove"}
-                                  onClick={() => {
-                                    if (item.kind === "series" && item.seriesEntry) {
-                                      const keys =
-                                        item.relatedSeriesKeys && item.relatedSeriesKeys.length > 0
-                                          ? item.relatedSeriesKeys
-                                          : [item.seriesEntry.seriesKey];
-                                      for (const key of keys) {
-                                        removeSeries(key);
-                                      }
-                                    } else if (item.resumeKey) {
-                                      removeResumePosition(item.resumeKey);
-                                    }
-                                    if (item.thumbKey) {
-                                      void deleteResumeThumbnail(item.thumbKey);
-                                    }
-                                  }}
-                                  className="ep-press p-1 rounded-lg text-muted opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-bad hover:bg-white/[0.08] shrink-0 cursor-pointer"
-                                >
-                                  <AppCloseIcon size={12} />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-                          {isMissing && item.seriesEntry && (
-                            <div className="flex items-center justify-between gap-2 ps-[52px]">
-                              <span className="text-[11px] text-warn">
-                                {isAr ? "المجلد غير موجود" : "Folder not found"}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => void handleLocateSeriesFolder(item.seriesEntry!)}
-                                className="ep-press px-2.5 py-1 rounded-lg bg-white/[0.1] hover:bg-white/[0.16] text-[11px] text-white cursor-pointer shrink-0 whitespace-nowrap"
-                              >
-                                {isAr ? "تحديد المجلد" : "Locate folder"}
-                              </button>
-                            </div>
-                          )}
-                          {item.progressRatio !== null && (
-                            <div
-                              aria-hidden="true"
-                              className="ep-episode-progress-track pointer-events-none w-full"
-                            >
-                              <div
-                                className="ep-episode-progress-fill block"
-                                style={{ width: `${Math.round(item.progressRatio * 100)}%` }}
-                              />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                            </div>
+                            <LocalLibraryShelf
+                              items={continueItems}
+                              posterByItemId={posterByItemId}
+                              failedPosters={failedPosters}
+                              onPosterError={(id) =>
+                                setFailedPosters((prev) => (prev[id] ? prev : { ...prev, [id]: true }))
+                              }
+                              missingSeriesKey={missingSeriesKey}
+                              onLocateSeriesFolder={(entry) => void handleLocateSeriesFolder(entry)}
+                              onOpenSeries={(entry) => void handleContinueSeries(entry, { solo: true })}
+                              onOpenMovie={(item) => void handleContinueMovie(item, { solo: true })}
+                              onRemoveItem={handleRemoveContinueItem}
+                            />
                           )}
                         </div>
                       )}
@@ -3737,6 +3750,7 @@ export function HomeScreen() {
                           ref={roomsPaneRef}
                           className="ep-card-pane px-3 pt-2.5 pb-3 space-y-0.5"
                           data-side="rooms"
+                          data-exit={effectiveCardView === "local" ? "left" : undefined}
                           data-active={effectiveCardView === "rooms" ? "true" : "false"}
                           aria-hidden={effectiveCardView !== "rooms"}
                           inert={effectiveCardView !== "rooms" || undefined}
@@ -3746,15 +3760,34 @@ export function HomeScreen() {
                           )}
                         </div>
                       )}
+                      {hasLocalTab && (
+                        <div
+                          ref={localPaneRef}
+                          className="ep-card-pane"
+                          data-side="local"
+                          data-active={effectiveCardView === "local" ? "true" : "false"}
+                          aria-hidden={effectiveCardView !== "local"}
+                          inert={effectiveCardView !== "local" || undefined}
+                        >
+                          <LocalLibraryShelf
+                            items={continueItems}
+                            posterByItemId={posterByItemId}
+                            failedPosters={failedPosters}
+                            onPosterError={(id) =>
+                              setFailedPosters((prev) => (prev[id] ? prev : { ...prev, [id]: true }))
+                            }
+                            missingSeriesKey={missingSeriesKey}
+                            onLocateSeriesFolder={(entry) => void handleLocateSeriesFolder(entry)}
+                            onOpenSeries={(entry) => void handleContinueSeries(entry, { solo: true })}
+                            onOpenMovie={(item) => void handleContinueMovie(item, { solo: true })}
+                            onRemoveItem={handleRemoveContinueItem}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
               })()}
-              <LocalLibraryShelf
-                excludeItemId={!featuredPinnedRoom && continueItems[0] ? continueItems[0].id : null}
-                onOpenSeries={(entry) => void handleContinueSeries(entry, { solo: true })}
-                onOpenMovie={(item) => void handleContinueMovie(item, { solo: true })}
-              />
             </div>
           </div>
         ) : (
@@ -3768,26 +3801,7 @@ export function HomeScreen() {
             <div className="flex items-center justify-between">
               <button
                 type="button"
-                onClick={() => {
-                  verifyCancelRef.current?.();
-                  verifyCancelRef.current = null;
-                  if (verifyTimerRef.current !== null) {
-                    window.clearTimeout(verifyTimerRef.current);
-                    verifyTimerRef.current = null;
-                  }
-                  setVerifyingJoin(false);
-                  if (passwordRoomId) {
-                    setPasswordRoomId(null);
-                    setPendingRecentHostOnly(false);
-                    setServerPassword("");
-                    usePlaylistStore.getState().clearPlaylist();
-                    setSelectedFile(null, null);
-                  }
-                  setShowRoomPassword(false);
-                  setEditingRoomId(null);
-                  setLobbyView("entry");
-                  setError(null);
-                }}
+                onClick={handleBackToEntry}
                 className="ep-glass-pill ep-press inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium text-secondary hover:text-white cursor-pointer"
               >
                 <AppArrowIcon direction="left" size={14} className="rtl:-scale-x-100" />
@@ -3829,14 +3843,25 @@ export function HomeScreen() {
                         : t("lobby.joinWithCode")}
                   </span>
                   {!standardRoomName && (
-                    <button
-                      type="button"
-                      onClick={() => void handlePasteJoin()}
-                      className="ep-press inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
-                    >
-                      <PartyPasteIcon size={12} />
-                      <span>{t("lobby.paste")}</span>
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {/^\d{6}$/.test(joinInput) && !verifyingJoin && (
+                        <button
+                          type="button"
+                          onClick={() => handleAutoVerifyOtp(joinInput)}
+                          className="ep-glass-primary-pill ep-press h-6.5 px-2.5 rounded-full inline-flex items-center gap-1 text-[11px] font-medium text-white cursor-pointer whitespace-nowrap"
+                        >
+                          <span>{error ? (isAr ? "إعادة المحاولة" : "Retry") : isAr ? "انضمام" : "Join"}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handlePasteJoin()}
+                        className="ep-press inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer shrink-0"
+                      >
+                        <PartyPasteIcon size={12} />
+                        <span>{t("lobby.paste")}</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 
@@ -3879,6 +3904,15 @@ export function HomeScreen() {
                   <OtpCodeInput
                     value={joinInput}
                     verifying={verifyingJoin}
+                    onPasteInviteLink={(rawText) => {
+                      const invite = parseInviteLink(rawText);
+                      if (!invite) return false;
+                      if (!ensureValidName()) return true;
+                      setError(null);
+                      playSoundCue("codeCopied");
+                      void applyDeepLinkInvite(invite);
+                      return true;
+                    }}
                     onChange={(digits) => {
                       setJoinInput(digits);
                       if (passwordRoomId) {
@@ -3972,35 +4006,37 @@ export function HomeScreen() {
                         } rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none`}
                       />
                       <div className="absolute end-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => setShowRoomPassword((v) => !v)}
-                          aria-label={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
-                          title={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
-                          className="ep-press h-6.5 w-6.5 rounded-lg inline-flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                        >
-                          <PlayerEyeIcon hidden={!showRoomPassword} size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleGenerateRoomPassword()}
-                          aria-label={t("lobby.generatePassword")}
-                          title={t("lobby.generatePassword")}
-                          className={`ep-press h-6.5 rounded-lg inline-flex items-center justify-center gap-1 text-[11px] font-medium cursor-pointer ${
-                            copiedGeneratedPassword
-                              ? "px-2 text-ok bg-ok/15"
-                              : "w-6.5 text-secondary hover:text-white hover:bg-white/[0.08]"
-                          }`}
-                        >
-                          {copiedGeneratedPassword ? (
-                            <span className="anim-pop-in inline-flex items-center gap-1">
-                              <AppCopiedBadgeIcon size={13} />
-                              <span>{isAr ? "نُسخ" : "Copied"}</span>
-                            </span>
-                          ) : (
-                            <AppMagicWandIcon size={14} />
-                          )}
-                        </button>
+                        <GlassHoverTip label={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}>
+                          <button
+                            type="button"
+                            onClick={() => setShowRoomPassword((v) => !v)}
+                            aria-label={showRoomPassword ? t("lobby.hidePassword") : t("lobby.showPassword")}
+                            className="ep-press h-6.5 w-6.5 rounded-lg inline-flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                          >
+                            <PlayerEyeIcon hidden={!showRoomPassword} size={14} />
+                          </button>
+                        </GlassHoverTip>
+                        <GlassHoverTip label={t("lobby.generatePassword")}>
+                          <button
+                            type="button"
+                            onClick={() => void handleGenerateRoomPassword()}
+                            aria-label={t("lobby.generatePassword")}
+                            className={`ep-press h-6.5 rounded-lg inline-flex items-center justify-center gap-1 text-[11px] font-medium cursor-pointer ${
+                              copiedGeneratedPassword
+                                ? "px-2 text-ok bg-ok/15"
+                                : "w-6.5 text-secondary hover:text-white hover:bg-white/[0.08]"
+                            }`}
+                          >
+                            {copiedGeneratedPassword ? (
+                              <span className="anim-pop-in inline-flex items-center gap-1">
+                                <AppCopiedBadgeIcon size={13} />
+                                <span>{isAr ? "نُسخ" : "Copied"}</span>
+                              </span>
+                            ) : (
+                              <AppMagicWandIcon size={14} />
+                            )}
+                          </button>
+                        </GlassHoverTip>
                       </div>
                     </div>
                     {(standardRoomName ? hasJoinCode : /^\d{6}$/.test(joinInput)) && (
@@ -4107,9 +4143,17 @@ export function HomeScreen() {
             className="ep-notif-card anim-pop-in relative z-20 mt-3 inline-flex items-center gap-2.5 px-3 py-2 text-[12.5px] text-rose-50 text-start max-w-[480px]"
           >
             <span aria-hidden="true" className="ep-notif-badge">
-              <AppAlertIcon variant="warn" size={14} />
+              <AppAlertIcon variant="error" size={15} />
             </span>
-            <span className="leading-snug">{error}</span>
+            <span className="leading-snug flex-1 min-w-0">{error}</span>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label={isAr ? "إغلاق التنبيه" : "Dismiss error"}
+              className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-rose-100/70 hover:text-white hover:bg-white/[0.1] shrink-0 cursor-pointer"
+            >
+              <AppCloseIcon size={12} />
+            </button>
           </div>
         )}
       </main>

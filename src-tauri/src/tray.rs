@@ -92,6 +92,10 @@ pub fn setup_tray(app: &tauri::App, tray_state: &TrayState) -> Result<(), String
             let _ = win.unminimize();
             let _ = win.show();
             let _ = win.set_focus();
+            if let Some(state) = handle.try_state::<crate::windows_app::AppState>() {
+                state.mpv.invalidate_last_rect();
+            }
+            let _ = win.emit("window://restored", ());
         }
     };
 
@@ -116,10 +120,42 @@ pub fn setup_tray(app: &tauri::App, tray_state: &TrayState) -> Result<(), String
                 );
             }
             "tray_quit" => {
+                if let Some(toast_win) =
+                    handle.get_webview_window(crate::win_toast::TOAST_WINDOW_LABEL)
+                {
+                    let _ = toast_win.destroy();
+                }
+                if let Some(win) = handle.get_webview_window("main") {
+                    if win.is_visible().unwrap_or(false) && !win.is_fullscreen().unwrap_or(false) {
+                        if let (Ok(sz), Ok(maximized), Ok(minimized)) =
+                            (win.outer_size(), win.is_maximized(), win.is_minimized())
+                        {
+                            let pos = win.outer_position().ok();
+                            let prev = crate::storage::load_window_bounds();
+                            if let Some(bounds) = crate::storage::merge_window_bounds_on_close(
+                                prev,
+                                crate::storage::WindowBounds {
+                                    width: sz.width,
+                                    height: sz.height,
+                                    x: pos.map(|p| p.x),
+                                    y: pos.map(|p| p.y),
+                                    maximized,
+                                },
+                                minimized,
+                            ) {
+                                let _ = crate::storage::save_window_bounds(bounds);
+                            }
+                        }
+                    }
+                }
                 if let Some(state) = handle.try_state::<crate::windows_app::AppState>() {
                     state
                         .force_quit
                         .store(true, std::sync::atomic::Ordering::Release);
+                    state.voice.shutdown();
+                    state.discord_rpc.shutdown();
+                    crate::error_report::ErrorReporter::global().persist_queue_bounded();
+                    state.mpv.stop_sync_for_exit();
                 }
                 handle.exit(0);
             }

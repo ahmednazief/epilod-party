@@ -3,6 +3,7 @@ import {
   registerActiveVoiceNoteAudio,
   unregisterActiveVoiceNoteAudio,
 } from "../../lib/voiceNoteUtils";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { PlayerPauseIcon, PlayerPlayIcon } from "./PlayerIcons";
 import { useI18n } from "../../i18n";
 
@@ -10,19 +11,19 @@ interface RoomVoiceNoteBubbleProps {
   durationMs: number;
   dataB64: string;
   waveform: number[];
-  isSelf: boolean;
+  isSelf?: boolean;
 }
 
 export function RoomVoiceNoteBubble({
   durationMs,
   dataB64,
   waveform,
-  isSelf,
 }: RoomVoiceNoteBubbleProps) {
   const { locale } = useI18n();
   const isAr = locale === "ar";
   const [playing, setPlaying] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [currentSec, setCurrentSec] = useState(0);
   const [playErr, setPlayErr] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const urlRef = useRef<string | null>(null);
@@ -46,6 +47,26 @@ export function RoomVoiceNoteBubble({
     };
   }, []);
 
+  useEffect(() => {
+    if (!playing) return;
+    let rafId = 0;
+    const fallbackDurSec = Math.max(0.5, (durationMs || 3000) / 1000);
+    const tick = () => {
+      const audio = audioRef.current;
+      if (audio) {
+        const dur =
+          Number.isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : fallbackDurSec;
+        setProgress(Math.min(1, audio.currentTime / dur));
+        setCurrentSec(audio.currentTime);
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [playing, durationMs]);
+
   const ensureAudio = (): HTMLAudioElement | null => {
     if (audioRef.current) return audioRef.current;
     try {
@@ -63,6 +84,7 @@ export function RoomVoiceNoteBubble({
         unregisterActiveVoiceNoteAudio(audio);
         setPlaying(false);
         setProgress(0);
+        setCurrentSec(0);
       };
       audio.onerror = () => {
         unregisterActiveVoiceNoteAudio(audio);
@@ -75,6 +97,7 @@ export function RoomVoiceNoteBubble({
             ? audio.duration
             : fallbackDurSec;
         setProgress(Math.min(1, audio.currentTime / dur));
+        setCurrentSec(audio.currentTime);
       };
       audioRef.current = audio;
       return audio;
@@ -116,6 +139,7 @@ export function RoomVoiceNoteBubble({
     try {
       audio.currentTime = ratio * dur;
       setProgress(ratio);
+      setCurrentSec(ratio * dur);
     } catch {
       // Ignore seek errors on unbuffered streams
     }
@@ -123,15 +147,12 @@ export function RoomVoiceNoteBubble({
 
   const secs = Math.max(1, Math.round(durationMs / 1000));
   const durationLabel = `${Math.floor(secs / 60)}:${(secs % 60).toString().padStart(2, "0")}`;
+  const elapsedSecs = Math.min(secs, Math.floor(currentSec));
+  const elapsedLabel = `${Math.floor(elapsedSecs / 60)}:${(elapsedSecs % 60).toString().padStart(2, "0")}`;
+  const shownTime = playing || progress > 0 ? elapsedLabel : durationLabel;
 
   return (
-    <div
-      className={`flex items-center gap-2.5 rounded-2xl px-3 py-2 min-w-[180px] ${
-        isSelf
-          ? "ep-chat-bubble-out text-white"
-          : "ep-chat-bubble-in text-primary border border-white/10"
-      }`}
-    >
+    <div className="flex items-center gap-2.5 min-w-[180px] max-w-[230px] py-0.5">
       <button
         type="button"
         onClick={togglePlay}
@@ -148,33 +169,42 @@ export function RoomVoiceNoteBubble({
       >
         {playing ? <PlayerPauseIcon size={11} /> : <PlayerPlayIcon size={11} />}
       </button>
-      <div
-        dir="ltr"
-        onClick={handleSeek}
-        className="flex flex-1 items-center gap-[2px] h-6 cursor-pointer"
-        title={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
+      <GlassHoverTip
+        label={isAr ? "اضغط للتقديم أو الترجيع" : "Click to seek"}
+        className="flex flex-1 min-w-0"
       >
-        {playErr ? (
-          <span className="text-[10.5px] text-rose-300">
-            {isAr ? "فشل التشغيل" : "Playback failed"}
-          </span>
-        ) : (
-          bars.map((v, idx) => {
-            const active = idx / bars.length <= progress;
-            return (
-              <span
-                key={idx}
-                className={`w-[3px] rounded-full transition-colors ${
-                  active ? "bg-white" : "bg-white/35"
-                }`}
-                style={{ height: `${Math.max(20, Math.min(100, v))}%` }}
-              />
-            );
-          })
-        )}
-      </div>
+        <div
+          dir="ltr"
+          role="slider"
+          aria-label={isAr ? "تقديم أو ترجيع الرسالة الصوتية" : "Seek voice note"}
+          aria-valuemin={0}
+          aria-valuemax={secs}
+          aria-valuenow={elapsedSecs}
+          onClick={handleSeek}
+          className="flex flex-1 items-center gap-[2px] h-6 cursor-pointer"
+        >
+          {playErr ? (
+            <span className="text-[10.5px] text-rose-300">
+              {isAr ? "فشل التشغيل" : "Playback failed"}
+            </span>
+          ) : (
+            bars.map((v, idx) => {
+              const active = progress > 0 && idx / bars.length < progress;
+              return (
+                <span
+                  key={idx}
+                  className={`w-[3px] rounded-full transition-colors ${
+                    active ? "bg-white" : "bg-white/35"
+                  }`}
+                  style={{ height: `${Math.max(20, Math.min(100, v))}%` }}
+                />
+              );
+            })
+          )}
+        </div>
+      </GlassHoverTip>
       <span dir="ltr" className="num text-[10px] font-mono text-white/75 shrink-0">
-        {durationLabel}
+        {shownTime}
       </span>
     </div>
   );

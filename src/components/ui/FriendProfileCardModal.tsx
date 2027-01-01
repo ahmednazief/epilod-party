@@ -3,12 +3,14 @@ import { createPortal } from "react-dom";
 import { computeSafetyNumber } from "../../lib/dmCrypto";
 import { buildFriendDeepLink } from "../../lib/inviteLinks";
 import { initWatcherIdentity } from "../../lib/presence";
+import { parseEpisodeCode } from "../../lib/playlist";
 import { encodeQrMatrix } from "../../lib/qrEncoder";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { getTicketsWithFriend } from "../../lib/cinemaTickets";
 import { CinemaTicketCard } from "./CinemaTicketCard";
 import { useAppStore } from "../../store/useAppStore";
+import { useNotificationStore } from "../../store/useNotificationStore";
 import { useI18n } from "../../i18n";
 import {
   useFriendsStore,
@@ -69,12 +71,25 @@ export function FriendProfileCardModal({
   const [savedNick, setSavedNick] = useState(false);
   const [safetyNumber, setSafetyNumber] = useState("");
   const [safetyOpen, setSafetyOpen] = useState(false);
+  const nickTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!open || !friend) return;
-    setNickInput(friendPrefsByPeer[friend.watcherId]?.nickname || "");
+    return () => {
+      if (nickTimerRef.current !== null) {
+        window.clearTimeout(nickTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !friend?.watcherId) return;
+    setNickInput(useFriendsStore.getState().friendPrefsByPeer[friend.watcherId]?.nickname || "");
     setSafetyOpen(false);
     setSavedNick(false);
+  }, [open, friend?.watcherId]);
+
+  useEffect(() => {
+    if (!open || !friend?.watcherId) return;
     let active = true;
     void initWatcherIdentity().then((id) => {
       if (!active || !id?.pubkeyHex) return;
@@ -85,7 +100,7 @@ export function FriendProfileCardModal({
     return () => {
       active = false;
     };
-  }, [open, friend, friendPrefsByPeer]);
+  }, [open, friend?.watcherId, friend?.pubkey]);
 
   useEffect(() => {
     if (!open) return;
@@ -108,11 +123,30 @@ export function FriendProfileCardModal({
   const accentRgb = resolveAvatarAccentRgb(avatarId);
   const currentSavedNick = prefs.nickname || "";
   const nickDirty = nickInput.trim() !== currentSavedNick.trim();
-  const hasMatchingFile = Boolean(
-    friend.mediaLabel &&
-      selectedFileName &&
-      selectedFileName.toLowerCase().includes(friend.mediaLabel.toLowerCase().slice(0, 12)),
-  );
+  const hasMatchingFile = (() => {
+    if (!friend.mediaLabel || !selectedFileName) return false;
+    const norm = (s: string) =>
+      s
+        .replace(/\.[^.]+$/, "")
+        .toLowerCase()
+        .replace(/[^a-z0-9\u0600-\u06ff]+/g, " ")
+        .trim();
+    const localNorm = norm(selectedFileName);
+    const peerNorm = norm(friend.mediaLabel);
+    if (!localNorm || !peerNorm) return false;
+    const localEp = parseEpisodeCode(selectedFileName);
+    const peerEp = parseEpisodeCode(friend.mediaLabel);
+    if (localEp || peerEp) {
+      if (!localEp || !peerEp) return false;
+      if (localEp.season !== peerEp.season || localEp.episode !== peerEp.episode) return false;
+    }
+    if (localNorm === peerNorm) return true;
+    const peerTokens = peerNorm.split(" ").filter((t) => t.length >= 2);
+    const localTokens = new Set(localNorm.split(" ").filter((t) => t.length >= 2));
+    if (peerTokens.length === 0) return false;
+    const overlap = peerTokens.filter((t) => localTokens.has(t)).length;
+    return overlap >= Math.min(2, peerTokens.length);
+  })();
 
   return createPortal(
     <div
@@ -151,14 +185,16 @@ export function FriendProfileCardModal({
           className="pointer-events-none absolute inset-x-12 -top-10 h-20 rounded-full opacity-25 blur-2xl"
           style={{ backgroundColor: "rgb(var(--profile-accent-rgb))" }}
         />
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={isAr ? "إغلاق البطاقة" : "Close profile card"}
-          className="ep-bar-icon-btn absolute end-4 top-4 z-10 h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-        >
-          <AppCloseIcon size={11} />
-        </button>
+        <GlassHoverTip label={isAr ? "إغلاق" : "Close"} detail="Esc" className="absolute end-4 top-4 z-10 inline-flex">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isAr ? "إغلاق البطاقة" : "Close profile card"}
+            className="ep-bar-icon-btn h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+          >
+            <AppCloseIcon size={11} />
+          </button>
+        </GlassHoverTip>
 
         <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden ep-menu-scroll p-5">
         {/* Centered Profile Hero */}
@@ -193,7 +229,7 @@ export function FriendProfileCardModal({
             )}
           </div>
           {friend.peerMarkedCloseFriend && (
-            <div className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-400/12 border border-emerald-400/25 text-[10.5px] font-medium text-emerald-200">
+            <div className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300">
               <AppCloseFriendStarIcon size={10} className="text-emerald-300" />
               <span>
                 {friend.isCloseFriend || prefs.closeFriend
@@ -213,7 +249,7 @@ export function FriendProfileCardModal({
             </p>
           )}
 
-          <p className="text-[12px] text-secondary truncate mt-0.5 max-w-full">
+          <p dir="auto" className="text-[12px] text-secondary truncate mt-0.5 max-w-full">
             {friend.customStatus
               ? friend.customStatus
               : friend.online
@@ -296,7 +332,11 @@ export function FriendProfileCardModal({
               e.preventDefault();
               setFriendPref(friend.watcherId, { nickname: nickInput.trim() });
               setSavedNick(true);
-              setTimeout(() => setSavedNick(false), 1200);
+              if (nickTimerRef.current !== null) window.clearTimeout(nickTimerRef.current);
+              nickTimerRef.current = window.setTimeout(() => {
+                nickTimerRef.current = null;
+                setSavedNick(false);
+              }, 1200);
             }}
             className="rounded-2xl bg-white/[0.045] focus-within:bg-white/[0.07] transition-colors px-3.5 h-9.5 flex items-center gap-2.5"
           >
@@ -362,7 +402,7 @@ export function FriendProfileCardModal({
                     key={title}
                     className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.055] hover:bg-white/[0.08] transition-colors text-[11px] text-primary"
                   >
-                    <span className="truncate max-w-[175px]">{title}</span>
+                    <span dir="auto" className="truncate max-w-[175px]">{title}</span>
                     <button
                       type="button"
                       onClick={() => removeSharedWatchlistItem(friend.watcherId, title)}
@@ -485,6 +525,16 @@ export function MyQrShareModal({
   useModalFocusTrap(mounted, dialogRef);
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedCard, setCopiedCard] = useState(false);
+  const linkTimerRef = useRef<number | null>(null);
+  const cardTimerRef = useRef<number | null>(null);
+  const pushNote = useNotificationStore((s) => s.push);
+
+  useEffect(() => {
+    return () => {
+      if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
+      if (cardTimerRef.current !== null) window.clearTimeout(cardTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -553,10 +603,26 @@ export function MyQrShareModal({
       if (blob && navigator.clipboard?.write && typeof ClipboardItem !== "undefined") {
         await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
         setCopiedCard(true);
-        window.setTimeout(() => setCopiedCard(false), 1800);
+        if (cardTimerRef.current !== null) window.clearTimeout(cardTimerRef.current);
+        cardTimerRef.current = window.setTimeout(() => {
+          cardTimerRef.current = null;
+          setCopiedCard(false);
+        }, 1800);
+      } else {
+        pushNote(
+          "warn",
+          isAr
+            ? "تعذّر نسخ صورة البطاقة — جرّب نسخ الرابط."
+            : "Could not copy PNG card — try Copy Link instead.",
+        );
       }
     } catch {
-      // Ignore clipboard image permission errors
+      pushNote(
+        "warn",
+        isAr
+          ? "تعذّر نسخ صورة البطاقة — جرّب نسخ الرابط."
+          : "Could not copy PNG card — try Copy Link instead.",
+      );
     }
   };
 
@@ -582,8 +648,18 @@ export function MyQrShareModal({
       >
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute -top-16 inset-x-8 h-32 rounded-full bg-gradient-to-r from-violet-500/30 via-fuchsia-400/25 to-sky-400/30 blur-2xl"
+          className="pointer-events-none absolute -top-16 inset-x-8 h-32 rounded-full ep-profile-card-glow blur-2xl"
         />
+        <GlassHoverTip label={isAr ? "إغلاق" : "Close"} detail="Esc" className="absolute end-3.5 top-3.5 z-10 inline-flex">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isAr ? "إغلاق البطاقة" : "Close QR pass"}
+            className="ep-bar-icon-btn h-7 w-7 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-secondary hover:text-white cursor-pointer"
+          >
+            <AppCloseIcon size={11} />
+          </button>
+        </GlassHoverTip>
         <div className="relative flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-accent-bright">
           <AppQrCodeCrystalIcon size={14} className="text-accent-bright" />
           <span>{isAr ? "بطاقة الصديق VIP" : "VIP Cinema Pass"}</span>
@@ -597,9 +673,19 @@ export function MyQrShareModal({
           <button
             type="button"
             onClick={() => {
-              void navigator.clipboard.writeText(deepLink);
-              setCopiedLink(true);
-              setTimeout(() => setCopiedLink(false), 1600);
+              void navigator.clipboard
+                ?.writeText(deepLink)
+                .then(() => {
+                  setCopiedLink(true);
+                  if (linkTimerRef.current !== null) window.clearTimeout(linkTimerRef.current);
+                  linkTimerRef.current = window.setTimeout(() => {
+                    linkTimerRef.current = null;
+                    setCopiedLink(false);
+                  }, 1600);
+                })
+                .catch(() => {
+                  pushNote("warn", isAr ? "تعذّر نسخ الرابط." : "Could not copy link.");
+                });
             }}
             className="ep-glass-primary-pill ep-press flex-1 h-8 rounded-full text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 cursor-pointer"
           >

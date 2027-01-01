@@ -10,7 +10,7 @@ import {
 } from "react";
 import { AppCloseIcon } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
-import { PlayerRatingHeartIcon, PlayerRatingStarIcon } from "./ui/PlayerIcons";
+import { PlayerRatingHeartIcon, PlayerRatingStarIcon, PlayerTinyHeartIcon } from "./ui/PlayerIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ui/ProfileAvatar";
 import { formatCleanMediaLabel } from "../lib/playlist";
 import {
@@ -23,10 +23,11 @@ import {
   syncSendRatingVote,
 } from "../lib/ratings";
 import { RATING_LEAD_SECS, resolveRatingWindow } from "../lib/ratingWindow";
-import { saveCinemaTicket } from "../lib/cinemaTickets";
-import { resolveEffectiveUsername } from "../lib/syncController";
-import { playSoundCue } from "../lib/soundEffects";
-import { useAnimatedPresence } from "../lib/useAnimatedPresence";
+import { localToRoomSecs, roomToLocalSecs } from "../lib/sourceAlignment";
+import { removeCinemaTicketBySessionKey, saveCinemaTicket } from "../lib/cinemaTickets";
+import { maskPeerDisplayName, resolveEffectiveUsername } from "../lib/syncController";
+import { playRatingScoreSound, playRatingScrubTick } from "../lib/soundEffects";
+import { prefersReducedMotion, useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useAppStore } from "../store/useAppStore";
 import { useIntroStore } from "../store/useIntroStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -41,6 +42,11 @@ const BAR_LINGER_AFTER_VOTE_MS = 3600;
 const BAR_LINGER_AFTER_HEART_ONLY_MS = 9000;
 const VOTERS_LINGER_AFTER_BAR_MS = 7000;
 const SIDE_LABEL_MIN_WIDTH = 680;
+const VOTER_HEART_PARTICLES = [
+  { size: 7, delay: -600, dur: 2800, xa: -3, xb: 3, xc: -2, xEnd: -2, yEnd: -22, rot: -10, peak: 0.72, color: "text-rose-400" },
+  { size: 5.5, delay: -1750, dur: 3250, xa: 3, xb: -2, xc: 2, xEnd: 2, yEnd: -19, rot: 9, peak: 0.62, color: "text-pink-300" },
+  { size: 6.5, delay: -2800, dur: 3650, xa: -2, xb: 3, xc: -2, xEnd: 0, yEnd: -25, rot: -8, peak: 0.66, color: "text-rose-300" },
+] as const;
 
 export const RatingOverlay = memo(function RatingOverlay({
   popoverOpen = false,
@@ -62,6 +68,9 @@ export const RatingOverlay = memo(function RatingOverlay({
   const localUsernameRaw = useAppStore((s) => s.username);
   const localAvatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const reactionsEnabled = useAppStore((s) => s.reactionsEnabled);
+  const roomCode = useAppStore((s) => s.roomCode);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const shortcutsOpen = useAppStore((s) => s.shortcutsOpen);
   const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
@@ -75,17 +84,23 @@ export const RatingOverlay = memo(function RatingOverlay({
   const detectedOutro = useIntroStore((s) => s.outro);
   const chapters = useIntroStore((s) => s.chapters);
   const syncStatus = useSyncStore((s) => s.status);
-  const participantCount = useSyncStore((s) => s.participants.length);
+  const participants = useSyncStore((s) => s.participants);
+  const participantCount = participants.length;
+  const timelineOffsetSecs = useSyncStore((s) => s.timelineOffsetSecs);
+  const timelineScale = useSyncStore((s) => s.timelineScale);
+  const timelineSegments = useSyncStore((s) => s.timelineSegments);
 
   const open = useRatingStore((s) => s.open);
   const manualOpen = useRatingStore((s) => s.manualOpen);
   const activeKey = useRatingStore((s) => s.activeKey);
   const activeTitle = useRatingStore((s) => s.activeTitle);
   const activeFileName = useRatingStore((s) => s.activeFileName);
+  const dismissedKeys = useRatingStore((s) => s.dismissedKeys);
   const votesByKey = useRatingStore((s) => s.votesByKey);
   const myScoreByKey = useRatingStore((s) => s.myScoreByKey);
   const myHeartByKey = useRatingStore((s) => s.myHeartByKey);
   const peerOutroByKey = useRatingStore((s) => s.peerOutroByKey);
+  const latestRoomOutro = useRatingStore((s) => s.latestRoomOutro);
   const openForKey = useRatingStore((s) => s.openForKey);
   const close = useRatingStore((s) => s.close);
   const castLocalVote = useRatingStore((s) => s.castLocalVote);
@@ -102,8 +117,30 @@ export const RatingOverlay = memo(function RatingOverlay({
   const lastBroadcastOutroRef = useRef<{
     key: string;
     startSecs: number;
-    peerCount: number;
+    confirmed: boolean;
+    peerSig: string;
+    streamSessionId: string;
+    txSig: string;
   } | null>(null);
+  const devPreviewSeededRef = useRef(false);
+
+  // Dev-only visual QA seed (dead-code eliminated in production builds).
+  useEffect(() => {
+    if (!import.meta.env.DEV || devPreviewSeededRef.current || typeof window === "undefined") {
+      return;
+    }
+    if (new URLSearchParams(window.location.search).get("previewRatingBar") !== "1") return;
+    devPreviewSeededRef.current = true;
+    const sampleFile = "Severance.S02E03.1080p.WEB-DL.mkv";
+    const sampleKey = buildRatingKey(sampleFile, 3120);
+    if (!sampleKey) return;
+    const rStore = useRatingStore.getState();
+    const selfName = resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username);
+    const selfAvatar = useAppStore.getState().avatarId;
+    rStore.reopenForKey(sampleKey, "Severance · S02E03", sampleFile, { username: selfName, avatarId: selfAvatar }, 3120);
+    rStore.castLocalVote(sampleKey, selfName, selfAvatar, 9, sampleFile, true, "Severance · S02E03", 3120);
+    rStore.receivePeerVote(sampleKey, "Sara", "luna", 8, sampleFile, false, 3120);
+  }, []);
 
   const effectiveUsername = useMemo(
     () => resolveEffectiveUsername(syncStatus, localUsernameRaw),
@@ -124,9 +161,76 @@ export const RatingOverlay = memo(function RatingOverlay({
     [effectiveDurationSecs, effectiveFileName],
   );
 
-  const peerOutroStartSecs = currentKey
-    ? (peerOutroByKey[currentKey]?.startSecs ?? null)
-    : null;
+  const participantsMediaSig = useMemo(() => {
+    const selfLower = effectiveUsername.trim().toLowerCase();
+    return participants
+      .filter((p) => p.username && p.username.trim().toLowerCase() !== selfLower)
+      .map(
+        (p) =>
+          `${p.username.trim().toLowerCase()}:${p.fileName ?? ""}:${Math.round(p.fileDuration ?? 0)}`,
+      )
+      .sort()
+      .join("|");
+  }, [effectiveUsername, participants]);
+
+  const effectivePeerHint = useMemo(() => {
+    if (!currentKey) return null;
+    const direct = peerOutroByKey[currentKey];
+    if (direct) return direct;
+    if (!latestRoomOutro || effectiveDurationSecs < 60) return null;
+    if (dismissedKeys[latestRoomOutro.key] || myScoreByKey[latestRoomOutro.key] != null) {
+      return null;
+    }
+    if (Date.now() - latestRoomOutro.updatedAt > 10 * 60_000) return null;
+    const senderLower = latestRoomOutro.from.trim().toLowerCase();
+    const isStreamHost =
+      streamRole === "viewer" &&
+      Boolean(activeStream?.hostUsername) &&
+      activeStream!.hostUsername.trim().toLowerCase() === senderLower;
+    const isMatchingPeer = participants.some(
+      (p) =>
+        p.username.trim().toLowerCase() === senderLower &&
+        p.sourceRelation !== "differentMedia",
+    );
+    if (!isStreamHost && !isMatchingPeer) return null;
+    const candidateLocal = roomToLocalSecs(
+      latestRoomOutro.startSecs,
+      timelineOffsetSecs,
+      timelineScale,
+      timelineSegments,
+    );
+    if (candidateLocal < effectiveDurationSecs * 0.5 || candidateLocal >= effectiveDurationSecs) {
+      return null;
+    }
+    return latestRoomOutro;
+  }, [
+    activeStream?.hostUsername,
+    currentKey,
+    dismissedKeys,
+    effectiveDurationSecs,
+    latestRoomOutro,
+    myScoreByKey,
+    participants,
+    peerOutroByKey,
+    streamRole,
+    timelineOffsetSecs,
+    timelineScale,
+    timelineSegments,
+  ]);
+
+  const peerOutroStartSecs = useMemo(
+    () =>
+      effectivePeerHint
+        ? roomToLocalSecs(
+            effectivePeerHint.startSecs,
+            timelineOffsetSecs,
+            timelineScale,
+            timelineSegments,
+          )
+        : null,
+    [effectivePeerHint, timelineOffsetSecs, timelineScale, timelineSegments],
+  );
+  const peerOutroConfirmed = effectivePeerHint?.confirmed;
 
   const localWindow = useMemo(
     () =>
@@ -148,12 +252,28 @@ export const RatingOverlay = memo(function RatingOverlay({
             chapters,
             durationSecs: effectiveDurationSecs,
             peerOutroStartSecs,
+            peerOutroConfirmed,
           })
         : null,
-    [chapters, currentKey, detectedOutro, effectiveDurationSecs, loaded, peerOutroStartSecs],
+    [
+      chapters,
+      currentKey,
+      detectedOutro,
+      effectiveDurationSecs,
+      loaded,
+      peerOutroConfirmed,
+      peerOutroStartSecs,
+    ],
   );
 
-  // Share confirmed local outro timing with peers (especially live-stream viewers without local files)
+  const inOutroWindow = useMemo(() => {
+    if (!enabled || !loaded || !currentKey || effectiveDurationSecs < 60) return false;
+    if (endedAtEof) return true;
+    return ratingWindow !== null && positionSecs >= ratingWindow.startSecs;
+  }, [currentKey, effectiveDurationSecs, enabled, endedAtEof, loaded, positionSecs, ratingWindow]);
+
+  // Share local outro timing in room time with peers (covers different cuts, late file loads,
+  // live-stream viewers, and fallback windows once entered)
   useEffect(() => {
     if (syncStatus.state !== "connected") {
       lastBroadcastOutroRef.current = null;
@@ -163,55 +283,86 @@ export const RatingOverlay = memo(function RatingOverlay({
       participantCount <= 1 ||
       streamRole === "viewer" ||
       !currentKey ||
-      !localWindow?.confirmed
+      !localWindow ||
+      (!localWindow.confirmed && !inOutroWindow)
     ) {
       return;
     }
-    const outroStartSecs = Math.min(
+    const localOutroStart = Math.min(
       effectiveDurationSecs,
       localWindow.startSecs + RATING_LEAD_SECS,
     );
-    const roundedStart = Math.round(outroStartSecs);
+    const roomOutroStart = localToRoomSecs(
+      localOutroStart,
+      timelineOffsetSecs,
+      timelineScale,
+      timelineSegments,
+    );
+    const roomOutroEnd = localWindow.confirmed
+      ? (() => {
+          const rawLocalEnd =
+            detectedOutro?.endSecs && detectedOutro.endSecs > localOutroStart
+              ? detectedOutro.endSecs
+              : effectiveDurationSecs;
+          return Math.max(
+            roomOutroStart + 1,
+            localToRoomSecs(
+              rawLocalEnd,
+              timelineOffsetSecs,
+              timelineScale,
+              timelineSegments,
+            ),
+          );
+        })()
+      : 0;
+    const roundedStart = Math.round(roomOutroStart);
+    const streamSessionId = streamRole === "host" ? (activeStream?.sessionId ?? "") : "";
+    const txSig = `${Math.round(timelineOffsetSecs * 10)}:${timelineScale.toFixed(4)}:${timelineSegments.length}`;
     const prev = lastBroadcastOutroRef.current;
     if (
       prev &&
       prev.key === currentKey &&
       prev.startSecs === roundedStart &&
-      participantCount <= prev.peerCount
+      prev.confirmed === localWindow.confirmed &&
+      prev.peerSig === participantsMediaSig &&
+      prev.streamSessionId === streamSessionId &&
+      prev.txSig === txSig
     ) {
       return;
     }
     lastBroadcastOutroRef.current = {
       key: currentKey,
       startSecs: roundedStart,
-      peerCount: participantCount,
+      confirmed: localWindow.confirmed,
+      peerSig: participantsMediaSig,
+      streamSessionId,
+      txSig,
     };
-    const outroEndSecs = detectedOutro?.endSecs ?? 0;
-    void syncSendOutroHint(currentKey, outroStartSecs, outroEndSecs).catch(() => undefined);
+    void syncSendOutroHint(currentKey, roomOutroStart, roomOutroEnd).catch(() => undefined);
   }, [
+    activeStream?.sessionId,
     currentKey,
     detectedOutro?.endSecs,
     effectiveDurationSecs,
+    inOutroWindow,
     localWindow,
     participantCount,
+    participantsMediaSig,
     streamRole,
     syncStatus.state,
+    timelineOffsetSecs,
+    timelineScale,
+    timelineSegments,
   ]);
-
-  const inOutroWindow = useMemo(() => {
-    if (!enabled || !loaded || !currentKey || effectiveDurationSecs < 60) return false;
-    if (endedAtEof) return true;
-    return ratingWindow !== null && positionSecs >= ratingWindow.startSecs;
-  }, [currentKey, effectiveDurationSecs, enabled, endedAtEof, loaded, positionSecs, ratingWindow]);
 
   useEffect(() => {
     if (inOutroWindow && currentKey) {
       const displayTitle =
         (effectiveFileName ? formatCleanMediaLabel(effectiveFileName) : "") ||
         (isAr ? "الفيديو الحالي" : "Current video");
-      openForKey(currentKey, displayTitle, effectiveFileName);
+      openForKey(currentKey, displayTitle, effectiveFileName, effectiveDurationSecs);
     }
-  }, [currentKey, effectiveFileName, inOutroWindow, isAr, openForKey]);
+  }, [currentKey, effectiveDurationSecs, effectiveFileName, inOutroWindow, isAr, openForKey]);
 
   const votes = useMemo(
     () => (activeKey ? votesByKey[activeKey] ?? {} : {}),
@@ -247,9 +398,30 @@ export const RatingOverlay = memo(function RatingOverlay({
     }
   }, [activeKey, close, currentKey, inOutroWindow, manualOpen, myHearted, myScore, open]);
 
-  const triggerRatingSound = useCallback(() => {
+  const [heartPopSeq, setHeartPopSeq] = useState(0);
+
+  const triggerRatingSound = useCallback((score: number, kind: "score" | "heart" | "cancel" = "score") => {
     const player = usePlayerStore.getState();
-    playSoundCue("ratingSubmitted", {
+    if (kind === "heart") {
+      setHeartPopSeq((n) => n + 1);
+    }
+    playRatingScoreSound(score, {
+      moviePlaying: player.loaded && !player.paused,
+      kind,
+    });
+  }, []);
+
+  const triggerCancelSound = useCallback(() => {
+    const player = usePlayerStore.getState();
+    playRatingScoreSound(0, {
+      moviePlaying: player.loaded && !player.paused,
+      kind: "cancel",
+    });
+  }, []);
+
+  const triggerScrubTick = useCallback((score: number) => {
+    const player = usePlayerStore.getState();
+    playRatingScrubTick(score, {
       moviePlaying: player.loaded && !player.paused,
     });
   }, []);
@@ -271,11 +443,17 @@ export const RatingOverlay = memo(function RatingOverlay({
         activeFileName ?? effectiveFileName,
         nextHearted,
         displayTitle,
+        effectiveDurationSecs,
       );
       if (syncStatus.state === "connected" && activeKey === currentKey) {
         void syncSendRatingVote(activeKey, score, localAvatarId, nextHearted).catch(
           () => undefined,
         );
+      }
+      const sessionKey = `${activeKey}:${useAppStore.getState().roomCode || "solo"}`;
+      if (score <= 0 && !nextHearted) {
+        removeCinemaTicketBySessionKey(sessionKey);
+        return;
       }
       const companions = useSyncStore
         .getState()
@@ -283,7 +461,7 @@ export const RatingOverlay = memo(function RatingOverlay({
         .filter((u) => u && u.toLowerCase() !== effectiveUsername.trim().toLowerCase());
       const title = displayTitle;
       saveCinemaTicket({
-        sessionKey: `${activeKey}:${useAppStore.getState().roomCode || "solo"}`,
+        sessionKey,
         title,
         rating: score,
         hearted: nextHearted,
@@ -301,6 +479,7 @@ export const RatingOverlay = memo(function RatingOverlay({
       isAr,
       localAvatarId,
       myHearted,
+      effectiveDurationSecs,
       effectiveFileName,
       syncStatus.state,
     ],
@@ -326,6 +505,8 @@ export const RatingOverlay = memo(function RatingOverlay({
 
   useEffect(() => {
     if (!open || !activeKey || modalOrMiniBlocked || barCollapsed || compactFallbackMode) return;
+    const allowBareNumberShortcuts =
+      manualOpen || barHovered || endedAtEof || !roomCode || !reactionsEnabled;
     const onKey = (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
@@ -335,11 +516,27 @@ export const RatingOverlay = memo(function RatingOverlay({
       ) {
         return;
       }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        close(true);
+        return;
+      }
+      if (!allowBareNumberShortcuts) {
+        return;
+      }
       if (e.key >= "1" && e.key <= "9") {
         e.preventDefault();
         e.stopPropagation();
-        triggerRatingSound();
-        submitScoreRef.current(Number(e.key));
+        const targetScore = Number(e.key);
+        const curScore = useRatingStore.getState().myScoreByKey[activeKey] ?? null;
+        if (curScore !== null && Math.floor(curScore) === targetScore) {
+          triggerCancelSound();
+          submitScoreRef.current(0);
+        } else {
+          triggerRatingSound(targetScore, "score");
+          submitScoreRef.current(targetScore);
+        }
       } else if (
         e.key === "0" ||
         e.code === "Digit0" ||
@@ -349,28 +546,52 @@ export const RatingOverlay = memo(function RatingOverlay({
       ) {
         e.preventDefault();
         e.stopPropagation();
-        triggerRatingSound();
-        submitScoreRef.current(10);
+        const curScore = useRatingStore.getState().myScoreByKey[activeKey] ?? null;
+        if (curScore !== null && Math.floor(curScore) === 10) {
+          triggerCancelSound();
+          submitScoreRef.current(0);
+        } else {
+          triggerRatingSound(10, "score");
+          submitScoreRef.current(10);
+        }
       } else if (e.code === "KeyH" || e.key.toLowerCase() === "h") {
         e.preventDefault();
         e.stopPropagation();
-        triggerRatingSound();
         const curScore = useRatingStore.getState().myScoreByKey[activeKey] ?? 0;
         const curHeart = Boolean(useRatingStore.getState().myHeartByKey[activeKey]);
+        if (curHeart) triggerCancelSound();
+        else triggerRatingSound(curScore, "heart");
         submitScoreRef.current(curScore, !curHeart);
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        e.stopPropagation();
-        close(true);
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [open, activeKey, modalOrMiniBlocked, barCollapsed, compactFallbackMode, close, triggerRatingSound]);
+  }, [
+    open,
+    activeKey,
+    modalOrMiniBlocked,
+    barCollapsed,
+    compactFallbackMode,
+    manualOpen,
+    barHovered,
+    endedAtEof,
+    roomCode,
+    reactionsEnabled,
+    close,
+    triggerCancelSound,
+    triggerRatingSound,
+  ]);
 
   // Auto-collapse the rating bar shortly after voting while letting voter bubbles linger.
   // Heart-only gets a longer linger so users can still pick a 1..10 score.
   useEffect(() => {
+    if (
+      import.meta.env.DEV &&
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("previewRatingBar") === "1"
+    ) {
+      return;
+    }
     if (!open || !activeKey || modalOrMiniBlocked || barCollapsed || barHovered) return;
     if (myScore === null && !myHearted) return;
     const lingerMs =
@@ -401,7 +622,18 @@ export const RatingOverlay = memo(function RatingOverlay({
   const btnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const scrubbingRef = useRef(false);
   const scrubScoreRef = useRef<number | null>(null);
+  const scrubStartScoreRef = useRef<number | null>(null);
+  const scrubMovedRef = useRef(false);
   const prevScoreRef = useRef<number | null>(myScore);
+  const lastIndicatorRef = useRef<{ left: number; width: number }>({ left: 0, width: 0 });
+  const lastActivePaletteRef = useRef<ReturnType<typeof getRatingScorePalette> | null>(null);
+  const lastHoverIndicatorRef = useRef<{ left: number; width: number }>({ left: 0, width: 0 });
+  const lastHoverPaletteRef = useRef<ReturnType<typeof getRatingScorePalette> | null>(null);
+  const [dropletSlideEnabled, setDropletSlideEnabled] = useState(false);
+  const [hoverSlideEnabled, setHoverSlideEnabled] = useState(false);
+  const [hintSlideEnabled, setHintSlideEnabled] = useState(false);
+  const prevHoverScoreRef = useRef<number | null>(null);
+  const prevShowHintRef = useRef(false);
   const [indicator, setIndicator] = useState<{ left: number; width: number }>({
     left: 0,
     width: 0,
@@ -468,34 +700,39 @@ export const RatingOverlay = memo(function RatingOverlay({
 
   useLayoutEffect(() => {
     if (!barPresence.mounted || compactFallbackMode || myScore === null) {
-      setIndicator({ left: 0, width: 0 });
+      setDropletSlideEnabled(false);
       return;
     }
     const slot = Math.floor(myScore);
     const btn = btnRefs.current[slot];
-    if (!btn) {
-      setIndicator({ left: 0, width: 0 });
-      return;
-    }
-    setIndicator({ left: btn.offsetLeft, width: btn.offsetWidth });
+    if (!btn) return;
+    const next = { left: btn.offsetLeft, width: btn.offsetWidth };
+    setDropletSlideEnabled(prevScoreRef.current !== null && prevScoreRef.current !== myScore);
+    lastIndicatorRef.current = next;
+    setIndicator(next);
   }, [myScore, barPresence.mounted, compactFallbackMode]);
 
   useLayoutEffect(() => {
     if (!barPresence.mounted || compactFallbackMode || hoverScore === null) {
-      setHoverIndicator({ left: 0, width: 0 });
+      setHoverSlideEnabled(false);
+      prevHoverScoreRef.current = null;
     } else {
       const slot = Math.floor(hoverScore);
       const btn = btnRefs.current[slot];
-      if (!btn) {
-        setHoverIndicator({ left: 0, width: 0 });
-      } else {
-        setHoverIndicator({ left: btn.offsetLeft, width: btn.offsetWidth });
+      if (btn) {
+        const next = { left: btn.offsetLeft, width: btn.offsetWidth };
+        setHoverSlideEnabled(prevHoverScoreRef.current !== null);
+        lastHoverIndicatorRef.current = next;
+        setHoverIndicator(next);
       }
+      prevHoverScoreRef.current = hoverScore;
     }
 
     const barEl = barRef.current;
     if (!barPresence.mounted || compactFallbackMode || !barEl) {
       setHintCenterX(null);
+      setHintSlideEnabled(false);
+      prevShowHintRef.current = false;
       return;
     }
     let targetEl: HTMLElement | null = null;
@@ -506,12 +743,16 @@ export const RatingOverlay = memo(function RatingOverlay({
     }
     if (!targetEl) {
       setHintCenterX(null);
+      setHintSlideEnabled(false);
+      prevShowHintRef.current = false;
       return;
     }
     const barRect = barEl.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
     if (barRect.width > 0 && targetRect.width > 0) {
       const nextX = targetRect.left - barRect.left + targetRect.width / 2;
+      setHintSlideEnabled(prevShowHintRef.current);
+      prevShowHintRef.current = true;
       lastHintCenterXRef.current = nextX;
       setHintCenterX(nextX);
     }
@@ -520,10 +761,11 @@ export const RatingOverlay = memo(function RatingOverlay({
   useEffect(() => {
     if (prevScoreRef.current !== null && myScore !== null && prevScoreRef.current !== myScore) {
       setMorphing(true);
-      const timer = window.setTimeout(() => setMorphing(false), 185);
+      const timer = window.setTimeout(() => setMorphing(false), 190);
       prevScoreRef.current = myScore;
       return () => window.clearTimeout(timer);
     }
+    setMorphing(false);
     prevScoreRef.current = myScore;
   }, [myScore]);
 
@@ -560,25 +802,33 @@ export const RatingOverlay = memo(function RatingOverlay({
 
   const displayScore = hoverScore ?? myScore;
   const activePalette = myScore !== null ? getRatingScorePalette(myScore) : null;
+  if (activePalette) lastActivePaletteRef.current = activePalette;
+  const dropletPalette = activePalette ?? lastActivePaletteRef.current;
   const hoverPalette = hoverScore !== null ? getRatingScorePalette(hoverScore) : null;
+  if (hoverPalette) lastHoverPaletteRef.current = hoverPalette;
+  const renderedHoverPalette = hoverPalette ?? lastHoverPaletteRef.current;
   const displayPalette = displayScore !== null ? getRatingScorePalette(displayScore) : null;
-  const dropletStyle = activePalette
+  const dropletRect = indicator.width > 0 ? indicator : lastIndicatorRef.current;
+  const hoverRect = hoverIndicator.width > 0 ? hoverIndicator : lastHoverIndicatorRef.current;
+  const dropletVisible = myScore !== null && dropletRect.width > 0;
+  const hoverLensVisible =
+    hoverScore !== null &&
+    hoverRect.width > 0 &&
+    (myScore === null || Math.floor(hoverScore) !== Math.floor(myScore));
+  const dropletStyle = dropletPalette
     ? ({
-        "--rate-top": activePalette.top,
-        "--rate-bot": activePalette.bottom,
-        "--rate-glow": activePalette.glow,
+        "--rate-top": dropletPalette.top,
+        "--rate-bot": dropletPalette.bottom,
+        "--rate-rgb": dropletPalette.rgb,
+        "--rate-glow": dropletPalette.glow,
       } as CSSProperties)
     : undefined;
-  const hoverLensStyle = hoverPalette
+  const hoverLensStyle = renderedHoverPalette
     ? ({
-        "--hover-top": hoverPalette.top,
-        "--hover-bot": hoverPalette.bottom,
-        "--hover-glow": hoverPalette.glow,
-      } as CSSProperties)
-    : undefined;
-  const barGlowStyle = (hoverPalette ?? activePalette)
-    ? ({
-        "--bar-glow": (hoverPalette ?? activePalette)!.glow,
+        "--hover-top": renderedHoverPalette.top,
+        "--hover-bot": renderedHoverPalette.bottom,
+        "--hover-rgb": renderedHoverPalette.rgb,
+        "--hover-glow": renderedHoverPalette.glow,
       } as CSSProperties)
     : undefined;
 
@@ -596,7 +846,13 @@ export const RatingOverlay = memo(function RatingOverlay({
         ? "إعجاب بالقلب"
         : "Heart"
     : hoverScore !== null
-      ? getRatingLabel(hoverScore)
+      ? myScore !== null && Math.floor(hoverScore) === Math.floor(myScore)
+        ? isAr
+          ? "إلغاء التقييم"
+          : "Remove rating"
+        : showSideLabel
+          ? ""
+          : getRatingLabel(hoverScore)
       : "";
   const hintKey = hoverHeart
     ? "H"
@@ -605,11 +861,13 @@ export const RatingOverlay = memo(function RatingOverlay({
         ? "0"
         : String(Math.floor(hoverScore))
       : "";
-  if (showHintPill && hintLabel) {
+  if (showHintPill && (hintLabel || hintKey)) {
     lastHintContentRef.current = { label: hintLabel, key: hintKey };
   }
   const displayHintLabel = showHintPill ? hintLabel : lastHintContentRef.current.label;
   const displayHintKey = showHintPill ? hintKey : lastHintContentRef.current.key;
+  const hintPillVisible =
+    showHintPill && hintCenterX !== null && Boolean(displayHintLabel || displayHintKey);
 
   const isManualDifferentEpisode = Boolean(
     manualOpen && activeTitle && currentKey !== activeKey,
@@ -646,11 +904,17 @@ export const RatingOverlay = memo(function RatingOverlay({
       {barPresence.mounted && isManualDifferentEpisode && (
         <div
           aria-hidden="true"
-          className={`pointer-events-none text-[10.5px] font-medium text-white/65 whitespace-nowrap max-w-[320px] truncate px-2.5 py-0.5 rounded-full bg-black/45 border border-white/10 ${
-            barPresence.exiting ? "ep-fluid-overlay-out" : "ep-fluid-overlay-in"
+          className={`pointer-events-none ${
+            barPresence.exiting ? "ep-rating-overlay-out" : "ep-rating-overlay-in"
           }`}
         >
-          {activeTitle}
+          <div
+            dir="auto"
+            data-yielded={hintPillVisible && hasVoters ? "true" : "false"}
+            className="ep-rating-episode-badge text-[10.5px] font-medium text-white/65 whitespace-nowrap max-w-[320px] truncate px-2.5 py-0.5 rounded-full bg-black/45"
+          >
+            {activeTitle}
+          </div>
         </div>
       )}
       {barPresence.mounted && compactFallbackMode && (
@@ -668,31 +932,33 @@ export const RatingOverlay = memo(function RatingOverlay({
             }
           }}
           className={`pointer-events-auto ep-glass-rating-bar h-8 ps-3 pe-1.5 rounded-full inline-flex items-center gap-2 cursor-pointer select-none hover:brightness-110 transition-all duration-150 ${
-            barPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : "ep-fluid-overlay-in"
+            barPresence.exiting ? "ep-rating-overlay-out pointer-events-none" : "ep-rating-overlay-in"
           }`}
         >
           <PlayerRatingStarIcon size={13} tone="gold" className="shrink-0" />
           <span className="text-[11.5px] font-medium text-white/85 whitespace-nowrap">
             {isAr ? "قيّم الآن" : "Rate"}
           </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              close(true);
-            }}
-            aria-label={isAr ? "إغلاق التقييم" : "Close rating"}
-            className="w-5.5 h-5.5 rounded-full hover:bg-white/15 flex items-center justify-center text-white/55 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
-          >
-            <AppCloseIcon size={10} />
-          </button>
+          <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                close(true);
+              }}
+              aria-label={isAr ? "إغلاق التقييم" : "Close rating"}
+              className="w-5.5 h-5.5 rounded-full hover:bg-white/15 flex items-center justify-center text-white/55 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
+            >
+              <AppCloseIcon size={10} />
+            </button>
+          </GlassHoverTip>
         </div>
       )}
       {barPresence.mounted && !compactFallbackMode && (
         <div
           ref={barRef}
+          dir={dir}
           data-glass-region="true"
-          style={barGlowStyle}
           onMouseEnter={() => setBarHovered(true)}
           onMouseLeave={() => {
             setBarHovered(false);
@@ -700,36 +966,44 @@ export const RatingOverlay = memo(function RatingOverlay({
             setHoverHeart(false);
           }}
           className={`relative max-w-[calc(100%-1.5rem)] pointer-events-auto ep-glass-rating-bar rounded-2xl px-3 py-1.5 flex items-center gap-2 ${
-            barPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : "ep-fluid-overlay-in"
+            barPresence.exiting ? "ep-rating-overlay-out pointer-events-none" : "ep-rating-overlay-in"
           }`}
         >
-          {/* Floating emoji-style shortcut hint below hovered score or heart */}
-          {barPresence.mounted && Boolean(displayHintLabel) && (
+          {/* Floating shortcut hint: always mounted so first hover transitions smoothly from hidden -> visible */}
+          {barPresence.mounted && (
             <div
               aria-hidden="true"
               style={{
                 transform: `translate3d(${hintCenterX ?? lastHintCenterXRef.current}px, 0, 0)`,
               }}
-              className="pointer-events-none absolute top-full mt-1.5 left-0 z-30 transition-[transform,opacity] duration-150 ease-[var(--spring-fluid)]"
+              className={`pointer-events-none absolute left-0 z-30 ${
+                hasVoters ? "bottom-full mb-1.5" : "top-full mt-1.5"
+              } ${hintSlideEnabled ? "transition-transform duration-[280ms] ease-[cubic-bezier(0.22,1.18,0.36,1)]" : ""}`}
             >
               <div className="-translate-x-1/2">
                 <div
                   dir={dir}
-                  data-glass-region={showHintPill && hintCenterX !== null ? "true" : undefined}
-                  className={`ep-glass-reaction-hint h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap transition-[transform,opacity] duration-150 ease-[var(--spring-fluid)] ${
-                    showHintPill && hintCenterX !== null
-                      ? "opacity-100 scale-100 translate-y-0"
-                      : "opacity-0 scale-95 -translate-y-1"
-                  }`}
+                  data-glass-region={hintPillVisible ? "true" : undefined}
+                  data-placement={hasVoters ? "top" : "bottom"}
+                  data-visible={hintPillVisible ? "true" : "false"}
+                  className="ep-glass-reaction-hint ep-rating-hint-pill h-7 px-2.5 rounded-full flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <span className="text-[11px] font-medium tracking-tight text-white/95">
-                    {displayHintLabel}
-                  </span>
-                  <span className="text-[10px] text-white/30">·</span>
-                  <span className="text-[10px] font-medium text-white/55">
-                    {isAr ? "اضغط" : "Press"}
-                  </span>
-                  <kbd className="ep-reaction-kbd">{displayHintKey}</kbd>
+                  {Boolean(displayHintLabel || displayHintKey) && (
+                    <>
+                      {displayHintLabel && (
+                        <>
+                          <span className="text-[11px] font-medium tracking-tight text-white/95">
+                            {displayHintLabel}
+                          </span>
+                          <span className="text-[10px] text-white/30">·</span>
+                        </>
+                      )}
+                      <span className="text-[10px] font-medium text-white/55">
+                        {isAr ? "اضغط" : "Press"}
+                      </span>
+                      <kbd className="ep-reaction-kbd">{displayHintKey}</kbd>
+                    </>
+                  )}
                 </div>
               </div>
             </div>
@@ -742,25 +1016,20 @@ export const RatingOverlay = memo(function RatingOverlay({
                 <PlayerRatingHeartIcon
                   size={15}
                   active
-                  className="drop-shadow-[0_0_8px_rgba(244,63,94,0.78)] shrink-0"
+                  className="shrink-0"
                 />
               ) : (
                 <PlayerRatingStarIcon
                   size={15}
                   active={summary.totalVotes > 0}
                   tone={myScore !== null ? "personal" : "gold"}
-                  className={
-                    myScore !== null
-                      ? "drop-shadow-[0_0_8px_rgba(167,139,250,0.78)] shrink-0"
-                      : summary.totalVotes > 0
-                        ? "drop-shadow-[0_0_8px_rgba(251,191,36,0.72)] shrink-0"
-                        : "shrink-0"
-                  }
+                  className="shrink-0"
                 />
               )}
               <span
+                key={summary.totalVotes > 0 ? summary.average : "none"}
                 className={`text-[13px] font-bold num leading-none ${
-                  summary.totalVotes > 0 ? "text-white" : "text-white/55"
+                  summary.totalVotes > 0 ? "text-white ep-score-bump" : "text-white/55"
                 }`}
               >
                 {summary.totalVotes > 0 ? summary.average.toFixed(1) : "—"}
@@ -768,16 +1037,19 @@ export const RatingOverlay = memo(function RatingOverlay({
             </div>
           </GlassHoverTip>
 
-          {/* Seamless 1..10 square track with liquid drag/scrub + sliding hover lens + vote droplet */}
+          {/* Seamless 1..10 square track (always LTR ascending) with liquid drag/scrub + sliding hover lens + vote droplet */}
           <div
             ref={trayRef}
+            dir="ltr"
             onMouseLeave={() => {
               if (!scrubbingRef.current) setHoverScore(null);
             }}
             onPointerDown={(e) => {
               if (e.button !== 0) return;
               scrubbingRef.current = true;
+              scrubMovedRef.current = false;
               const hit = resolveScoreFromClientX(e.clientX);
+              scrubStartScoreRef.current = hit;
               if (hit !== null) {
                 scrubScoreRef.current = hit;
                 setHoverHeart(false);
@@ -793,6 +1065,12 @@ export const RatingOverlay = memo(function RatingOverlay({
               if (!scrubbingRef.current) return;
               const hit = resolveScoreFromClientX(e.clientX);
               if (hit !== null) {
+                if (scrubScoreRef.current !== hit) {
+                  triggerScrubTick(hit);
+                }
+                if (scrubStartScoreRef.current !== null && hit !== scrubStartScoreRef.current) {
+                  scrubMovedRef.current = true;
+                }
                 scrubScoreRef.current = hit;
                 setHoverHeart(false);
                 setHoverScore(hit);
@@ -802,7 +1080,10 @@ export const RatingOverlay = memo(function RatingOverlay({
               if (!scrubbingRef.current) return;
               scrubbingRef.current = false;
               const hit = resolveScoreFromClientX(e.clientX) ?? scrubScoreRef.current;
+              const wasMoved = scrubMovedRef.current;
               scrubScoreRef.current = null;
+              scrubStartScoreRef.current = null;
+              scrubMovedRef.current = false;
               try {
                 if (e.currentTarget.hasPointerCapture(e.pointerId)) {
                   e.currentTarget.releasePointerCapture(e.pointerId);
@@ -811,40 +1092,55 @@ export const RatingOverlay = memo(function RatingOverlay({
                 // ignore
               }
               if (hit !== null) {
-                triggerRatingSound();
-                submitScore(hit);
+                const isSameActive = !wasMoved && myScore !== null && Math.floor(myScore) === hit;
+                if (isSameActive) {
+                  triggerCancelSound();
+                  submitScore(0);
+                } else {
+                  triggerRatingSound(hit, "score");
+                  submitScore(hit);
+                }
               }
             }}
             onPointerCancel={() => {
               scrubbingRef.current = false;
               scrubScoreRef.current = null;
+              scrubStartScoreRef.current = null;
+              scrubMovedRef.current = false;
             }}
             className="ep-glass-rating-tray relative inline-flex items-center gap-1 p-1 rounded-xl select-none touch-none"
           >
-            {hoverIndicator.width > 0 &&
-              hoverScore !== null &&
-              (myScore === null || Math.floor(hoverScore) !== Math.floor(myScore)) && (
-                <span
-                  aria-hidden="true"
-                  className="ep-rating-hover-lens pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg transition-[transform,width] duration-150 ease-out"
-                  style={{
-                    width: `${hoverIndicator.width}px`,
-                    transform: `translateX(${hoverIndicator.left}px)`,
-                    ...hoverLensStyle,
-                  }}
-                />
-              )}
-            {indicator.width > 0 && myScore !== null && (
+            {hoverRect.width > 0 && (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute top-1 bottom-1 left-0 transition-[transform,width] duration-[420ms] ease-[cubic-bezier(0.22,1.30,0.36,1)]"
+                className={`ep-rating-hover-lens pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg ${
+                  hoverSlideEnabled
+                    ? "transition-[transform,scale,width,opacity] duration-[260ms] ease-[cubic-bezier(0.22,1.18,0.36,1)]"
+                    : "transition-[opacity,scale] duration-200 ease-out"
+                } ${hoverLensVisible ? "opacity-100 scale-100" : "opacity-0 scale-95"}`}
                 style={{
-                  width: `${indicator.width}px`,
-                  transform: `translateX(${indicator.left}px)`,
+                  width: `${hoverRect.width}px`,
+                  transform: `translateX(${hoverRect.left}px)`,
+                  ...hoverLensStyle,
+                }}
+              />
+            )}
+            {dropletRect.width > 0 && (
+              <span
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-1 bottom-1 left-0 ${
+                  dropletSlideEnabled
+                    ? "transition-[transform,width] duration-[460ms] ease-[cubic-bezier(0.22,1.26,0.36,1)]"
+                    : ""
+                }`}
+                style={{
+                  width: `${dropletRect.width}px`,
+                  transform: `translateX(${dropletRect.left}px)`,
                 }}
               >
                 <span
-                  data-morphing={morphing ? "true" : undefined}
+                  data-visible={dropletVisible ? "true" : "false"}
+                  data-morphing={dropletVisible && morphing ? "true" : undefined}
                   style={dropletStyle}
                   className="ep-rating-droplet-active ep-droplet-core block h-full w-full rounded-lg"
                 />
@@ -864,9 +1160,13 @@ export const RatingOverlay = memo(function RatingOverlay({
                   }}
                   type="button"
                   aria-label={
-                    isAr
-                      ? `تقييم ${n} من 10 (${getRatingLabel(n)}، اختصار ${n === 10 ? "0" : n})`
-                      : `Rate ${n} out of 10 (${getRatingLabel(n)}, shortcut ${n === 10 ? "0" : n})`
+                    active
+                      ? isAr
+                        ? `إلغاء تقييم ${n} من 10 (اختصار ${n === 10 ? "0" : n})`
+                        : `Remove ${n} out of 10 rating (shortcut ${n === 10 ? "0" : n})`
+                      : isAr
+                        ? `تقييم ${n} من 10 (${getRatingLabel(n)}، اختصار ${n === 10 ? "0" : n})`
+                        : `Rate ${n} out of 10 (${getRatingLabel(n)}, shortcut ${n === 10 ? "0" : n})`
                   }
                   aria-pressed={active}
                   onMouseEnter={() => {
@@ -884,8 +1184,13 @@ export const RatingOverlay = memo(function RatingOverlay({
                   }
                   onClick={(e) => {
                     if (e.detail !== 0) return; // pointer interactions submit onPointerUp
-                    triggerRatingSound();
-                    submitScore(n);
+                    if (active) {
+                      triggerCancelSound();
+                      submitScore(0);
+                    } else {
+                      triggerRatingSound(n, "score");
+                      submitScore(n);
+                    }
                   }}
                   className={`ep-press relative z-10 w-7.5 h-7 rounded-lg num text-[11.5px] flex items-center justify-center cursor-pointer ${
                     active
@@ -906,15 +1211,6 @@ export const RatingOverlay = memo(function RatingOverlay({
             ref={heartBtnRef}
             type="button"
             data-active={myHearted ? "true" : undefined}
-            style={
-              myHearted
-                ? ({
-                    "--rate-top": "rgba(251, 113, 133, 0.58)",
-                    "--rate-bot": "rgba(225, 29, 72, 0.48)",
-                    "--rate-glow": "rgba(244, 63, 94, 0.65)",
-                  } as CSSProperties)
-                : undefined
-            }
             aria-pressed={myHearted}
             aria-label={
               myHearted
@@ -936,14 +1232,28 @@ export const RatingOverlay = memo(function RatingOverlay({
             }}
             onBlur={() => setHoverHeart(false)}
             onClick={() => {
-              triggerRatingSound();
+              if (myHearted) triggerCancelSound();
+              else triggerRatingSound(myScore ?? 0, "heart");
               submitScore(myScore ?? 0, !myHearted);
             }}
-            className={`ep-press ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
+            className={`ep-rating-half-pill h-7 w-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer ${
               myHearted ? "text-white" : "text-white/75 hover:text-white hover:bg-white/[0.14]"
             }`}
           >
-            <PlayerRatingHeartIcon size={13} active={myHearted} />
+            <span className="ep-rating-heart-icon">
+              <span
+                key={heartPopSeq}
+                className={`inline-flex items-center justify-center ${
+                  heartPopSeq > 0 && myHearted ? "ep-heart-pop" : ""
+                }`}
+              >
+                <PlayerRatingHeartIcon
+                  size={14}
+                  active={myHearted}
+                  className="block shrink-0"
+                />
+              </span>
+            </span>
           </button>
 
           {/* Exact-width label slot sized to longest rating word: zero horizontal jitter */}
@@ -966,14 +1276,16 @@ export const RatingOverlay = memo(function RatingOverlay({
             </div>
           )}
 
-          <button
-            type="button"
-            onClick={() => close(true)}
-            aria-label={isAr ? "إغلاق التقييم" : "Close rating"}
-            className="w-6.5 h-6.5 rounded-lg hover:bg-white/15 flex items-center justify-center text-white/60 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
-          >
-            <AppCloseIcon size={11} />
-          </button>
+          <GlassHoverTip label={isAr ? "إغلاق (Esc)" : "Close (Esc)"}>
+            <button
+              type="button"
+              onClick={() => close(true)}
+              aria-label={isAr ? "إغلاق التقييم" : "Close rating"}
+              className="w-6.5 h-6.5 rounded-lg hover:bg-white/15 flex items-center justify-center text-white/60 hover:text-white transition-colors duration-150 cursor-pointer shrink-0"
+            >
+              <AppCloseIcon size={11} />
+            </button>
+          </GlassHoverTip>
         </div>
       )}
 
@@ -989,16 +1301,32 @@ export const RatingOverlay = memo(function RatingOverlay({
           }
         >
           <div
+            role={barCollapsed ? "button" : undefined}
+            tabIndex={barCollapsed ? 0 : undefined}
             onMouseEnter={() => setVotersHovered(true)}
             onMouseLeave={() => setVotersHovered(false)}
             onClick={() => {
               if (barCollapsed) setBarCollapsed(false);
             }}
+            onKeyDown={(e) => {
+              if (barCollapsed && (e.key === "Enter" || e.key === " ")) {
+                e.preventDefault();
+                setBarCollapsed(false);
+              }
+            }}
             className={`flex flex-wrap items-center justify-center gap-1 transition-all duration-300 ${
-              containerPresence.exiting ? "ep-fluid-overlay-out pointer-events-none" : ""
+              containerPresence.exiting ? "ep-rating-overlay-out pointer-events-none" : ""
             } ${barCollapsed ? "cursor-pointer hover:brightness-115 hover:scale-[1.02]" : ""}`}
           >
           {summary.voters.map((v) => {
+            const isSelfVoter =
+              v.username.trim().toLowerCase() === effectiveUsername.trim().toLowerCase();
+            const displayVoterName = maskPeerDisplayName(
+              v.username,
+              hideParticipants,
+              isAr,
+              effectiveUsername,
+            );
             const resolvedAvatar = resolvePeerAvatarId(
               v.username,
               effectiveUsername,
@@ -1006,26 +1334,87 @@ export const RatingOverlay = memo(function RatingOverlay({
               peerAvatars,
               v.avatarId,
             );
+            const hidePeerAvatar = hideParticipants && !isSelfVoter;
             const voterPalette = getRatingScorePalette(v.score);
+            const voterKey = v.username.toLowerCase();
             return (
               <span
-                key={v.username.toLowerCase()}
+                key={voterKey}
                 dir={dir}
                 data-glass-region="true"
-                className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 ps-1 pe-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
+                data-hearted={v.hearted ? "true" : undefined}
+                className="relative ep-voter-pop ep-glass-rating-voter h-[24px] inline-flex items-center ps-1.5 pe-2.5 rounded-full text-[11px] text-white/95"
               >
-                <ProfileAvatar avatarId={resolvedAvatar} size={13} />
-                <span className="max-w-[76px] truncate font-medium">{v.username}</span>
-                <span className="font-bold num" style={{ color: voterPalette.text }}>
-                  {formatRatingScore(v.score)}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <span className="inline-flex items-center justify-center shrink-0">
+                    {hidePeerAvatar ? (
+                      <span
+                        aria-hidden="true"
+                        className="h-[15px] w-[15px] rounded-full bg-white/15 shrink-0"
+                      />
+                    ) : (
+                      <ProfileAvatar avatarId={resolvedAvatar} size={15} />
+                    )}
+                  </span>
+                  <span className="max-w-[76px] truncate font-medium leading-none translate-y-[0.5px]">{displayVoterName}</span>
+                  <span
+                    key={v.score}
+                    className="font-bold num leading-none translate-y-[0.5px] ep-score-bump"
+                    style={{ color: voterPalette.text }}
+                  >
+                    {formatRatingScore(v.score)}
+                  </span>
                 </span>
-                {v.hearted && <PlayerRatingHeartIcon size={10} active className="shrink-0" />}
+                <span
+                  data-open={v.hearted ? "true" : "false"}
+                  aria-hidden={!v.hearted}
+                  className="ep-voter-heart-slot relative z-10 shrink-0"
+                >
+                  <PlayerRatingHeartIcon
+                    size={11}
+                    active
+                    className="shrink-0 block translate-y-[0.5px]"
+                  />
+                </span>
+                {v.hearted && !prefersReducedMotion() && (
+                  <span
+                    aria-hidden="true"
+                    className="ep-voter-hearts-layer pointer-events-none absolute -top-1 end-2.5 flex justify-center overflow-visible z-40"
+                  >
+                    {VOTER_HEART_PARTICLES.map((p, idx) => (
+                      <PlayerTinyHeartIcon
+                        key={idx}
+                        size={p.size}
+                        className={`ep-heart-float absolute ${p.color}`}
+                        style={{
+                          "--hx-a": `${p.xa}px`,
+                          "--hx-b": `${p.xb}px`,
+                          "--hx-c": `${p.xc}px`,
+                          "--hx-end": `${p.xEnd}px`,
+                          "--hy-end": `${p.yEnd}px`,
+                          "--hrot": `${p.rot}deg`,
+                          "--hdur": `${p.dur}ms`,
+                          "--hdelay": `${p.delay}ms`,
+                          "--hpeak": `${p.peak}`,
+                        } as CSSProperties}
+                      />
+                    ))}
+                  </span>
+                )}
               </span>
             );
           })}
           {Object.values(votes)
             .filter((v) => v.hearted && (v.score < 0.75 || v.score > 10.25))
             .map((v) => {
+              const isSelfVoter =
+                v.username.trim().toLowerCase() === effectiveUsername.trim().toLowerCase();
+              const displayVoterName = maskPeerDisplayName(
+                v.username,
+                hideParticipants,
+                isAr,
+                effectiveUsername,
+              );
               const resolvedAvatar = resolvePeerAvatarId(
                 v.username,
                 effectiveUsername,
@@ -1033,16 +1422,59 @@ export const RatingOverlay = memo(function RatingOverlay({
                 peerAvatars,
                 v.avatarId,
               );
+              const hidePeerAvatar = hideParticipants && !isSelfVoter;
+              const voterKey = v.username.toLowerCase();
               return (
                 <span
-                  key={`${v.username.toLowerCase()}-heart`}
+                  key={`${voterKey}-heart`}
                   dir={dir}
                   data-glass-region="true"
-                  className="ep-voter-pop ep-glass-rating-voter inline-flex items-center gap-1.5 ps-1 pe-2 py-0.5 rounded-xl text-[10.5px] text-white/95"
+                  data-hearted="true"
+                  className="relative ep-voter-pop ep-glass-rating-voter h-[24px] inline-flex items-center gap-1.5 ps-1.5 pe-2.5 rounded-full text-[11px] text-white/95"
                 >
-                  <ProfileAvatar avatarId={resolvedAvatar} size={13} />
-                  <span className="max-w-[76px] truncate font-medium">{v.username}</span>
-                  <PlayerRatingHeartIcon size={10} active className="shrink-0" />
+                  <span className="relative z-10 inline-flex items-center gap-1.5">
+                    <span className="inline-flex items-center justify-center shrink-0">
+                      {hidePeerAvatar ? (
+                        <span
+                          aria-hidden="true"
+                          className="h-[15px] w-[15px] rounded-full bg-white/15 shrink-0"
+                        />
+                      ) : (
+                        <ProfileAvatar avatarId={resolvedAvatar} size={15} />
+                      )}
+                    </span>
+                    <span className="max-w-[76px] truncate font-medium leading-none translate-y-[0.5px]">{displayVoterName}</span>
+                    <PlayerRatingHeartIcon
+                      size={11}
+                      active
+                      className="shrink-0 block translate-y-[0.5px]"
+                    />
+                  </span>
+                  {!prefersReducedMotion() && (
+                    <span
+                      aria-hidden="true"
+                      className="ep-voter-hearts-layer pointer-events-none absolute -top-1 end-2.5 flex justify-center overflow-visible z-40"
+                    >
+                      {VOTER_HEART_PARTICLES.map((p, idx) => (
+                        <PlayerTinyHeartIcon
+                          key={idx}
+                          size={p.size}
+                          className={`ep-heart-float absolute ${p.color}`}
+                          style={{
+                            "--hx-a": `${p.xa}px`,
+                            "--hx-b": `${p.xb}px`,
+                            "--hx-c": `${p.xc}px`,
+                            "--hx-end": `${p.xEnd}px`,
+                            "--hy-end": `${p.yEnd}px`,
+                            "--hrot": `${p.rot}deg`,
+                            "--hdur": `${p.dur}ms`,
+                            "--hdelay": `${p.delay}ms`,
+                            "--hpeak": `${p.peak}`,
+                          } as CSSProperties}
+                        />
+                      ))}
+                    </span>
+                  )}
                 </span>
               );
             })}

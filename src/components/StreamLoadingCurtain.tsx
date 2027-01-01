@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { useI18n } from "../i18n";
 import { formatReadableMediaName } from "../lib/fileMismatch";
+import { maskPeerDisplayName } from "../lib/syncController";
+import { useAppStore } from "../store/useAppStore";
 
 interface StreamLoadingCurtainProps {
   mediaName: string;
@@ -29,6 +31,10 @@ export function StreamLoadingCurtain({
 }: StreamLoadingCurtainProps) {
   const { dir, locale, t } = useI18n();
   const isAr = locale === "ar";
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const displayHost = hostUsername
+    ? maskPeerDisplayName(hostUsername, hideParticipants, isAr)
+    : null;
   const artworkUrlsKey = artworkUrls.join("|");
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
@@ -108,23 +114,26 @@ export function StreamLoadingCurtain({
                 {readable.badge}
               </span>
             )}
-            <h2 className="ep-stream-curtain-title truncate text-2xl sm:text-3xl font-semibold tracking-tight text-white">
+            <h2
+              dir="auto"
+              className="ep-stream-curtain-title truncate text-2xl sm:text-3xl font-semibold tracking-tight text-white rtl:text-right"
+            >
               {displayTitle}
             </h2>
-            {hostUsername && (
+            {displayHost && (
               <p className="ep-stream-curtain-sub truncate text-xs sm:text-[13px] text-white/70">
                 {isAr ? (
                   <>
                     بث من{" "}
                     <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/90">
-                      {hostUsername}
+                      {displayHost}
                     </span>
                   </>
                 ) : (
                   <>
                     Streaming from{" "}
                     <span dir="ltr" className="inline-block [unicode-bidi:isolate] text-white/90">
-                      {hostUsername}
+                      {displayHost}
                     </span>
                   </>
                 )}

@@ -1,5 +1,6 @@
 import {
   AppCloseIcon,
+  AppLockIcon,
   AppStreamBroadcastIcon,
   AppVoiceIcon,
 } from "./ui/AppIcons";
@@ -22,8 +23,10 @@ import { playSoundCue } from "../lib/soundEffects";
 import {
   formatControllerLockReason,
   getControllerLockState,
+  maskPeerDisplayName,
   resolveEffectiveUsername,
 } from "../lib/syncController";
+import { triggerActiveRoomRetry } from "../lib/networkRecovery";
 import { computeRoomSyncHealth } from "../lib/syncHealth";
 import {
   syncForceResync,
@@ -41,6 +44,7 @@ import {
   generateSeekbarThumbnails,
   getCachedSeekbarThumbnails,
   getThumbnailFrameStyle,
+  releaseSeekbarThumbnailMemory,
   type ThumbnailSprite,
 } from "../lib/thumbnails";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
@@ -50,6 +54,7 @@ import { resolvePeerVoiceOverride } from "../lib/voicePeerOverrides";
 import { useAppStore } from "../store/useAppStore";
 import { useI18n } from "../i18n";
 import { useChatStore } from "../store/useChatStore";
+import { useFriendsStore } from "../store/useFriendsStore";
 import { getEffectiveIntroSegments, useIntroStore } from "../store/useIntroStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -99,6 +104,7 @@ export interface PlayBarLayout {
   showTextLabels: boolean;
   showResyncLabel: boolean;
   showStreamLabel: boolean;
+  showOpenFileButton: boolean;
   showPartyCount: boolean;
   showPartyAvatarsInline: boolean;
   maxVisibleAvatars: number;
@@ -119,6 +125,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showTextLabels: true,
       showResyncLabel: w >= 1140,
       showStreamLabel: true,
+      showOpenFileButton: true,
       showPartyCount: true,
       showPartyAvatarsInline: true,
       maxVisibleAvatars: 3,
@@ -133,11 +140,12 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showTextLabels: false,
       showResyncLabel: false,
       showStreamLabel: true,
+      showOpenFileButton: true,
       showPartyCount: false,
       showPartyAvatarsInline: true,
       maxVisibleAvatars: w >= 1000 ? 3 : w >= 920 ? 2 : 1,
       showPartyChevron: true,
-      volumeSliderWidth: w >= 960 ? "sm" : "xs",
+      volumeSliderWidth: w >= 920 ? "sm" : "xs",
     };
   }
   if (w >= 680) {
@@ -147,11 +155,12 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showTextLabels: false,
       showResyncLabel: false,
       showStreamLabel: false,
+      showOpenFileButton: true,
       showPartyCount: false,
       showPartyAvatarsInline: w >= 740,
       maxVisibleAvatars: w >= 780 ? 2 : w >= 740 ? 1 : 0,
       showPartyChevron: w >= 710,
-      volumeSliderWidth: "none",
+      volumeSliderWidth: w >= 780 ? "xs" : "none",
     };
   }
   if (w >= 430) {
@@ -161,6 +170,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showTextLabels: false,
       showResyncLabel: false,
       showStreamLabel: false,
+      showOpenFileButton: true,
       showPartyCount: false,
       showPartyAvatarsInline: w >= 540,
       maxVisibleAvatars: w >= 540 ? 2 : 0,
@@ -174,6 +184,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
     showTextLabels: false,
     showResyncLabel: false,
     showStreamLabel: false,
+    showOpenFileButton: true,
     showPartyCount: false,
     showPartyAvatarsInline: false,
     maxVisibleAvatars: 0,
@@ -185,9 +196,10 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
 function applyPlayBarFitLevel(base: PlayBarLayout, fitLevel: number): PlayBarLayout {
   if (fitLevel <= 0 || base.tier === "mini") return base;
   const next = { ...base };
-  // Step 1: drop only the optional Resync text label first.
+  // Step 1: drop optional Resync text label & yield Open File (when media is loaded).
   if (fitLevel >= 1) {
     next.showResyncLabel = false;
+    next.showOpenFileButton = false;
   }
   // Step 2: collapse Stream pill label, trim extra inline avatars & slim the volume slider.
   if (fitLevel >= 2) {
@@ -225,6 +237,7 @@ function getPlayBarLayoutKey(layout: PlayBarLayout): string {
     layout.showTextLabels ? 1 : 0,
     layout.showResyncLabel ? 1 : 0,
     layout.showStreamLabel ? 1 : 0,
+    layout.showOpenFileButton ? 1 : 0,
     layout.showPartyCount ? 1 : 0,
     layout.showPartyAvatarsInline ? 1 : 0,
     layout.maxVisibleAvatars,
@@ -267,11 +280,14 @@ function PlaybackScrubber({
   const setPositionSecs = usePlayerStore((s) => s.setPositionSecs);
   const setEndedAtEof = usePlayerStore((s) => s.setEndedAtEof);
   const syncConnected = useSyncStore((s) => s.status.state === "connected");
+  const syncStatus = useSyncStore((s) => s.status);
   const alignMode = useSyncStore((s) => s.alignMode);
   const timelineHighlights = useSyncStore((s) => s.timelineHighlights);
   const introSegments = useIntroStore((s) => s.segments);
   const manualIntro = useIntroStore((s) => s.manualIntro);
   const skipIntroEnabled = useAppStore((s) => s.skipIntroMode !== "off");
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const username = useAppStore((s) => s.username);
   const selectedFilePath = useAppStore((s) => s.selectedFilePath);
   const seekbarThumbnails = useAppStore((s) => s.seekbarThumbnails);
   const lowPowerMode = useAppStore((s) => s.lowPowerMode);
@@ -305,6 +321,7 @@ function PlaybackScrubber({
       selectedFilePath.startsWith("http://")
     ) {
       setThumbSprite(null);
+      releaseSeekbarThumbnailMemory();
       void cancelSeekbarThumbnails();
       return;
     }
@@ -380,13 +397,33 @@ function PlaybackScrubber({
       ? Math.min(1, (displayedPos + streamBufferedAheadMs / 1000) / durationSecs)
       : 0;
 
-  const clockClass = compact
-    ? "num text-[10.5px] font-medium min-w-9 shrink-0"
-    : "num text-[11.5px] font-medium min-w-12 shrink-0";
+  const baseClockClass = compact
+    ? "num text-[10.5px] font-medium shrink-0 transition-[min-width] duration-[240ms] ease-[var(--ease-glass)]"
+    : "num text-[11.5px] font-medium shrink-0 transition-[min-width] duration-[240ms] ease-[var(--ease-glass)]";
+  const leftClockClass = `${baseClockClass} ${
+    displayedPos >= 3600
+      ? compact
+        ? "min-w-10"
+        : "min-w-12"
+      : compact
+        ? "min-w-[29px]"
+        : "min-w-[34px]"
+  }`;
+  const rightHasHours =
+    durationSecs > 0 && showRemaining ? remainingSecs >= 3600 : durationSecs >= 3600;
+  const rightClockClass = `${baseClockClass} ${
+    rightHasHours
+      ? compact
+        ? "min-w-10"
+        : "min-w-12"
+      : compact
+        ? "min-w-[29px]"
+        : "min-w-[34px]"
+  }`;
 
   return (
     <div dir="ltr" className={`flex items-center w-full ${compact ? "gap-2" : "gap-3"}`}>
-      <span className={`${clockClass} text-white/85 text-left`}>
+      <span className={`${leftClockClass} text-white/85 text-left`}>
         {formatClock(displayedPos)}
       </span>
       <Scrubber
@@ -398,7 +435,19 @@ function PlaybackScrubber({
         highlightRange={introHighlight}
         bufferedRatio={streamBufferedRatio}
         hotspots={reactionHotspots}
-        timelineHighlights={timelineHighlights}
+        timelineHighlights={
+          hideParticipants
+            ? timelineHighlights.map((hl) => ({
+                ...hl,
+                username: maskPeerDisplayName(
+                  hl.username,
+                  true,
+                  isAr,
+                  resolveEffectiveUsername(syncStatus, username),
+                ),
+              }))
+            : timelineHighlights
+        }
         formatTooltip={(val) =>
           introHighlight && val >= introHighlight.start && val <= introHighlight.end
             ? `${formatClock(val)} · ${
@@ -429,7 +478,7 @@ function PlaybackScrubber({
                         <span>×{bucket.total}</span>
                       </div>
                     )}
-                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+                    <div className="pointer-events-none absolute inset-x-0 bottom-0 h-7 ep-thumb-preview-scrim" />
                     <div className="pointer-events-none absolute inset-x-0 bottom-1.5 flex items-center justify-center gap-1.5 px-2 whitespace-nowrap">
                       {inIntro && (
                         <span className="h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_6px_rgba(56,189,248,0.85)]" />
@@ -471,6 +520,7 @@ function PlaybackScrubber({
           }
         }}
         onCommit={(val) => {
+          if (locked) return;
           throttledPreviewSeek.cancel();
           lastPreviewSecsRef.current = null;
           setDragSecs(null);
@@ -515,7 +565,7 @@ function PlaybackScrubber({
                 ? "يعرض المدة الكلية، اضغط لعرض الوقت المتبقي"
                 : "Showing total duration, click for remaining time"
           }
-          className={`${clockClass} text-white/60 enabled:hover:text-white/90 text-right enabled:cursor-pointer disabled:cursor-default transition-colors`}
+          className={`${rightClockClass} text-white/60 enabled:hover:text-white/90 text-right enabled:cursor-pointer disabled:cursor-default transition-colors`}
         >
           {durationSecs > 0 && showRemaining
             ? `-${formatClock(remainingSecs)}`
@@ -564,6 +614,7 @@ const ResyncButton = memo(function ResyncButton({
     };
   }, []);
 
+  const roomCode = useAppStore((s) => s.roomCode);
   const liveRoomPositionSecs = useSyncStore((s) => s.liveRoomPositionSecs);
   const effectiveUser = resolveEffectiveUsername(syncStatus, username);
   const health = computeRoomSyncHealth({
@@ -601,9 +652,14 @@ const ResyncButton = memo(function ResyncButton({
     if (busy) return;
     setBusy(true);
     try {
-      await syncForceResync();
-      playSoundCue("resyncSnap", { moviePlaying: loaded && !paused });
-      flashFeedback(isAr ? "تمت إعادة المزامنة مع الغرفة" : "Resynced with room");
+      if (syncStatus.state === "error" && roomCode) {
+        await triggerActiveRoomRetry(roomCode);
+        flashFeedback(isAr ? "جارٍ إعادة الاتصال…" : "Reconnecting…");
+      } else {
+        await syncForceResync();
+        playSoundCue("resyncSnap", { moviePlaying: loaded && !paused });
+        flashFeedback(isAr ? "تمت إعادة المزامنة مع الغرفة" : "Resynced with room");
+      }
     } catch (err) {
       pushNote("error", formatUserError(err, isAr ? "تعذّرت إعادة المزامنة مع الغرفة." : "Could not resync with room."));
     } finally {
@@ -617,51 +673,69 @@ const ResyncButton = memo(function ResyncButton({
     }
   };
 
-  const sizeClass = showLabel
-    ? "h-7.5 w-auto ps-[7.5px] pe-2.5"
-    : compact
-      ? "h-7 w-7"
-      : "h-7.5 w-7.5";
+  // Stay a calm icon while in sync; expand with label only when attention is needed
+  const showExpandedLabel = showLabel && showWarn;
+  const sizeClass = compact
+    ? "h-7 min-w-7 px-[6px]"
+    : showExpandedLabel
+      ? "h-8 min-w-8 ps-2 pe-2.5"
+      : "h-8 min-w-8 px-[7px]";
 
   return (
     <GlassHoverTip
       label={
-        !loaded
+        syncStatus.state === "error"
           ? isAr
-            ? "افتح ملف فيديو أولاً"
-            : "Load a video file first"
-          : showWarn
+            ? "إعادة الاتصال بالغرفة"
+            : "Reconnect to room"
+          : !loaded
             ? isAr
-              ? "إعادة المزامنة الآن"
-              : "Resync now"
-            : isAr
-              ? "متزامن"
-              : "In sync"
+              ? "افتح ملف فيديو أولاً"
+              : "Load a video file first"
+            : showWarn
+              ? isAr
+                ? "إعادة المزامنة الآن"
+                : "Resync now"
+              : isAr
+                ? "متزامن"
+                : "In sync"
       }
       detail={
-        !loaded
-          ? undefined
-          : showWarn
-            ? `${effectiveStatusLabel}${
-                health.maxDriftSecs >= 2.0
-                  ? isAr
-                    ? ` · فرق ${health.maxDriftSecs.toFixed(1)}ث`
-                    : ` · ${health.maxDriftSecs.toFixed(1)}s drift`
-                  : ""
-              }`
-            : isAr
-              ? "إجبار المزامنة الفورية مع الغرفة"
-              : "Force instant resync with party"
+        syncStatus.state === "error"
+          ? isAr
+            ? "اضغط للمحاولة مجدداً"
+            : "Click to retry connection"
+          : !loaded
+            ? undefined
+            : showWarn
+              ? `${effectiveStatusLabel}${
+                  health.maxDriftSecs >= 2.0
+                    ? isAr
+                      ? ` · فرق ${health.maxDriftSecs.toFixed(1)}ث`
+                      : ` · ${health.maxDriftSecs.toFixed(1)}s drift`
+                    : ""
+                }`
+              : isAr
+                ? "إجبار المزامنة الفورية مع الغرفة"
+                : "Force instant resync with party"
       }
       accent={showWarn ? "warn" : "default"}
       className="inline-flex items-center shrink-0"
     >
       <button
         type="button"
-        disabled={busy || !loaded}
+        disabled={busy || (!loaded && syncStatus.state !== "error")}
         onClick={() => void handleResync()}
-        aria-label={isAr ? "إعادة المزامنة مع الغرفة" : "Resync with room"}
-        className={`ep-bar-icon-btn relative ${sizeClass} rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+        aria-label={
+          syncStatus.state === "error"
+            ? isAr
+              ? "إعادة الاتصال بالغرفة"
+              : "Reconnect to room"
+            : isAr
+              ? "إعادة المزامنة مع الغرفة"
+              : "Resync with room"
+        }
+        className={`ep-bar-icon-btn relative ${sizeClass} rounded-full inline-flex items-center justify-center text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
           showWarn
             ? "text-amber-300 hover:text-amber-200"
             : "text-secondary hover:text-white"
@@ -669,16 +743,30 @@ const ResyncButton = memo(function ResyncButton({
       >
         <PlayerResyncIcon
           tone={showWarn ? "warn" : "ok"}
-          size={15}
+          size={compact ? 14 : 16}
           className={`shrink-0 ${busy ? "animate-spin" : ""}`}
         />
-        {showWarn && !showLabel && (
+        {showWarn && !showExpandedLabel && (
           <span
             aria-hidden="true"
-            className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"
+            className="absolute top-1.5 end-1.5 h-1.5 w-1.5 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.9)]"
           />
         )}
-        {showLabel && <span className="whitespace-nowrap">{isAr ? "مزامنة" : "Resync"}</span>}
+        <span
+          data-visible={showExpandedLabel ? "true" : "false"}
+          aria-hidden={!showExpandedLabel}
+          className="ep-bar-label-slot"
+        >
+          <span>
+            {syncStatus.state === "error"
+              ? isAr
+                ? "اتصال"
+                : "Retry"
+              : isAr
+                ? "مزامنة"
+                : "Resync"}
+          </span>
+        </span>
       </button>
     </GlassHoverTip>
   );
@@ -724,6 +812,8 @@ const TransportLocalMicPill = memo(function TransportLocalMicPill() {
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
   const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
   const voiceStreamStatus = useVoiceStore((s) => s.streamStatus);
+  const voiceStreamError = useVoiceStore((s) => s.streamError);
+  const voiceBtHfpDropped = useVoiceStore((s) => s.bluetoothHfpDropped);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
   const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
@@ -734,6 +824,8 @@ const TransportLocalMicPill = memo(function TransportLocalMicPill() {
     localGateOpen: voiceGateOpen,
     localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
+    streamError: voiceStreamError,
+    bluetoothHfpDropped: voiceBtHfpDropped,
     speakingPeers: voiceSpeakingPeers,
     roster: voiceRoster,
     peerOverrides: voicePeerOverrides,
@@ -744,7 +836,7 @@ const TransportLocalMicPill = memo(function TransportLocalMicPill() {
       muted={voiceMuted}
       deafened={voiceDeafened}
       speaking={isLocalVoiceSpeaking(voiceCheckInput)}
-      captureHealthy={isCaptureHealthy(voiceStreamStatus)}
+      captureHealthy={isCaptureHealthy(voiceStreamStatus, voiceStreamError, voiceBtHfpDropped)}
       size="lg"
       showDeafen={false}
     />
@@ -786,6 +878,8 @@ const TransportLoungePeerAvatar = memo(function TransportLoungePeerAvatar({
   const voiceDeafened = useVoiceStore((s) => s.deafened);
   const voiceGateOpen = useVoiceStore((s) => s.localGateOpen);
   const voiceLocalSpeaking = useVoiceStore((s) => s.localSpeaking);
+  const voiceStreamError = useVoiceStore((s) => s.streamError);
+  const voiceBtHfpDropped = useVoiceStore((s) => s.bluetoothHfpDropped);
   const voiceSpeakingPeers = useVoiceStore((s) => s.speakingPeers);
   const voiceRoster = useVoiceStore((s) => s.roster);
   const voicePeerOverrides = useVoiceStore((s) => s.peerOverrides);
@@ -806,13 +900,15 @@ const TransportLoungePeerAvatar = memo(function TransportLoungePeerAvatar({
     localGateOpen: voiceGateOpen,
     localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
+    streamError: voiceStreamError,
+    bluetoothHfpDropped: voiceBtHfpDropped,
     speakingPeers: voiceSpeakingPeers,
     roster: voiceRoster,
     peerOverrides: voicePeerOverrides,
   });
   const presenceStatus = resolveMemberAvatarStatus({
     isSelf,
-    voiceCaptureHealthy: isCaptureHealthy(voiceStreamStatus),
+    voiceCaptureHealthy: isCaptureHealthy(voiceStreamStatus, voiceStreamError, voiceBtHfpDropped),
     inVoice:
       Boolean(p.inVoice) ||
       voicePeersInCall.some(
@@ -903,10 +999,10 @@ const TransportVolumeMuteButton = memo(function TransportVolumeMuteButton({
 }) {
   const voiceDuckingMode = useVoiceStore((s) => s.duckingMode);
   const remoteSpeakingCount = useRemoteSpeakingCount(effectiveUsername);
+  const inVoiceCall = Boolean(roomCode) && voiceEnabled && voiceJoined;
+  const muteShortcut = inVoiceCall ? "Shift+M" : "M";
   const duckingActive =
-    Boolean(roomCode) &&
-    voiceEnabled &&
-    voiceJoined &&
+    inVoiceCall &&
     !voiceDeafened &&
     voiceDuckingMode !== "off" &&
     remoteSpeakingCount > 0 &&
@@ -921,11 +1017,11 @@ const TransportVolumeMuteButton = memo(function TransportVolumeMuteButton({
             : "Auto-ducking movie"
           : muted
             ? isAr
-              ? "إلغاء كتم الصوت (M)"
-              : "Unmute (M)"
+              ? `إلغاء كتم الصوت (${muteShortcut})`
+              : `Unmute (${muteShortcut})`
             : isAr
-              ? "كتم الصوت (M)"
-              : "Mute (M)"
+              ? `كتم الصوت (${muteShortcut})`
+              : `Mute (${muteShortcut})`
       }
       detail={
         duckingActive
@@ -1069,6 +1165,10 @@ export const TransportBar = memo(function TransportBar({
 
   const syncConnected = syncStatus.state === "connected";
   const partySpeed = useSyncStore((s) => s.partySpeed);
+  const lastNonUnitSpeedRef = useRef(1.25);
+  if (Math.abs(partySpeed - 1) > 0.01) {
+    lastNonUnitSpeedRef.current = partySpeed;
+  }
   const effectiveUsername = resolveEffectiveUsername(syncStatus, username);
   const rawCtrlLock = getControllerLockState(
     syncConnected,
@@ -1096,7 +1196,7 @@ export const TransportBar = memo(function TransportBar({
 
   const outerBarRef = useRef<HTMLDivElement | null>(null);
   const capsuleBarRef = useRef<HTMLDivElement | null>(null);
-  const waitingPillRef = useRef<HTMLSpanElement | null>(null);
+  const waitingPillRef = useRef<HTMLButtonElement | null>(null);
   const leftCellRef = useRef<HTMLDivElement | null>(null);
   const centerCellRef = useRef<HTMLDivElement | null>(null);
   const rightCellRef = useRef<HTMLDivElement | null>(null);
@@ -1114,7 +1214,6 @@ export const TransportBar = memo(function TransportBar({
     roomCode ? 1 : 0,
     loaded ? 1 : 0,
     syncConnected ? 1 : 0,
-    localReady ? 1 : 0,
     streamRole,
     Boolean(activeStream && onWatchStream) ? 1 : 0,
     voiceEnabled && voiceJoined ? 1 : 0,
@@ -1122,8 +1221,7 @@ export const TransportBar = memo(function TransportBar({
     chatTriggerPlacement,
     reactionsEnabled ? 1 : 0,
     hideParticipants ? 1 : 0,
-    participants.length,
-    mismatch ? 1 : 0,
+    Math.min(3, participants.length),
     hasFolderEpisodes ? 1 : 0,
     playlistItems.length > 1 ? 1 : 0,
     Math.abs(partySpeed - 1) > 0.01 ? 1 : 0,
@@ -1181,14 +1279,14 @@ export const TransportBar = memo(function TransportBar({
   useLayoutEffect(() => {
     if (prevContentSigRef.current !== barContentSig) {
       prevContentSigRef.current = barContentSig;
-      setFitLevel(0);
+      setFitLevel((lvl) => (lvl > 0 ? 0 : lvl));
     }
   }, [barContentSig]);
 
   // Step down density automatically only when left + center + right genuinely exceed the capsule's inner width.
   useLayoutEffect(() => {
     if (barLayout.isTwoRowControls || fitLevel >= 5) return;
-    const checkOverflow = () => {
+    const checkOverflow = (allowThreshold: number) => {
       const capsuleEl = capsuleBarRef.current;
       const leftEl = leftCellRef.current;
       const centerEl = centerCellRef.current;
@@ -1198,19 +1296,23 @@ export const TransportBar = memo(function TransportBar({
       const padX = (parseFloat(cs.paddingLeft) || 0) + (parseFloat(cs.paddingRight) || 0);
       const innerW = capsuleEl.clientWidth - padX;
       const sideMax = Math.max(0, (innerW - centerEl.offsetWidth - 24) / 2);
-      const leftTooWide = leftEl.scrollWidth > sideMax + 4;
-      const rightTooWide = rightEl.scrollWidth > sideMax + 4;
+      const leftTooWide = leftEl.scrollWidth > sideMax + allowThreshold;
+      const rightTooWide = rightEl.scrollWidth > sideMax + allowThreshold;
       if (leftTooWide || rightTooWide) {
         setFitLevel((lvl) => Math.min(5, lvl + 1));
       }
     };
-    checkOverflow();
-    // Re-check after the 280ms .ep-voice-pill-slot / .ep-lounge-morph-slot transitions finish.
-    const timer = window.setTimeout(checkOverflow, 320);
+    if (prefersReducedMotion()) {
+      checkOverflow(4);
+      return;
+    }
+    // Only step down immediately on severe sudden resize; otherwise let 280ms morph slots settle first.
+    checkOverflow(140);
+    const timer = window.setTimeout(() => checkOverflow(4), 310);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [barLayout.isTwoRowControls, fitLevel, layoutKey, fullWidthPlayBar, barContentSig]);
+  }, [barLayout.isTwoRowControls, fitLevel, layoutKey, fullWidthPlayBar, barContentSig, loaded, localReady, paused, playBlock.blocked]);
 
   const rightDockRef = useRef<HTMLDivElement | null>(null);
   const rightBtnRefs = useRef<Partial<Record<RightCapsuleTab, HTMLButtonElement | null>>>({});
@@ -1296,9 +1398,9 @@ export const TransportBar = memo(function TransportBar({
       const nextLeft = btn.offsetLeft;
       const nextWidth = btn.offsetWidth;
       setDockIndicator((prev) =>
-        prev.left === nextLeft && prev.width === nextWidth
+        prev.left === nextLeft && prev.width === nextWidth && !prev.animateSlide
           ? prev
-          : { ...prev, left: nextLeft, width: nextWidth },
+          : { ...prev, left: nextLeft, width: nextWidth, animateSlide: false },
       );
     };
 
@@ -1460,7 +1562,9 @@ export const TransportBar = memo(function TransportBar({
   const isMini = barLayout.tier === "mini";
   const isCompactGap =
     barLayout.tier === "compact" || barLayout.tier === "stacked" || barLayout.tier === "mini";
-  const iconBtnSize = isMini ? "h-7 w-7" : "h-7.5 w-7.5";
+  const iconBtnSize = isMini ? "h-7 w-7" : "h-8 w-8";
+  const showReadyLabel =
+    barLayout.showTextLabels && (!loaded || !localReady || paused || playBlock.blocked);
   const visiblePeers =
     barLayout.showPartyAvatarsInline && barLayout.maxVisibleAvatars > 0
       ? participants.slice(0, barLayout.maxVisibleAvatars)
@@ -1527,9 +1631,27 @@ export const TransportBar = memo(function TransportBar({
           type="button"
           disabled={!canToggleReady(loaded)}
           onClick={handleToggleReady}
+          aria-pressed={localReady && loaded}
+          aria-label={
+            !loaded
+              ? isAr
+                ? "افتح فيديو محلي أولاً"
+                : "Load a local video first"
+              : localReady
+                ? isAr
+                  ? "جاهز — اضغط لتعيين غير جاهز"
+                  : "Ready — click to mark not ready"
+                : isAr
+                  ? "غير جاهز — اضغط لتعيين جاهز"
+                  : "Not ready — click to mark ready"
+          }
           className={`ep-bar-icon-btn ${
-            barLayout.showTextLabels ? "h-7.5 w-auto ps-[7.5px] pe-2.5" : iconBtnSize
-          } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+            isMini
+              ? "h-7 min-w-7 px-[6px]"
+              : showReadyLabel
+                ? "h-8 min-w-8 ps-2 pe-2.5"
+                : "h-8 min-w-8 px-[7px]"
+          } rounded-full inline-flex items-center justify-center text-xs font-medium shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
             !loaded
               ? "text-secondary hover:text-white"
               : localReady
@@ -1540,16 +1662,20 @@ export const TransportBar = memo(function TransportBar({
           <PlayerReadyIcon
             key={localReady && loaded ? "ready" : "not-ready"}
             ready={localReady && loaded}
-            size={isMini ? 14 : 15}
+            size={isMini ? 14 : 16}
             className="shrink-0 anim-icon-pop"
           />
-          {barLayout.showTextLabels && (
-            <span className="whitespace-nowrap">
+          <span
+            data-visible={showReadyLabel ? "true" : "false"}
+            aria-hidden={!showReadyLabel}
+            className="ep-bar-label-slot"
+          >
+            <span>
               {localReady && loaded
                 ? (isAr ? "جاهز" : "Ready")
                 : (isAr ? "غير جاهز" : "Not Ready")}
             </span>
-          )}
+          </span>
         </button>
       </GlassHoverTip>
 
@@ -1568,11 +1694,21 @@ export const TransportBar = memo(function TransportBar({
             onClick={onWatchStream}
             aria-label={t("stream.watchHost")}
             className={`ep-bar-pill ${
-              barLayout.showStreamLabel ? "ms-0.5 me-1 h-7.5 px-2.5 gap-1.5" : `mx-0.5 ${iconBtnSize}`
+              isMini
+                ? "h-7 min-w-7 px-[6px]"
+                : barLayout.showStreamLabel
+                  ? "h-8 min-w-8 px-2.5"
+                  : "h-8 min-w-8 px-[7.5px]"
             } rounded-full inline-flex items-center justify-center text-[11.5px] font-medium shrink-0 cursor-pointer`}
           >
             <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
-            {barLayout.showStreamLabel && <span className="whitespace-nowrap">{t("stream.watchShort")}</span>}
+            <span
+              data-visible={barLayout.showStreamLabel ? "true" : "false"}
+              aria-hidden={!barLayout.showStreamLabel}
+              className="ep-bar-label-slot"
+            >
+              <span>{t("stream.watchShort")}</span>
+            </span>
           </button>
         </GlassHoverTip>
       )}
@@ -1592,37 +1728,48 @@ export const TransportBar = memo(function TransportBar({
             aria-expanded={activeTab === "stream"}
             aria-label={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
             className={`ep-bar-pill ${
-              barLayout.showStreamLabel ? "ms-0.5 me-1 h-7.5 px-2.5 gap-1.5" : `mx-0.5 ${iconBtnSize}`
+              isMini
+                ? "h-7 min-w-7 px-[6px]"
+                : barLayout.showStreamLabel
+                  ? "h-8 min-w-8 px-2.5"
+                  : "h-8 min-w-8 px-[7.5px]"
             } rounded-full inline-flex items-center justify-center text-[11.5px] font-medium shrink-0 cursor-pointer`}
           >
             <AppStreamBroadcastIcon size={isMini ? 14 : 15} open={activeTab === "stream"} className="shrink-0" />
-            {barLayout.showStreamLabel && <span className="whitespace-nowrap">{isAr ? "مباشر" : "Live"}</span>}
+            <span
+              data-visible={barLayout.showStreamLabel ? "true" : "false"}
+              aria-hidden={!barLayout.showStreamLabel}
+              className="ep-bar-label-slot"
+            >
+              <span>{isAr ? "مباشر" : "Live"}</span>
+            </span>
           </button>
         </GlassHoverTip>
       )}
 
-      {voiceEnabled && voiceJoined && !isMini && (
-        <span
-          data-visible={!chatOpen ? "true" : "false"}
-          aria-hidden={chatOpen}
-          className="ep-voice-pill-slot shrink-0"
-        >
-          <span className="min-w-0 overflow-hidden inline-flex items-center">
-            <TransportLocalMicPill />
-          </span>
-        </span>
-      )}
-
-      {(chatTriggerPlacement === "playbar" || reactionsEnabled) && (() => {
+      {(chatTriggerPlacement === "playbar" || reactionsEnabled) ? (() => {
         const showChat = chatTriggerPlacement === "playbar";
         const showReactions = reactionsEnabled;
-        const circleDim = isMini ? "h-7 w-7" : "h-7.5 w-7.5";
+        const circleDim = isMini ? "h-7 w-7" : "h-8 w-8";
         const hasVoiceActivity =
           voiceEnabled && (voiceJoined || voicePeersInCall.length > 0) && !chatOpen;
         const hasInlineAvatars = !hideParticipants && visiblePeers.length > 0;
         const showInlineAvatars = !chatOpen && hasInlineAvatars;
         return (
-          <div className="inline-flex items-center gap-1.5 shrink-0">
+          <div className="inline-flex items-center shrink-0">
+            {voiceEnabled && voiceJoined && !isMini && (
+              <span
+                data-visible={!chatOpen ? "true" : "false"}
+                data-compact={isCompactGap ? "true" : undefined}
+                aria-hidden={chatOpen}
+                className="ep-voice-pill-slot shrink-0"
+              >
+                <span className="min-w-0 overflow-hidden inline-flex items-center">
+                  <TransportLocalMicPill />
+                </span>
+              </span>
+            )}
+            <div className={`inline-flex items-center shrink-0 ${isCompactGap ? "gap-0.5" : "gap-1"}`}>
             {showChat && (
               <GlassHoverTip
                 label={
@@ -1658,10 +1805,10 @@ export const TransportBar = memo(function TransportBar({
                   onMouseLeave={() => setSocialHover((cur) => (cur === "chat" ? null : cur))}
                   aria-label={isAr ? "ساحة الغرفة" : "Party Lounge"}
                   className={`ep-bar-pill ep-party-pill relative ${
-                  isMini ? "h-7" : "h-7.5"
+                  isMini ? "h-7" : "h-8"
                 } ${
                   chatOpen
-                    ? "px-2.5"
+                    ? "ps-2 pe-2.5"
                     : showInlineAvatars
                       ? "ps-[5px] pe-2.5"
                       : isMini
@@ -1795,9 +1942,12 @@ export const TransportBar = memo(function TransportBar({
                 </button>
               </GlassHoverTip>
             )}
+            </div>
           </div>
         );
-      })()}
+      })() : (
+        voiceEnabled && voiceJoined && !isMini && !chatOpen && <TransportLocalMicPill />
+      )}
     </>
   ) : (
     <GlassHoverTip
@@ -1812,17 +1962,25 @@ export const TransportBar = memo(function TransportBar({
         aria-label={isAr ? "فتح ساحة الغرفة" : "Open party lounge"}
         aria-pressed={activeTab === "room"}
         className={`ep-bar-pill ep-party-pill ${
-          barLayout.showTextLabels ? "h-7.5 w-auto ps-[7px] pe-3" : iconBtnSize
-        } rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer shrink-0 ${
+          isMini
+            ? "h-7 min-w-7 px-[6px]"
+            : barLayout.showTextLabels
+              ? "h-8 min-w-8 ps-[7px] pe-3"
+              : "h-8 min-w-8 px-[7px]"
+        } rounded-full inline-flex items-center justify-center text-xs font-medium cursor-pointer shrink-0 ${
           activeTab === "room"
             ? "ep-droplet-indicator text-white font-semibold"
             : "text-secondary hover:text-white"
         }`}
       >
         <WatchPartyIcon bare size={isMini ? 14 : 16} className="shrink-0" />
-        {barLayout.showTextLabels && (
-          <span className="whitespace-nowrap">{isAr ? "غرفة مشاهدة" : "Watch Party"}</span>
-        )}
+        <span
+          data-visible={barLayout.showTextLabels ? "true" : "false"}
+          aria-hidden={!barLayout.showTextLabels}
+          className="ep-bar-label-slot"
+        >
+          <span>{isAr ? "غرفة مشاهدة" : "Watch Party"}</span>
+        </span>
       </button>
     </GlassHoverTip>
   );
@@ -1830,9 +1988,7 @@ export const TransportBar = memo(function TransportBar({
   const volumeControl = (
     <div
       dir="ltr"
-      className={`group/vol relative flex items-center gap-1 shrink-0 ${
-        barLayout.volumeSliderWidth !== "none" ? "pl-0.5" : ""
-      }`}
+      className="group/vol relative flex items-center shrink-0"
       onMouseEnter={() => {
         if (barLayout.volumeSliderWidth === "none" && typeof window !== "undefined") {
           window.dispatchEvent(new CustomEvent("ep:glass-layout"));
@@ -1880,7 +2036,11 @@ export const TransportBar = memo(function TransportBar({
                 }}
               />
             </div>
-            <span className="text-[10.5px] font-medium text-secondary num w-8 text-right shrink-0">
+            <span
+              className={`text-[10.5px] font-medium num w-8 text-right shrink-0 ${
+                !muted && volume > 100 ? "text-amber-300/90" : "text-secondary"
+              }`}
+            >
               {muted ? 0 : Math.round(volume)}%
             </span>
           </div>
@@ -1899,36 +2059,40 @@ export const TransportBar = memo(function TransportBar({
         voiceDeafened={voiceDeafened}
         effectiveUsername={effectiveUsername}
       />
-      {barLayout.volumeSliderWidth !== "none" && (
-        <div
-          className={`${VOLUME_WIDTH_CLASSES[barLayout.volumeSliderWidth]} shrink-0 transition-[width] duration-200 ease-[var(--ease-glass)]`}
-        >
-          <Scrubber
-            ariaLabel={isAr ? "مستوى الصوت" : "Volume"}
-            value={muted ? 0 : volume}
-            min={0}
-            max={130}
-            step={1}
-            tooltipPlacement="top"
-            tooltipVariant="plain"
-            formatTooltip={(v) => `${Math.round(v)}%`}
-            onChange={(v) => {
-              const rounded = Math.round(v);
-              if (muted && rounded > 0) {
-                setMutePlayback(false, { flash: false });
-              }
-              setVolume(rounded);
-              throttledVol.call(rounded);
-            }}
-            onCommit={(v) => {
-              throttledVol.cancel();
-              const rounded = Math.round(v);
-              setVolume(rounded);
-              safeMpvCall(mpvSetVolume(rounded), "mpvSetVolume");
-            }}
-          />
-        </div>
-      )}
+      <div
+        aria-hidden={barLayout.volumeSliderWidth === "none"}
+        className={`shrink-0 transition-[width,opacity,margin] duration-[260ms] ease-[var(--ease-glass)] ${
+          barLayout.volumeSliderWidth === "none"
+            ? "w-0 ms-0 opacity-0 pointer-events-none overflow-hidden"
+            : `${VOLUME_WIDTH_CLASSES[barLayout.volumeSliderWidth]} ms-1 opacity-100`
+        }`}
+      >
+        <Scrubber
+          ariaLabel={isAr ? "مستوى الصوت" : "Volume"}
+          value={muted ? 0 : volume}
+          min={0}
+          max={130}
+          step={1}
+          disabled={barLayout.volumeSliderWidth === "none"}
+          tooltipPlacement="top"
+          tooltipVariant="plain"
+          formatTooltip={(v) => `${Math.round(v)}%`}
+          onChange={(v) => {
+            const rounded = Math.round(v);
+            if (muted && rounded > 0) {
+              setMutePlayback(false, { flash: false });
+            }
+            setVolume(rounded);
+            throttledVol.call(rounded);
+          }}
+          onCommit={(v) => {
+            throttledVol.cancel();
+            const rounded = Math.round(v);
+            setVolume(rounded);
+            safeMpvCall(mpvSetVolume(rounded), "mpvSetVolume");
+          }}
+        />
+      </div>
     </div>
   );
 
@@ -2078,6 +2242,14 @@ export const TransportBar = memo(function TransportBar({
           ) : (
             <PlayerPauseIcon key="pause" size={isMini ? 21 : 24} className="relative z-10 anim-icon-pop" />
           )}
+          {loaded && ctrlLock.lockedForLocalUser && (
+            <span
+              aria-hidden="true"
+              className="anim-pop-in pointer-events-none absolute -bottom-0.5 -end-0.5 h-4 w-4 rounded-full bg-[#12101d]/90 ring-1 ring-white/20 flex items-center justify-center text-white/80"
+            >
+              <AppLockIcon size={9} />
+            </span>
+          )}
         </button>
       </GlassHoverTip>
 
@@ -2151,11 +2323,18 @@ export const TransportBar = memo(function TransportBar({
     </div>
   );
 
+  const showSpeedPill = syncConnected && loaded && Math.abs(partySpeed - 1) > 0.01;
+  const showOpenFile = !loaded || barLayout.showOpenFileButton;
   const mediaItems = (
     <>
-      {syncConnected && loaded && (
-        <>
-          {Math.abs(partySpeed - 1) > 0.01 && (
+      <div className="inline-flex items-center shrink-0">
+        <span
+          data-visible={showSpeedPill ? "true" : "false"}
+          data-compact={isCompactGap ? "true" : undefined}
+          aria-hidden={!showSpeedPill}
+          className="ep-bar-item-slot shrink-0"
+        >
+          <span className="min-w-0 overflow-hidden inline-flex items-center">
             <GlassHoverTip
               label={
                 ctrlLock.lockedForLocalUser
@@ -2170,6 +2349,7 @@ export const TransportBar = memo(function TransportBar({
             >
               <button
                 type="button"
+                tabIndex={showSpeedPill ? 0 : -1}
                 disabled={ctrlLock.lockedForLocalUser}
                 onClick={() => {
                   if (ctrlLock.lockedForLocalUser) return;
@@ -2181,28 +2361,37 @@ export const TransportBar = memo(function TransportBar({
                 }}
                 className="ep-bar-pill ep-press h-7 px-2 rounded-full inline-flex items-center justify-center text-[10.5px] font-semibold text-accent-soft hover:text-white disabled:opacity-60 disabled:cursor-default shrink-0 cursor-pointer num"
               >
-                {partySpeed}×
+                {showSpeedPill ? partySpeed : lastNonUnitSpeedRef.current}×
               </button>
             </GlassHoverTip>
-          )}
-        </>
-      )}
-      <GlassHoverTip
-        label={isAr ? "فتح ملف فيديو" : "Open video file(s)"}
-        className="inline-flex items-center shrink-0"
-      >
-        <button
-          type="button"
-          onClick={onChooseFile}
-          aria-label={isAr ? "فتح ملف فيديو" : "Open video file"}
-          className={`ep-bar-icon-btn ${iconBtnSize} rounded-full inline-flex items-center justify-center text-xs text-secondary hover:text-white shrink-0 cursor-pointer`}
+          </span>
+        </span>
+        <span
+          data-visible={showOpenFile ? "true" : "false"}
+          data-compact={isCompactGap ? "true" : undefined}
+          aria-hidden={!showOpenFile}
+          className="ep-bar-item-slot shrink-0"
         >
-          <OpenMediaIcon bare size={isMini ? 14 : 16} className="shrink-0" />
-        </button>
-      </GlassHoverTip>
+          <span className="min-w-0 overflow-hidden inline-flex items-center">
+            <GlassHoverTip
+              label={isAr ? "فتح ملف فيديو" : "Open video file(s)"}
+              className="inline-flex items-center shrink-0"
+            >
+              <button
+                type="button"
+                tabIndex={showOpenFile ? 0 : -1}
+                onClick={onChooseFile}
+                aria-label={isAr ? "فتح ملف فيديو" : "Open video file"}
+                className={`ep-bar-icon-btn ${iconBtnSize} rounded-full inline-flex items-center justify-center text-xs text-secondary hover:text-white shrink-0 cursor-pointer`}
+              >
+                <OpenMediaIcon bare size={isMini ? 14 : 16} className="shrink-0" />
+              </button>
+            </GlassHoverTip>
+          </span>
+        </span>
 
-      <div
-        ref={rightDockRef}
+        <div
+          ref={rightDockRef}
         className={`relative inline-flex items-center shrink-0 ${
           isCompactGap ? "gap-0.5" : "gap-1"
         }`}
@@ -2242,10 +2431,14 @@ export const TransportBar = memo(function TransportBar({
               onClick={() => onToggleTab("episodes")}
               aria-label={isAr ? "قائمة الحلقات" : "Episodes drawer"}
               className={`relative z-10 ${
-                barLayout.showTextLabels ? "h-7.5 w-auto ps-1.5 pe-2.5 max-w-[140px]" : iconBtnSize
-              } rounded-full inline-flex items-center justify-center gap-1.5 text-xs min-w-0 shrink-0 cursor-pointer ${
+                isMini
+                  ? "h-7 min-w-7 px-[5px]"
+                  : barLayout.showTextLabels
+                    ? "h-8 min-w-8 ps-1.5 pe-2.5"
+                    : "h-8 min-w-8 px-1.5"
+              } rounded-full inline-flex items-center justify-center text-xs min-w-0 shrink-0 cursor-pointer ${
                 activeTab === "episodes"
-                  ? "ep-press border border-transparent text-white font-semibold"
+                  ? "ep-press transition-[padding,color] duration-[280ms] ease-[var(--ease-glass)] border border-transparent text-white font-semibold"
                   : "ep-bar-icon-btn text-secondary hover:text-white"
               }`}
             >
@@ -2254,8 +2447,12 @@ export const TransportBar = memo(function TransportBar({
                 size={isMini ? 16 : 18}
                 className="shrink-0"
               />
-              {barLayout.showTextLabels && (
-                <span className="truncate num">
+              <span
+                data-visible={barLayout.showTextLabels ? "true" : "false"}
+                aria-hidden={!barLayout.showTextLabels}
+                className="ep-bar-label-slot"
+              >
+                <span className="max-w-[106px] truncate num">
                   {activePlaylistItem?.episodeBadge ||
                     (playlistItems.length > 1
                       ? isAr
@@ -2265,7 +2462,7 @@ export const TransportBar = memo(function TransportBar({
                         ? "الحلقات"
                         : "Episodes")}
                 </span>
-              )}
+              </span>
             </button>
           </GlassHoverTip>
         )}
@@ -2285,10 +2482,14 @@ export const TransportBar = memo(function TransportBar({
             onClick={() => onToggleTab("subtitles")}
             aria-label={isAr ? "قائمة الترجمة" : "Subtitles popover"}
             className={`relative z-10 ${
-              barLayout.showTextLabels ? "h-7.5 w-auto ps-1.5 pe-2.5" : iconBtnSize
-            } rounded-full inline-flex items-center justify-center gap-1.5 text-xs shrink-0 cursor-pointer ${
+              isMini
+                ? "h-7 min-w-7 px-[5px]"
+                : barLayout.showTextLabels
+                  ? "h-8 min-w-8 ps-1.5 pe-2.5"
+                  : "h-8 min-w-8 px-1.5"
+            } rounded-full inline-flex items-center justify-center text-xs shrink-0 cursor-pointer ${
               activeTab === "subtitles"
-                ? "ep-press border border-transparent text-white font-semibold"
+                ? "ep-press transition-[padding,color] duration-[280ms] ease-[var(--ease-glass)] border border-transparent text-white font-semibold"
                 : "ep-bar-icon-btn text-secondary hover:text-white"
             }`}
           >
@@ -2297,7 +2498,13 @@ export const TransportBar = memo(function TransportBar({
               size={isMini ? 16 : 18}
               className="shrink-0"
             />
-            {barLayout.showTextLabels && <span>{isAr ? "ترجمة" : "CC"}</span>}
+            <span
+              data-visible={barLayout.showTextLabels ? "true" : "false"}
+              aria-hidden={!barLayout.showTextLabels}
+              className="ep-bar-label-slot"
+            >
+              <span>{isAr ? "ترجمة" : "CC"}</span>
+            </span>
           </button>
         </GlassHoverTip>
 
@@ -2316,10 +2523,14 @@ export const TransportBar = memo(function TransportBar({
             onClick={() => onToggleTab("playback")}
             aria-label={isAr ? "الصوت والتشغيل" : "Audio & playback popover"}
             className={`relative z-10 ${
-              barLayout.showTextLabels ? "h-7.5 w-auto ps-1.5 pe-2.5" : iconBtnSize
-            } rounded-full inline-flex items-center justify-center gap-1.5 text-xs shrink-0 cursor-pointer ${
+              isMini
+                ? "h-7 min-w-7 px-[5px]"
+                : barLayout.showTextLabels
+                  ? "h-8 min-w-8 ps-1.5 pe-2.5"
+                  : "h-8 min-w-8 px-1.5"
+            } rounded-full inline-flex items-center justify-center text-xs shrink-0 cursor-pointer ${
               activeTab === "playback"
-                ? "ep-press border border-transparent text-white font-semibold"
+                ? "ep-press transition-[padding,color] duration-[280ms] ease-[var(--ease-glass)] border border-transparent text-white font-semibold"
                 : "ep-bar-icon-btn text-secondary hover:text-white"
             }`}
           >
@@ -2328,9 +2539,16 @@ export const TransportBar = memo(function TransportBar({
               size={isMini ? 16 : 18}
               className="shrink-0"
             />
-            {barLayout.showTextLabels && <span>{isAr ? "صوت" : "Audio"}</span>}
+            <span
+              data-visible={barLayout.showTextLabels ? "true" : "false"}
+              aria-hidden={!barLayout.showTextLabels}
+              className="ep-bar-label-slot"
+            >
+              <span>{isAr ? "صوت" : "Audio"}</span>
+            </span>
           </button>
         </GlassHoverTip>
+        </div>
       </div>
 
       <GlassHoverTip
@@ -2393,13 +2611,35 @@ export const TransportBar = memo(function TransportBar({
         loaded &&
         paused &&
         playBlock.blocked && (
-          <span
-            ref={waitingPillRef}
-            data-glass-region="true"
-            className="ep-glass-pill anim-pop-in px-3 py-1 text-[11px] font-medium text-warn rounded-full whitespace-nowrap max-w-[calc(100%-16px)] truncate"
+          <GlassHoverTip
+            label={
+              isAr
+                ? "اضغط لعرض حالة جاهزية الغرفة"
+                : "Click to view party readiness"
+            }
           >
-            {formatWaitingForNotReadyPill(playBlock.notReadyUsernames)}
-          </span>
+            <button
+              type="button"
+              ref={(el) => {
+                waitingPillRef.current = el;
+              }}
+              data-glass-region="true"
+              onClick={() => {
+                const friendsState = useFriendsStore.getState();
+                const wasFriendsTab = friendsState.sidebarMode === "friends";
+                friendsState.setSidebarMode("party");
+                if (!chatOpen) {
+                  onToggleChat?.();
+                } else if (!wasFriendsTab) {
+                  // Already viewing party sidebar
+                  return;
+                }
+              }}
+              className="ep-glass-pill ep-press anim-pop-in pointer-events-auto px-3 py-1 text-[11px] font-medium text-warn hover:text-white rounded-full whitespace-nowrap max-w-[calc(100%-16px)] truncate cursor-pointer"
+            >
+              {formatWaitingForNotReadyPill(playBlock.notReadyUsernames, hideParticipants)}
+            </button>
+          </GlassHoverTip>
         )}
 
       <div
@@ -2428,7 +2668,7 @@ export const TransportBar = memo(function TransportBar({
                     type="button"
                     onClick={onCloseDrawer}
                     aria-label={isAr ? "إغلاق القائمة" : "Close popover"}
-                    className="ep-bar-icon-btn h-7.5 w-7.5 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
+                    className="ep-bar-icon-btn h-8 w-8 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
                   >
                     <AppCloseIcon size={14} />
                   </button>
@@ -2492,7 +2732,7 @@ export const TransportBar = memo(function TransportBar({
                   ? "overflow-visible"
                   : "overflow-x-clip overflow-y-visible"
               } justify-self-start ${
-                isCompactGap ? "gap-0.5" : "gap-1.5"
+                isCompactGap ? "gap-0.5" : "gap-1"
               }`}
             >
               {partyControls}

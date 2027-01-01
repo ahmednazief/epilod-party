@@ -403,29 +403,91 @@ export function AppResetIcon({
   size = 14,
   className = "",
 }: AppIconProps & { clockwise?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const washId = `ep-reset-wash-${uid}`;
+
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={washId} x1="5" y1="4" x2="19" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.18" />
+          <stop offset="100%" stopColor="#C4B5FD" stopOpacity="0.06" />
+        </linearGradient>
+      </defs>
+      <circle cx="12" cy="12" r="7.4" fill={`url(#${washId})`} />
       {clockwise ? (
         <>
           <path
-            d="M19.2 12A7.2 7.2 0 1 1 17.1 6.9"
+            d="M19.3 12.2A7.3 7.3 0 1 1 16.5 6.4"
             stroke="currentColor"
-            strokeWidth="1.8"
+            strokeWidth="1.75"
             strokeLinecap="round"
           />
-          <path d="M18.8 4.4V8.4H14.8" stroke="#C4B5FD" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d="M16.1 3.6L20.1 6.75L15.65 8.85Z"
+            fill="#DDD6FE"
+          />
         </>
       ) : (
         <>
           <path
-            d="M4.8 12A7.2 7.2 0 1 0 6.9 6.9"
+            d="M4.7 12.2A7.3 7.3 0 1 0 7.5 6.4"
             stroke="currentColor"
-            strokeWidth="1.8"
+            strokeWidth="1.75"
             strokeLinecap="round"
           />
-          <path d="M5.2 4.4V8.4H9.2" stroke="#C4B5FD" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          <path
+            d="M7.9 3.6L3.9 6.75L8.35 8.85Z"
+            fill="#DDD6FE"
+          />
         </>
       )}
+    </svg>
+  );
+}
+
+/**
+ * Bespoke sculpted cinema-frame recovery icon for restoring crashed/interrupted UI views.
+ */
+export function AppRecoverIcon({
+  size = 14,
+  className = "",
+}: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const frameWashId = `ep-recover-wash-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={frameWashId} x1="3.5" y1="5" x2="20.5" y2="19" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#C4B5FD" stopOpacity="0.08" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="3.5"
+        y="5.2"
+        width="17"
+        height="13.6"
+        rx="4"
+        fill={`url(#${frameWashId})`}
+        stroke="currentColor"
+        strokeWidth="1.55"
+      />
+      <path
+        d="M9.6 13.4C9.95 11.15 11.65 9.7 13.85 9.85C14.75 9.9 15.55 10.25 16.15 10.8"
+        stroke="#FFFFFF"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+      />
+      <path
+        d="M16.15 8.45V11.35H13.25"
+        stroke="#EDE9FE"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8.6" cy="14.9" r="1.05" fill="#DDD6FE" />
     </svg>
   );
 }
@@ -458,21 +520,54 @@ export function AppAlertIcon({
   variant = "warn",
   size = 16,
   className = "",
-}: AppIconProps & { variant?: "warn" | "info" }) {
+}: AppIconProps & { variant?: "warn" | "info" | "error" }) {
+  const uid = useId().replace(/:/g, "");
+  const bodyId = `ep-alert-body-${uid}`;
+  const sheenId = `ep-alert-sheen-${uid}`;
+
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      {variant === "warn" ? (
+      <defs>
+        <linearGradient id={bodyId} x1="4" y1="3" x2="20" y2="21" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="currentColor" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="currentColor" stopOpacity="0.08" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="12" y1="3" x2="12" y2="12" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.34" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {variant === "error" ? (
         <>
           <path
-            d="M10.45 4.4C11.14 3.2 12.86 3.2 13.55 4.4L20.5 16.5C21.18 17.7 20.32 19.2 18.95 19.2H5.05C3.68 19.2 2.82 17.7 3.5 16.5L10.45 4.4Z"
-            fill="currentColor"
-            fillOpacity="0.16"
+            d="M8.6 3.5H15.4C16.1 3.5 16.75 3.78 17.25 4.28L19.72 6.75C20.22 7.25 20.5 7.9 20.5 8.6V15.4C20.5 16.1 20.22 16.75 19.72 17.25L17.25 19.72C16.75 20.22 16.1 20.5 15.4 20.5H8.6C7.9 20.5 7.25 20.22 6.75 19.72L4.28 17.25C3.78 16.75 3.5 16.1 3.5 15.4V8.6C3.5 7.9 3.78 7.25 4.28 6.75L6.75 4.28C7.25 3.78 7.9 3.5 8.6 3.5Z"
+            fill={`url(#${bodyId})`}
             stroke="currentColor"
-            strokeWidth="1.65"
+            strokeWidth="1.55"
             strokeLinejoin="round"
           />
-          <path d="M12 9.2V13.1" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-          <circle cx="12" cy="15.8" r="1" fill="currentColor" />
+          <path
+            d="M7.3 5.1H16.7L18.8 7.2V10.1C14.7 11.45 9.3 11.45 5.2 10.1V7.2L7.3 5.1Z"
+            fill={`url(#${sheenId})`}
+          />
+          <rect x="10.9" y="7.5" width="2.2" height="5.8" rx="1.1" fill="#FFFFFF" />
+          <circle cx="12" cy="15.85" r="1.2" fill="#FFFFFF" />
+        </>
+      ) : variant === "warn" ? (
+        <>
+          <path
+            d="M10.18 4.45C10.98 3.05 13.02 3.05 13.82 4.45L20.38 15.95C21.18 17.35 20.17 19.1 18.56 19.1H5.44C3.83 19.1 2.82 17.35 3.62 15.95L10.18 4.45Z"
+            fill={`url(#${bodyId})`}
+            stroke="currentColor"
+            strokeWidth="1.55"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M10.85 5.45C11.36 4.55 12.64 4.55 13.15 5.45L16.3 11C13.45 11.95 10.55 11.95 7.7 11L10.85 5.45Z"
+            fill={`url(#${sheenId})`}
+          />
+          <rect x="11" y="8.6" width="2" height="4.5" rx="1" fill="currentColor" />
+          <circle cx="12" cy="15.6" r="1.1" fill="currentColor" />
         </>
       ) : (
         <>
@@ -480,13 +575,16 @@ export function AppAlertIcon({
             cx="12"
             cy="12"
             r="8.8"
-            fill="currentColor"
-            fillOpacity="0.14"
+            fill={`url(#${bodyId})`}
             stroke="currentColor"
-            strokeWidth="1.65"
+            strokeWidth="1.55"
           />
-          <path d="M12 8.2V12.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-          <circle cx="12" cy="15.5" r="1" fill="currentColor" />
+          <path
+            d="M5.4 9.7C6.8 6.4 9.25 4.8 12 4.8C14.75 4.8 17.2 6.4 18.6 9.7C14.4 11.05 9.6 11.05 5.4 9.7Z"
+            fill={`url(#${sheenId})`}
+          />
+          <circle cx="12" cy="8.1" r="1.15" fill="currentColor" />
+          <rect x="11" y="10.7" width="2" height="5.3" rx="1" fill="currentColor" />
         </>
       )}
     </svg>
@@ -633,7 +731,7 @@ export function AppShuffleIcon({ size = 13, className = "" }: AppIconProps) {
 }
 
 /**
- * Custom sculpted character-studio sliders icon (replaces AI-like sparkles).
+ * Custom sculpted artist palette icon for opening Character Studio.
  */
 export function AppStudioIcon({ size = 13, className = "" }: AppIconProps) {
   return (
@@ -646,12 +744,18 @@ export function AppStudioIcon({ size = 13, className = "" }: AppIconProps) {
       aria-hidden="true"
       className={className}
     >
-      <path d="M4 8H8.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-      <path d="M13.5 8H20" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-      <circle cx="11" cy="8" r="2.4" fill="#A78BFA" fillOpacity="0.24" stroke="currentColor" strokeWidth="1.8" />
-      <path d="M4 16H10.5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-      <path d="M15.5 16H20" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
-      <circle cx="13" cy="16" r="2.4" fill="#A78BFA" fillOpacity="0.24" stroke="currentColor" strokeWidth="1.8" />
+      <path
+        d="M12 3.2C6.9 3.2 3 7.1 3 12C3 16.9 6.9 20.8 12 20.8C13.6 20.8 14.9 19.6 14.9 18.1C14.9 17.4 14.6 16.8 14.2 16.3C13.8 15.8 13.6 15.3 13.8 14.7C14 14.1 14.6 13.8 15.3 13.8H17.2C19.6 13.8 21.2 12.1 21.2 9.8C21.2 6 17.1 3.2 12 3.2Z"
+        fill="#A78BFA"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+      <circle cx="7.8" cy="11.2" r="1.45" fill="#F9A8D4" />
+      <circle cx="10.8" cy="7.6" r="1.45" fill="#DDD6FE" />
+      <circle cx="15.4" cy="8.2" r="1.45" fill="#7DD3FC" />
+      <circle cx="8.6" cy="15.6" r="1.3" fill="currentColor" opacity="0.88" />
     </svg>
   );
 }
@@ -793,28 +897,68 @@ export function AppExtrasIcon({ size = 15, className = "" }: AppIconProps) {
   );
 }
 
-/** Custom crystal My Characters emblem (avatar silhouette + crystal accent). */
-export function AppCustomCharsIcon({ size = 13, className = "" }: AppIconProps) {
+/** Custom crystal Backdrop / Atmosphere orb icon. */
+export function AppBackdropIcon({ size = 15, className = "" }: AppIconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
       <circle
-        cx="10.5"
-        cy="8.5"
-        r="3.4"
+        cx="12"
+        cy="12"
+        r="8.2"
         fill="#A78BFA"
-        fillOpacity="0.18"
+        fillOpacity="0.16"
         stroke="currentColor"
-        strokeWidth="1.65"
+        strokeWidth="1.6"
       />
       <path
-        d="M4.5 18.8C4.8 15.6 7.3 14 10.5 14C13.7 14 16.2 15.6 16.5 18.8"
-        stroke="currentColor"
-        strokeWidth="1.65"
+        d="M15.4 7.8C13.3 8.1 11.7 9.9 11.7 12C11.7 14.1 13.3 15.9 15.4 16.2"
+        stroke="#DDD6FE"
+        strokeWidth="1.4"
         strokeLinecap="round"
+        opacity="0.7"
       />
       <path
-        d="M18.5 5.2L19.3 7.3L21.4 8.1L19.3 8.9L18.5 11L17.7 8.9L15.6 8.1L17.7 7.3L18.5 5.2Z"
+        d="M8.8 8.3L9.4 9.9L11 10.5L9.4 11.1L8.8 12.7L8.2 11.1L6.6 10.5L8.2 9.9L8.8 8.3Z"
         fill="#DDD6FE"
+      />
+    </svg>
+  );
+}
+
+/** Custom layered portrait cards emblem for My Characters. */
+export function AppCustomCharsIcon({ size = 13, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      {/* Back stacked portrait card */}
+      <rect
+        x="7.2"
+        y="3.4"
+        width="12.6"
+        height="14.2"
+        rx="3.4"
+        fill="#A78BFA"
+        fillOpacity="0.14"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        opacity="0.55"
+      />
+      {/* Front portrait card */}
+      <rect
+        x="4.2"
+        y="6.4"
+        width="12.8"
+        height="14.2"
+        rx="3.6"
+        fill="#1E1833"
+        stroke="currentColor"
+        strokeWidth="1.65"
+      />
+      {/* Inner portrait silhouette */}
+      <circle cx="10.6" cy="11.6" r="2.3" fill="#DDD6FE" />
+      <path
+        d="M6.8 18C7.3 15.8 8.8 14.9 10.6 14.9C12.4 14.9 13.9 15.8 14.4 18"
+        fill="#A78BFA"
+        fillOpacity="0.55"
       />
     </svg>
   );
@@ -4177,6 +4321,127 @@ export function AppRecoveryCloudRestoreIcon({ size = 52, className = "" }: AppIc
         d="M24 23.4L25.4 24.8L24 26.2L22.6 24.8Z"
         fill="#FFFFFF"
       />
+    </svg>
+  );
+}
+
+/**
+ * Bespoke multi-stop gradient notification status icons for NotificationStrip.
+ * Each state has a distinct silhouette so meaning never depends on color alone.
+ */
+export function AppNotifErrorIcon({ size = 18, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-nerr-bg-${uid}`;
+  const sheenId = `ep-nerr-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FB7185" />
+          <stop offset="52%" stopColor="#F43F5E" />
+          <stop offset="100%" stopColor="#E11D48" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="10" y1="1" x2="10" y2="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="20" height="20" rx="6" fill={`url(#${bgId})`} />
+      <rect x="0.6" y="0.6" width="18.8" height="18.8" rx="5.4" stroke={`url(#${sheenId})`} strokeWidth="0.9" />
+      <path d="M1.4 6C1.4 3.45 3.45 1.4 6 1.4H14C16.55 1.4 18.6 3.45 18.6 6V7.5C14.6 9 5.4 9 1.4 7.5V6Z" fill={`url(#${sheenId})`} />
+      <path d="M7.15 7.15L12.85 12.85M12.85 7.15L7.15 12.85" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function AppNotifWarnIcon({ size = 18, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-nwarn-bg-${uid}`;
+  const sheenId = `ep-nwarn-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="3" y1="2" x2="17" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="50%" stopColor="#F59E0B" />
+          <stop offset="100%" stopColor="#D97706" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="10" y1="2" x2="10" y2="11" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.48" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M8.15 3.25C8.97 1.83 11.03 1.83 11.85 3.25L18.12 14.08C18.94 15.5 17.91 17.28 16.27 17.28H3.73C2.09 17.28 1.06 15.5 1.88 14.08L8.15 3.25Z"
+        fill={`url(#${bgId})`}
+      />
+      <path
+        d="M8.68 3.85C9.26 2.84 10.74 2.84 11.32 3.85L14.2 8.85C11.4 9.7 8.6 9.7 5.8 8.85L8.68 3.85Z"
+        fill={`url(#${sheenId})`}
+      />
+      <path d="M10 7.1V11.3" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" />
+      <circle cx="10" cy="14" r="1.05" fill="#FFFFFF" />
+    </svg>
+  );
+}
+
+export function AppNotifSuccessIcon({ size = 18, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-nok-bg-${uid}`;
+  const sheenId = `ep-nok-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#6EE7B7" />
+          <stop offset="52%" stopColor="#10B981" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="10" y1="1" x2="10" y2="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="20" height="20" rx="6" fill={`url(#${bgId})`} />
+      <rect x="0.6" y="0.6" width="18.8" height="18.8" rx="5.4" stroke={`url(#${sheenId})`} strokeWidth="0.9" />
+      <path d="M1.4 6C1.4 3.45 3.45 1.4 6 1.4H14C16.55 1.4 18.6 3.45 18.6 6V7.5C14.6 9 5.4 9 1.4 7.5V6Z" fill={`url(#${sheenId})`} />
+      <path
+        d="M6.2 10.2L8.75 12.75L13.9 7.35"
+        stroke="#FFFFFF"
+        strokeWidth="1.95"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function AppNotifInfoIcon({ size = 18, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const bgId = `ep-ninfo-bg-${uid}`;
+  const sheenId = `ep-ninfo-sheen-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={bgId} x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#C4B5FD" />
+          <stop offset="52%" stopColor="#8B5CF6" />
+          <stop offset="100%" stopColor="#6D28D9" />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="10" y1="1" x2="10" y2="10" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.42" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect width="20" height="20" rx="6" fill={`url(#${bgId})`} />
+      <rect x="0.6" y="0.6" width="18.8" height="18.8" rx="5.4" stroke={`url(#${sheenId})`} strokeWidth="0.9" />
+      <path d="M1.4 6C1.4 3.45 3.45 1.4 6 1.4H14C16.55 1.4 18.6 3.45 18.6 6V7.5C14.6 9 5.4 9 1.4 7.5V6Z" fill={`url(#${sheenId})`} />
+      <circle cx="10" cy="6.45" r="1.15" fill="#FFFFFF" />
+      <path d="M10 9.45V13.85" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" />
     </svg>
   );
 }

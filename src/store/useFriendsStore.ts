@@ -881,6 +881,7 @@ interface FriendsStoreState {
   hasSyncedReadyOnce: boolean;
   myHandle: string;
   drawerOpen: boolean;
+  pendingSquadsOpen: boolean;
   sidebarMode: "party" | "friends";
   soloLoungeOpen: boolean;
   presencePrivacy: PresencePrivacyMode;
@@ -903,6 +904,8 @@ interface FriendsStoreState {
   openDrawer: (peerId?: string | null) => void;
   closeDrawer: () => void;
   toggleDrawer: () => void;
+  requestOpenSquads: () => void;
+  clearPendingSquadsOpen: () => void;
   setSidebarMode: (mode: "party" | "friends") => void;
   setSoloLoungeOpen: (open: boolean) => void;
   setPresencePrivacy: (mode: PresencePrivacyMode) => void;
@@ -1078,6 +1081,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
   selfModeration: { voiceMuted: false, chatMuted: false },
   adminRestriction: null,
   drawerOpen: false,
+  pendingSquadsOpen: false,
   sidebarMode: "party",
   soloLoungeOpen: false,
   presencePrivacy: readPrivacyFromStorage(),
@@ -1119,6 +1123,11 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       get().openChat(peerId);
     }
   },
+  requestOpenSquads: () => {
+    get().openDrawer(null);
+    set({ pendingSquadsOpen: true });
+  },
+  clearPendingSquadsOpen: () => set({ pendingSquadsOpen: false }),
 
   closeDrawer: () => {
     flushPendingDmReads();

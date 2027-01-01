@@ -28,7 +28,7 @@ export const EpisodeTitleCard = memo(function EpisodeTitleCard({
     <div
       dir={dir}
       aria-live="polite"
-      className={`pointer-events-none fixed left-5 sm:left-7 z-[39] transition-[top] duration-300 ${
+      className={`pointer-events-none fixed start-5 sm:start-7 z-[39] transition-[top] duration-300 ${
         belowTitleBar ? "top-14" : "top-6"
       }`}
     >

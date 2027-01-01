@@ -629,3 +629,51 @@ test("peer voice volumes and play bar volume persist via hydrateFromStorage, res
     assert.equal(dataBackupSrc.includes(key), true, `Expected ${key} in dataBackup.ts`);
   }
 });
+
+test("Voice UI surfaces keep Echo Protection, moderation, capture health, and quick tray UX consistent", () => {
+  const settingsModal = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),
+    "utf8",
+  );
+  const chatVoiceStrip = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ChatVoiceStrip.tsx"),
+    "utf8",
+  );
+  const partyVoiceStage = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/PartyVoiceStage.tsx"),
+    "utf8",
+  );
+  const transportBar = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
+    "utf8",
+  );
+  const quickTray = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/VoiceQuickSettingsTray.tsx"),
+    "utf8",
+  );
+
+  // Echo Protection switch must toggle both echoGuardEnabled and aecEnabled
+  assert.equal(
+    settingsModal.includes("updateVoiceConfig({ echoGuardEnabled: v, aecEnabled: v })"),
+    true,
+  );
+  assert.equal(settingsModal.includes("checked={voiceEchoGuard && voiceAecEnabled}"), true);
+
+  // ChatVoiceStrip must pass moderation callbacks to MemberActionMenuPortal
+  assert.equal(chatVoiceStrip.includes("onHostMutePeer="), true);
+  assert.equal(chatVoiceStrip.includes("onKickPeer="), true);
+
+  // TransportBar and PartyVoiceStage must pass streamError & bluetoothHfpDropped to isCaptureHealthy
+  assert.equal(
+    transportBar.includes("isCaptureHealthy(voiceStreamStatus, voiceStreamError, voiceBtHfpDropped)"),
+    true,
+  );
+  assert.equal(
+    partyVoiceStage.includes("isCaptureHealthy(\n    voiceStreamStatus,\n    voiceStreamError,\n    voiceBtHfpDropped,\n  )"),
+    true,
+  );
+
+  // VoiceQuickSettingsTray must expose Auto-Sensitivity toggle and in-call mic test warning
+  assert.equal(quickTray.includes("Auto-Sensitivity"), true);
+  assert.equal(quickTray.includes("Local mic test active"), true);
+});

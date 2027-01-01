@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
+import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import {
   AppCloseIcon,
   AppDiscordBrandIcon,
@@ -11,6 +12,7 @@ import {
   AppRecoveryRatingsIcon,
 } from "./AppIcons";
 import { Button } from "./Button";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { LogoMark } from "./LogoMark";
 
 type GuideStep = 0 | 1 | 2;
@@ -43,6 +45,9 @@ export function DiscordRecoveryGuideModal({
 }: DiscordRecoveryGuideModalProps) {
   const [step, setStep] = useState<GuideStep>(0);
   const presence = useAnimatedPresence(open, 200);
+  const sheetRef = useRef<HTMLDivElement | null>(null);
+
+  useModalFocusTrap(open && !presence.exiting, sheetRef);
 
   useEffect(() => {
     if (open) setStep(0);
@@ -84,6 +89,8 @@ export function DiscordRecoveryGuideModal({
       />
 
       <div
+        ref={sheetRef}
+        tabIndex={-1}
         className={`ep-glass-sheet ${
           presence.exiting ? "anim-modal-out" : "anim-modal-in"
         } relative z-10 w-full max-w-[430px] rounded-[26px] p-6 space-y-5 focus:outline-none`}
@@ -98,14 +105,16 @@ export function DiscordRecoveryGuideModal({
               {titles[step]}
             </h3>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isAr ? "إغلاق" : "Close"}
-            className="ep-bar-icon-btn ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0"
-          >
-            <AppCloseIcon size={12} />
-          </button>
+          <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isAr ? "إغلاق" : "Close"}
+              className="ep-bar-icon-btn ep-press w-7 h-7 rounded-full flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0"
+            >
+              <AppCloseIcon size={12} />
+            </button>
+          </GlassHoverTip>
         </div>
 
         {/* Step Body */}
@@ -141,8 +150,8 @@ export function DiscordRecoveryGuideModal({
                     <div className="text-[13.5px] font-semibold text-white">Epilod Party</div>
                     <div className="text-[11.5px] text-[#B5BAC1]">
                       {isAr
-                        ? "الاسم والصورة فقط — بدون كلمة سر"
-                        : "Username & avatar only — no password"}
+                        ? "الاسم والصورة فقط"
+                        : "Username & avatar only"}
                     </div>
                   </div>
                 </div>
@@ -160,8 +169,8 @@ export function DiscordRecoveryGuideModal({
 
               <p className="text-[12px] text-white/55 leading-relaxed text-start">
                 {isAr
-                  ? "تفتح صفحة Discord الرسمية في متصفحك دون إدخال أي كلمة سر داخل التطبيق."
-                  : "Official Discord opens in your browser. You never enter your password inside Epilod."}
+                  ? "تفتح صفحة Discord الرسمية في متصفحك لربط حسابك وحفظ بياناتك تلقائيًا."
+                  : "Official Discord opens in your browser to link your account and keep your data backed up."}
               </p>
             </div>
           )}

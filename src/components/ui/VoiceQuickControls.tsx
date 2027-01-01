@@ -144,7 +144,7 @@ export function VoiceMicDeafenPills({
               height="8"
               viewBox="0 0 8 8"
               shapeRendering="geometricPrecision"
-              className="pointer-events-none absolute top-[3px] right-[3px] h-2 w-2 shrink-0"
+              className="pointer-events-none absolute top-[3px] end-[3px] h-2 w-2 shrink-0"
             >
               <circle
                 cx="4"

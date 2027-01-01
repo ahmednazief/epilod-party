@@ -1,10 +1,17 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatUserError } from "../lib/errors";
+import { playSoundCue } from "../lib/soundEffects";
 import { formatParticipantMatchBadge } from "../lib/fileMismatch";
 import { toggleReadyStatus } from "../lib/playerActions";
 import { isIdentityTransform } from "../lib/sourceAlignment";
 import { getControllerLockState, resolveEffectiveUsername } from "../lib/syncController";
-import { syncSetRoomAdmin, type Participant } from "../lib/syncplay";
+import {
+  syncHostMutePeer,
+  syncKickPeer,
+  syncSetRoomAdmin,
+  type Participant,
+} from "../lib/syncplay";
+import { requestConfirm } from "../store/useConfirmStore";
 import { applyTimelineTransform, setSceneAlignMode } from "../lib/timelineActions";
 import { usePresencePayload } from "../lib/useAnimatedPresence";
 import { isLocalVoiceSpeaking } from "../lib/voiceActions";
@@ -103,6 +110,8 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
     localGateOpen: voiceGateOpen,
     localSpeaking: voiceLocalSpeaking,
     streamStatus: voiceStreamStatus,
+    streamError: voiceStreamError,
+    bluetoothHfpDropped: voiceBtHfpDropped,
   });
 
   const getMemberMeta = (p: Participant) =>
@@ -346,7 +355,7 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
               durationMs={240}
               variant="liquid"
             >
-              <div className="ep-menu-scroll max-h-[144px] overflow-y-auto overflow-x-hidden flex flex-wrap items-center gap-2 pt-0.5 pb-1 pr-0.5">
+              <div className="ep-menu-scroll max-h-[144px] overflow-y-auto overflow-x-hidden flex flex-wrap items-center gap-2 pt-0.5 pb-1 pe-0.5">
                 {watchingOnlyMembers.slice(MAX_INLINE_VIEWERS).map(({ participant: p, meta }, idx) => (
                   <div
                     key={p.username}
@@ -404,6 +413,53 @@ export const PartyViewersStrip = memo(function PartyViewersStrip() {
             void setSceneAlignMode(true);
           }}
           onToggleReady={toggleReadyStatus}
+          onHostMutePeer={(peerUsername) => {
+            void syncHostMutePeer(peerUsername)
+              .then(() => {
+                playSoundCue("micMuted");
+                pushNote(
+                  "info",
+                  isAr ? `تم كتم ميكروفون ${peerUsername}.` : `Muted ${peerUsername}'s mic.`,
+                );
+              })
+              .catch((err) => {
+                pushNote(
+                  "error",
+                  formatUserError(err, isAr ? "تعذّر كتم المشارك." : "Could not mute participant."),
+                );
+              });
+          }}
+          onKickPeer={(peerUsername) => {
+            void requestConfirm({
+              title: isAr ? `إخراج ${peerUsername}؟` : `Remove ${peerUsername}?`,
+              message: isAr
+                ? `هل تريد إخراج ${peerUsername} من الغرفة؟`
+                : `Remove ${peerUsername} from this Watch Party?`,
+              confirmLabel: isAr ? "إخراج" : "Remove",
+              cancelLabel: isAr ? "إلغاء" : "Cancel",
+              tone: "danger",
+            }).then((ok) => {
+              if (!ok) return;
+              void syncKickPeer(peerUsername)
+                .then(() => {
+                  pushNote(
+                    "info",
+                    isAr
+                      ? `تم إخراج ${peerUsername} من الغرفة.`
+                      : `Removed ${peerUsername} from the room.`,
+                  );
+                })
+                .catch((err) => {
+                  pushNote(
+                    "error",
+                    formatUserError(
+                      err,
+                      isAr ? "تعذّر إخراج المشارك." : "Could not remove participant.",
+                    ),
+                  );
+                });
+            });
+          }}
           onCloseMenu={() => setOpenMemberUser(null)}
         />
       )}
@@ -477,7 +533,7 @@ const ViewerCircleItem = memo(function ViewerCircleItem({
       label={meta.isSelf ? (isAr ? `${p.username} (أنت)` : `${p.username} (you)`) : p.username}
       badge={
         <>
-          <VerifiedBadge username={p.username} size="xs" disableTooltip className="-ml-0.5" />
+          <VerifiedBadge username={p.username} size="xs" disableTooltip className="-ms-0.5" />
           {roleIcon}
         </>
       }

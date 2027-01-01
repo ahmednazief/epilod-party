@@ -8,9 +8,9 @@ test("epilod://add friend deep links ask for confirmation before sending a reque
   const friendBranchStart = src.indexOf("if (friendCode) {");
   assert.ok(friendBranchStart > 0, "friend deep-link branch must exist");
   const sendIdx = src.indexOf("sendFriendRequest({ code: friendCode })", friendBranchStart);
-  const confirmIdx = src.indexOf("window.confirm(", friendBranchStart);
+  const confirmIdx = src.indexOf("requestConfirm(", friendBranchStart);
   assert.ok(sendIdx > 0, "friend request must still be sent after confirmation");
-  assert.ok(confirmIdx > 0, "friend deep link must call window.confirm");
+  assert.ok(confirmIdx > 0, "friend deep link must call requestConfirm");
   assert.ok(
     confirmIdx < sendIdx,
     "confirmation must happen before sendFriendRequest is invoked",

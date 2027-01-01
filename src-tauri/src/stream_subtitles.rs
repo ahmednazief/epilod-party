@@ -231,10 +231,19 @@ pub async fn extract_embedded_text_subtitles(
     if tracks.is_empty() {
         return Vec::new();
     }
-    if fs::create_dir_all(out_dir).is_err() {
+    let out_dir_owned = out_dir.to_path_buf();
+    let dir_ready = tokio::task::spawn_blocking(move || {
+        if fs::create_dir_all(&out_dir_owned).is_err() {
+            return false;
+        }
+        prune_old_extracted_subs(&out_dir_owned);
+        true
+    })
+    .await
+    .unwrap_or(false);
+    if !dir_ready {
         return Vec::new();
     }
-    prune_old_extracted_subs(out_dir);
 
     let stem = media_path
         .file_stem()
@@ -270,20 +279,20 @@ pub async fn extract_embedded_text_subtitles(
             _ => {
                 let _ = child.kill().await;
                 let _ = child.wait().await;
-                let _ = fs::remove_file(&out_path);
+                let _ = tokio::fs::remove_file(&out_path).await;
                 continue;
             }
         };
         if !status.success() {
-            let _ = fs::remove_file(&out_path);
+            let _ = tokio::fs::remove_file(&out_path).await;
             continue;
         }
-        let Ok(meta) = fs::metadata(&out_path) else {
+        let Ok(meta) = tokio::fs::metadata(&out_path).await else {
             continue;
         };
         let len = meta.len() as usize;
         if len == 0 || len > MAX_EXTRACTED_SUB_BYTES {
-            let _ = fs::remove_file(&out_path);
+            let _ = tokio::fs::remove_file(&out_path).await;
             continue;
         }
         extracted.push(ExtractedSubtitleDto {

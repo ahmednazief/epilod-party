@@ -1,17 +1,20 @@
 import { getLocale } from "../i18n";
 import {
   captureFrozenBackdropFrame,
-  getLastCapturedBackdropFrame,
+  getLastCleanFreezeFrame,
   mpvSeek,
   mpvSetAudioTrack,
   mpvSetDialogueBoost,
   mpvSetLoop,
   mpvSetMute,
   mpvSetPause,
+  mpvSetSpeed,
   mpvSetSubStyle,
   mpvSetSubTrack,
   mpvSetVisible,
   safeMpvCall,
+  streamViewerRequestQuality,
+  streamViewerSetAudioOnly,
 } from "./mpv";
 import { shouldReplayFromStart } from "./playbackEnd";
 import {
@@ -25,7 +28,15 @@ import {
   getControllerLockState,
   resolveEffectiveUsername,
 } from "./syncController";
-import { syncSetReady, syncUserPause, syncUserPlay, syncUserSeek, type SyncStatusPayload } from "./syncplay";
+import {
+  syncSendPartyBrb,
+  syncSetPartySpeed,
+  syncSetReady,
+  syncUserPause,
+  syncUserPlay,
+  syncUserSeek,
+  type SyncStatusPayload,
+} from "./syncplay";
 import {
   canToggleReady,
   formatPeerDisconnectedNotice,
@@ -52,20 +63,22 @@ import {
   selectAudioTrack,
 } from "./tracks";
 import { useAppStore } from "../store/useAppStore";
+import { useConfirmStore } from "../store/useConfirmStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 
 /**
  * Hides the Win32 child mpv HWND around native file dialogs while preserving a
- * frozen backdrop frame so the viewport never flashes solid black.
+ * clean frozen backdrop frame so the viewport never flashes solid black or stale chrome.
  */
 export async function runWithHiddenMpvSurface<T>(
   mpvActive: boolean,
   fn: () => Promise<T>,
+  options?: { skipRestoreIf?: (result: T) => boolean },
 ): Promise<T> {
   if (mpvActive) {
     const pNow = usePlayerStore.getState();
-    const cached = getLastCapturedBackdropFrame();
+    const cached = getLastCleanFreezeFrame();
     if (cached && !pNow.frozenFrame) {
       pNow.setFrozenFrame(cached);
     }
@@ -74,6 +87,11 @@ export async function runWithHiddenMpvSurface<T>(
       if (snap) {
         usePlayerStore.getState().setFrozenFrame(snap);
       }
+      if (typeof requestAnimationFrame === "function") {
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+      }
     }
     try {
       await mpvSetVisible(false);
@@ -81,17 +99,25 @@ export async function runWithHiddenMpvSurface<T>(
       // Engine may not be alive if runtime exited.
     }
   }
+  let skipRestore = false;
   try {
-    return await fn();
+    const result = await fn();
+    if (options?.skipRestoreIf?.(result)) {
+      skipRestore = true;
+    }
+    return result;
   } finally {
-    if (mpvActive) {
+    if (mpvActive && !skipRestore) {
       const appState = useAppStore.getState();
       const pState = usePlayerStore.getState();
+      const confirmOpen = useConfirmStore.getState().pending !== null;
       safeMpvCall(
         mpvSetVisible(
           !appState.settingsOpen &&
             !appState.shortcutsOpen &&
             !appState.myRatingsOpen &&
+            appState.overlayModalCount === 0 &&
+            !confirmOpen &&
             !pState.playerError,
         ),
         "mpvSetVisible",
@@ -100,8 +126,124 @@ export async function runWithHiddenMpvSurface<T>(
   }
 }
 import { buildSubStyleParams, useSubtitleStore } from "../store/useSubtitleStore";
+import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { useVoiceStore } from "../store/useVoiceStore";
+
+export const PARTY_SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
+
+/**
+ * Sets either the synced room Party Speed (respecting controller lock) or solo mpv playback speed.
+ */
+export function setSharedOrSoloPlaybackSpeed(
+  nextSpeed: number,
+  options?: { source?: string },
+): boolean {
+  const sync = useSyncStore.getState();
+  const app = useAppStore.getState();
+  const player = usePlayerStore.getState();
+  const isAr = getLocale() === "ar";
+  const syncConnected = sync.status.state === "connected";
+  const effUser = resolveEffectiveUsername(sync.status, app.username);
+  const ctrlLock = getControllerLockState(
+    syncConnected,
+    sync.participants,
+    effUser,
+    sync.roomControl,
+  );
+
+  if (syncConnected) {
+    if (ctrlLock.lockedForLocalUser) {
+      useNotificationStore.getState().push("warn", formatControllerLockReason(ctrlLock));
+      player.flashFeedback(isAr ? "السرعة مقفلة" : "Speed locked");
+      return false;
+    }
+    const clamped = Math.round(Math.max(0.5, Math.min(2.0, nextSpeed)) * 100) / 100;
+    const effective = clamped * sync.timelineScale;
+    sync.setPartySpeed(clamped);
+    player.setSpeed(effective);
+    safeMpvCall(mpvSetSpeed(effective), options?.source ?? "partySpeed:mpvSetSpeed");
+    void syncSetPartySpeed(clamped).catch(() => undefined);
+    player.flashFeedback(`${Number(clamped.toFixed(2))}×`);
+    return true;
+  }
+
+  const clamped = Math.round(Math.max(0.25, Math.min(3.0, nextSpeed)) * 100) / 100;
+  player.setSpeed(clamped);
+  safeMpvCall(mpvSetSpeed(clamped), options?.source ?? "soloSpeed:mpvSetSpeed");
+  player.flashFeedback(`${clamped.toFixed(1)}×`);
+  return true;
+}
+
+/**
+ * Toggles the room intermission (BRB) state while enforcing host-only controller locks.
+ * A locked guest may only end a BRB intermission that they themselves initiated.
+ */
+export function togglePartyBrb(durationSecs = 300): boolean {
+  const sync = useSyncStore.getState();
+  const app = useAppStore.getState();
+  if (sync.status.state !== "connected" || !app.roomCode) {
+    return false;
+  }
+  const effUser = resolveEffectiveUsername(sync.status, app.username);
+  const ctrlLock = getControllerLockState(
+    true,
+    sync.participants,
+    effUser,
+    sync.roomControl,
+  );
+  const cur = sync.partyBrb;
+  const nextActive = !cur?.active;
+  const isInitiator =
+    Boolean(cur?.by) &&
+    cur!.by.trim().toLowerCase() === effUser.trim().toLowerCase();
+
+  if (ctrlLock.lockedForLocalUser && !( !nextActive && isInitiator )) {
+    useNotificationStore.getState().push("warn", formatControllerLockReason(ctrlLock));
+    return false;
+  }
+
+  sync.setPartyBrb(
+    nextActive
+      ? {
+          active: true,
+          by: effUser,
+          durationSecs,
+          countdownSecs: 3,
+          endsAtMs: Date.now() + durationSecs * 1000,
+        }
+      : null,
+  );
+  if (nextActive) {
+    const p = usePlayerStore.getState();
+    if (p.loaded && !p.paused) {
+      p.setPaused(true);
+      safeMpvCall(mpvSetPause(true), "brb:pause");
+      void syncUserPause(p.positionSecs).catch(() => undefined);
+    }
+  } else if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("epilod:brb-resume-self"));
+  }
+  void syncSendPartyBrb({
+    active: nextActive,
+    durationSecs: nextActive ? durationSecs : 0,
+    countdownSecs: 3,
+  }).catch(() => undefined);
+  return true;
+}
+
+/**
+ * Toggles Audio-Only emergency stream mode consistently across StreamPanel, PlaybackPanel, and toasts.
+ */
+export function toggleStreamAudioOnlyEmergency(next: boolean): void {
+  const st = useStreamStore.getState();
+  st.setAudioOnlyEmergency(next);
+  st.setQualityPreset(next ? "audio" : "auto");
+  void streamViewerSetAudioOnly(next).catch(() => undefined);
+  if (next) {
+    void streamViewerRequestQuality(0, 0).catch(() => undefined);
+  }
+}
 
 export interface AudioActionDeps {
   mpvSetMute?: (muted: boolean) => Promise<void>;

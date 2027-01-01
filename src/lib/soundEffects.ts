@@ -1472,6 +1472,221 @@ export function playSoundCue(cue: SoundCue, options: PlaySoundOptions = {}): voi
   }
 }
 
+export interface PlayRatingSoundOptions {
+  moviePlaying?: boolean;
+  kind?: "score" | "heart" | "cancel";
+}
+
+const RATING_SCRUB_SCALE_HZ = [
+  329.63, // 1: E4
+  369.99, // 2: F#4
+  392.0,  // 3: G4
+  440.0,  // 4: A4
+  466.16, // 5: A#4
+  493.88, // 6: B4
+  554.37, // 7: C#5
+  587.33, // 8: D5
+  659.25, // 9: E5
+  739.99, // 10: F#5
+] as const;
+
+let lastRatingScrubTickAtMs = 0;
+
+/**
+ * Dynamic Web Audio synthesis tailored to the rating score (1..10), heart toggle,
+ * or cancellation so every action carries distinct emotional feedback.
+ */
+export function playRatingScoreSound(
+  score: number,
+  options: PlayRatingSoundOptions = {},
+): void {
+  if (
+    !shouldPlaySoundCueWithPrefs(
+      "ratingSubmitted",
+      useNotificationPrefsStore.getState().prefs,
+      useAppStore.getState().soundEffectsEnabled,
+      false,
+    )
+  ) {
+    return;
+  }
+  lastNonHoverCueAtMs = Date.now();
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const kind = options.kind ?? "score";
+  const moviePlaying = Boolean(options.moviePlaying);
+  const gainScale = moviePlaying ? 0.44 : 0.82;
+  const s = Number.isFinite(score) ? Math.max(0, Math.min(10, score)) : 0;
+
+  let recipe: CueRecipe;
+  if (kind === "cancel") {
+    recipe = {
+      cutoffHz: 920,
+      ambienceWet: 0.08,
+      notes: [
+        { startFreqHz: 466.16, freqHz: 349.23, delayMs: 0, durationMs: 115, gain: 0.024 },
+      ],
+    };
+  } else if (kind === "heart") {
+    recipe = {
+      cutoffHz: 1380,
+      ambienceWet: 0.22,
+      notes: [
+        { freqHz: 392.0, pan: -0.08, delayMs: 0, durationMs: 105, gain: 0.03 },
+        {
+          freqHz: 493.88,
+          harmonicFreqHz: 739.99,
+          harmonicRatio: 0.14,
+          pan: 0.1,
+          delayMs: 56,
+          durationMs: 190,
+          gain: 0.034,
+        },
+      ],
+    };
+  } else if (s <= 3) {
+    recipe = {
+      cutoffHz: 1020,
+      ambienceWet: 0.12,
+      notes: [
+        { freqHz: 369.99, delayMs: 0, durationMs: 100, gain: 0.026 },
+        { startFreqHz: 329.63, freqHz: 311.13, delayMs: 55, durationMs: 155, gain: 0.028 },
+      ],
+    };
+  } else if (s <= 6) {
+    recipe = {
+      cutoffHz: 1260,
+      ambienceWet: 0.16,
+      notes: [
+        { freqHz: 392.0, pan: -0.08, delayMs: 0, durationMs: 95, gain: 0.03 },
+        { freqHz: 440.0, pan: 0.08, delayMs: 48, durationMs: 165, gain: 0.032 },
+      ],
+    };
+  } else if (s <= 9) {
+    const lowHz = s >= 9 ? 493.88 : s >= 8 ? 466.16 : 440.0;
+    const highHz = s >= 9 ? 739.99 : s >= 8 ? 698.46 : 659.25;
+    recipe = {
+      cutoffHz: 1520,
+      ambienceWet: 0.2,
+      notes: [
+        { startFreqHz: lowHz * 0.96, freqHz: lowHz, pan: -0.1, delayMs: 0, durationMs: 110, gain: 0.034 },
+        {
+          startFreqHz: highHz * 0.96,
+          freqHz: highHz,
+          harmonicFreqHz: highHz * 1.5,
+          harmonicRatio: 0.14,
+          pan: 0.12,
+          delayMs: 50,
+          durationMs: 200,
+          gain: 0.038,
+        },
+      ],
+    };
+  } else {
+    // 10/10 Masterpiece crystalline ascending triad
+    recipe = {
+      cutoffHz: 1840,
+      ambienceWet: 0.26,
+      notes: [
+        { freqHz: 523.25, pan: -0.14, delayMs: 0, durationMs: 130, gain: 0.032 },
+        { freqHz: 659.25, pan: 0.02, delayMs: 48, durationMs: 170, gain: 0.034 },
+        {
+          freqHz: 783.99,
+          harmonicFreqHz: 1046.5,
+          harmonicRatio: 0.18,
+          pan: 0.14,
+          delayMs: 96,
+          durationMs: 260,
+          gain: 0.04,
+        },
+      ],
+    };
+  }
+
+  const cutoffHz = moviePlaying ? Math.max(480, recipe.cutoffHz - 240) : recipe.cutoffHz;
+  const ambienceWet = moviePlaying ? (recipe.ambienceWet ?? 0) * 0.5 : (recipe.ambienceWet ?? 0);
+
+  const fire = () => {
+    try {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(cutoffHz, ctx.currentTime);
+      filter.Q.setValueAtTime(0.75, ctx.currentTime);
+      filter.connect(ctx.destination);
+
+      const bus = createAmbienceBus(ctx, filter, ambienceWet);
+      const now = ctx.currentTime + 0.008;
+      for (const note of recipe.notes) {
+        scheduleNote(ctx, bus, now, note, gainScale);
+      }
+    } catch {
+      // Ignore Web Audio graph failures on suspended/restricted environments
+    }
+  };
+
+  if (ctx.state === "suspended") {
+    void ctx.resume().then(fire).catch(() => undefined);
+  } else {
+    fire();
+  }
+}
+
+/**
+ * Whisper-quiet tactile dial tick while scrubbing across rating buttons 1..10.
+ */
+export function playRatingScrubTick(
+  score: number,
+  options: { moviePlaying?: boolean } = {},
+): void {
+  if (
+    !shouldPlaySoundCueWithPrefs(
+      "pillHoverTick",
+      useNotificationPrefsStore.getState().prefs,
+      useAppStore.getState().soundEffectsEnabled,
+      false,
+    )
+  ) {
+    return;
+  }
+  const nowMs = Date.now();
+  if (nowMs - lastRatingScrubTickAtMs < 24) return;
+  lastRatingScrubTickAtMs = nowMs;
+
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const idx = Math.max(0, Math.min(9, Math.floor(score) - 1));
+  const freqHz = RATING_SCRUB_SCALE_HZ[idx] ?? 440;
+  const moviePlaying = Boolean(options.moviePlaying);
+  const gainScale = moviePlaying ? 0.5 : 0.9;
+  const cutoffHz = moviePlaying ? 820 : 1120;
+
+  const fire = () => {
+    try {
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(cutoffHz, ctx.currentTime);
+      filter.connect(ctx.destination);
+      scheduleNote(
+        ctx,
+        filter,
+        ctx.currentTime + 0.002,
+        { freqHz, delayMs: 0, durationMs: 22, gain: 0.0085 },
+        gainScale,
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  if (ctx.state === "suspended") {
+    void ctx.resume().then(fire).catch(() => undefined);
+  } else {
+    fire();
+  }
+}
+
 export interface PlayReactionSoundOptions {
   moviePlaying?: boolean;
   repeat?: boolean;

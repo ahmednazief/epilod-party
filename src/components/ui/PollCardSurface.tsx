@@ -8,6 +8,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { useSyncStore } from "../../store/useSyncStore";
 import { useI18n } from "../../i18n";
 import { AppCheckIcon, AppCloseIcon, AppCrownIcon, AppPollCountdownRing } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { PlayerChatIcon } from "./PlayerIcons";
 import { ProfileAvatar, resolvePeerAvatarId } from "./ProfileAvatar";
 
@@ -37,10 +38,12 @@ export function PollCardSurface({
   onOpenChat,
 }: PollCardSurfaceProps) {
   const avatarId = useAppStore((s) => s.avatarId);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const hostUsername = useSyncStore((s) => s.roomControl.hostUsername ?? "");
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
   const peerAvatars = useAppStore((s) => s.peerAvatars);
+  const displayCreator = hideParticipants ? (isAr ? "عضو" : "Member") : poll.creator;
   const [addingOpen, setAddingOpen] = useState(false);
   const [newOptionText, setNewOptionText] = useState("");
 
@@ -116,18 +119,18 @@ export function PollCardSurface({
             </div>
           )}
           <div className="min-w-0">
-            <div dir="auto" className="text-[13px] font-semibold text-white leading-snug line-clamp-2">
+            <div dir="auto" className="text-[13px] font-semibold text-white leading-snug line-clamp-2 rtl:text-right">
               {poll.question}
             </div>
             <div className="mt-0.5 text-[10.5px] text-secondary/80 num">
               {isArchived
                 ? totalVotes === 0
                   ? (isAr
-                    ? `انتهى التصويت · لا أصوات · ${poll.creator}`
-                    : `Poll ended · No votes · ${poll.creator}`)
+                    ? `انتهى التصويت · لا أصوات · ${displayCreator}`
+                    : `Poll ended · No votes · ${displayCreator}`)
                   : (isAr
-                    ? `نتيجة التصويت · ${totalVotes} ${totalVotes === 1 ? "صوت" : "أصوات"} · ${poll.creator}`
-                    : `Poll result · ${totalVotes} ${totalVotes === 1 ? "vote" : "votes"} · ${poll.creator}`)
+                    ? `نتيجة التصويت · ${totalVotes} ${totalVotes === 1 ? "صوت" : "أصوات"} · ${displayCreator}`
+                    : `Poll result · ${totalVotes} ${totalVotes === 1 ? "vote" : "votes"} · ${displayCreator}`)
                 : (
                   <>
                     {expired
@@ -145,34 +148,39 @@ export function PollCardSurface({
         {!isArchived && (
           <div className="flex items-center gap-1 shrink-0">
             {variant === "stage" && onOpenChat && (
-              <button
-                type="button"
-                onClick={onOpenChat}
-                aria-label={isAr ? "فتح في دردشة الغرفة" : "Open in Party Chat"}
-                title={isAr ? "فتح في دردشة الغرفة" : "Open in Party Chat"}
-                className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.1] cursor-pointer"
-              >
-                <PlayerChatIcon size={13} />
-              </button>
+              <GlassHoverTip label={isAr ? "فتح في دردشة الغرفة" : "Open in Party Chat"}>
+                <button
+                  type="button"
+                  onClick={onOpenChat}
+                  aria-label={isAr ? "فتح في دردشة الغرفة" : "Open in Party Chat"}
+                  className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-secondary hover:text-white hover:bg-white/[0.1] cursor-pointer"
+                >
+                  <PlayerChatIcon size={13} />
+                </button>
+              </GlassHoverTip>
             )}
             {canClose && !expired && onClosePoll && (
-              <button
-                type="button"
-                onClick={onClosePoll}
-                className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] text-secondary hover:text-white cursor-pointer"
-              >
-                {isAr ? "إنهاء" : "Close"}
-              </button>
+              <GlassHoverTip label={isAr ? "إنهاء التصويت الآن" : "End poll now"}>
+                <button
+                  type="button"
+                  onClick={onClosePoll}
+                  className="ep-bar-pill ep-press px-2 py-0.5 rounded-full text-[10px] text-secondary hover:text-white cursor-pointer"
+                >
+                  {isAr ? "إنهاء" : "Close"}
+                </button>
+              </GlassHoverTip>
             )}
             {onDismiss && (
-              <button
-                type="button"
-                onClick={onDismiss}
-                aria-label={isAr ? "إخفاء التصويت" : "Dismiss poll"}
-                className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.1] cursor-pointer"
-              >
-                <AppCloseIcon size={11} />
-              </button>
+              <GlassHoverTip label={isAr ? "إخفاء التصويت" : "Dismiss poll"}>
+                <button
+                  type="button"
+                  onClick={onDismiss}
+                  aria-label={isAr ? "إخفاء التصويت" : "Dismiss poll"}
+                  className="ep-press h-6 w-6 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.1] cursor-pointer"
+                >
+                  <AppCloseIcon size={11} />
+                </button>
+              </GlassHoverTip>
             )}
           </div>
         )}
@@ -192,35 +200,41 @@ export function PollCardSurface({
           const addedByName = poll.addedBy?.[idx];
 
           return (
-            <button
+            <GlassHoverTip
               key={idx}
-              type="button"
-              disabled={expired}
-              title={
+              disabled={!addedByName}
+              label={
                 addedByName
-                  ? isAr
-                    ? `أضافه ${addedByName}`
-                    : `Added by ${addedByName}`
-                  : undefined
+                  ? hideParticipants
+                    ? isAr
+                      ? "أضافه عضو"
+                      : "Added by a member"
+                    : isAr
+                      ? `أضافه ${addedByName}`
+                      : `Added by ${addedByName}`
+                  : ""
               }
-              onClick={() => onVote?.(idx)}
-              className={`relative w-full overflow-hidden rounded-[13px] px-3 py-2 text-start text-[12px] flex items-center justify-between gap-2.5 transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
-                isWinner
-                  ? "bg-emerald-500/14 text-white font-semibold"
-                  : selected
-                    ? "bg-white/[0.08] text-white font-semibold"
-                    : "bg-white/[0.045] text-primary/90 hover:bg-white/[0.08]"
-              } ${expired ? "cursor-default" : "cursor-pointer"}`}
+              className="block w-full"
             >
-              <span
-                aria-hidden="true"
-                className={`absolute inset-y-0 start-0 pointer-events-none transition-[width] duration-500 ease-[var(--spring-soft)] ${
+              <button
+                type="button"
+                disabled={expired}
+                onClick={() => onVote?.(idx)}
+                className={`relative w-full overflow-hidden rounded-[13px] px-3 py-2 text-start text-[12px] flex items-center justify-between gap-2.5 transition-colors duration-200 shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${
                   isWinner
-                    ? "bg-gradient-to-r rtl:bg-gradient-to-l from-emerald-400/28 to-emerald-500/10"
-                    : "bg-gradient-to-r rtl:bg-gradient-to-l from-violet-500/32 via-purple-500/20 to-fuchsia-500/12"
-                }`}
-                style={{ width: `${pct}%` }}
-              />
+                    ? "bg-emerald-500/14 text-white font-semibold"
+                    : selected
+                      ? "bg-white/[0.08] text-white font-semibold"
+                      : "bg-white/[0.045] text-primary/90 hover:bg-white/[0.08]"
+                } ${expired ? "cursor-default" : "cursor-pointer"}`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute inset-y-0 start-0 pointer-events-none transition-[width] duration-500 ease-[var(--spring-soft)] ${
+                    isWinner ? "ep-poll-bar-winner" : "ep-poll-bar-fill"
+                  }`}
+                  style={{ width: `${pct}%` }}
+                />
 
               <span className="relative z-10 min-w-0 flex items-center gap-2">
                 {selected && (
@@ -233,27 +247,30 @@ export function PollCardSurface({
                     <AppCrownIcon size={10} />
                   </span>
                 )}
-                <span dir="auto" className="truncate">
+                <span dir="auto" className="truncate rtl:text-right">
                   {opt}
                 </span>
               </span>
 
               <span className="relative z-10 flex items-center gap-1.5 shrink-0">
-                {(variant === "chat" || isArchived) && voters.length > 0 && (
-                  <span className="flex -space-x-1">
-                    {voters.slice(0, 3).map((u) => (
-                      <ProfileAvatar
-                        key={u}
-                        avatarId={resolvePeerAvatarId(u, effectiveUsername, avatarId, peerAvatars)}
-                        size={16}
-                        className="ring-1 ring-black/60"
-                      />
-                    ))}
-                  </span>
+                {(variant === "chat" || isArchived) && !hideParticipants && voters.length > 0 && (
+                  <GlassHoverTip label={voters.join(", ")} placement="top">
+                    <span className="flex -space-x-1 rtl:space-x-reverse">
+                      {voters.slice(0, 3).map((u) => (
+                        <ProfileAvatar
+                          key={u}
+                          avatarId={resolvePeerAvatarId(u, effectiveUsername, avatarId, peerAvatars)}
+                          size={16}
+                          className="ring-1 ring-black/60"
+                        />
+                      ))}
+                    </span>
+                  </GlassHoverTip>
                 )}
                 <span className="text-[11px] num font-medium text-white/80">{pct}%</span>
               </span>
             </button>
+            </GlassHoverTip>
           );
         })}
       </div>

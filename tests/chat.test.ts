@@ -370,6 +370,7 @@ async function loadBundledAvatarResolver(): Promise<{
                 export const Fragment = Symbol("Fragment");
                 export const useEffect = noop;
                 export const useLayoutEffect = noop;
+                export const useSyncExternalStore = (_sub, getSnap) => getSnap();
                 export const useState = (v) => [typeof v === "function" ? v() : v, noop];
                 export const useRef = (v) => ({ current: v });
                 export const useMemo = (fn) => fn();
@@ -378,6 +379,8 @@ async function loadBundledAvatarResolver(): Promise<{
                 export const createContext = (v) => ({ Provider: noop, Consumer: noop, _currentValue: v });
                 export const useContext = () => undefined;
                 export const forwardRef = (fn) => fn;
+                export const lazy = () => () => null;
+                export const Suspense = ({ children }) => children;
                 export const memo = (c) => c;
                 export const createPortal = (el) => el;
                 export const createElement = () => null;
@@ -860,4 +863,146 @@ test("Phase 4 (4.1-4.12): idempotent message delivery, delete/edit/reaction race
     store.getState().messages.find((m) => m.id === "remote-old-1")?.text,
     "original",
   );
+});
+
+test("Chat UX fixes: partyTabActive unread/peeks, voice note notifications, Unicode mentions, reply previews, and UI invariants", async () => {
+  setupMockLocalStorage();
+  const { chat, chatStore } = await loadBundledChatModules();
+  const store = chatStore.useChatStore;
+  store.getState().clearChat();
+
+  // When sidebar is open on Friends tab (chatOpen=true, partyTabActive=false),
+  // incoming party messages still increment unreadCount, set unreadSinceId, and push peeks.
+  store.getState().setChatOpen(true);
+  store.getState().setPartyTabActive(false);
+  store.getState().receiveRemoteMessage(
+    {
+      id: "m_friends_tab",
+      sender: "Maya",
+      avatarId: "maya",
+      text: "يلا نبدأ @أحمد!",
+      via: "p2p",
+      timestampMs: 1000,
+    },
+    { allowPeek: true, localUsername: "أحمد" },
+  );
+  let snap = store.getState();
+  assert.equal(snap.unreadCount, 1);
+  assert.equal(snap.unreadSinceId, "m_friends_tab");
+  assert.equal(snap.peeks.length, 1);
+  assert.equal(snap.peeks[0]?.isMention, true);
+
+  // Incoming voice note also notifies when Party tab is not visible
+  store.getState().appendVoiceNoteMessage(
+    {
+      id: "vn_remote_1",
+      sender: "Maya",
+      avatarId: "maya",
+      durationMs: 4200,
+      dataB64: "AAAA",
+      waveform: [30, 50, 70],
+      isSelf: false,
+      via: "p2p",
+      timestampMs: 2000,
+    },
+    { allowPeek: true },
+  );
+  snap = store.getState();
+  assert.equal(snap.unreadCount, 2);
+  assert.equal(snap.peeks.length, 2);
+  assert.equal(snap.peeks[1]?.id, "vn_remote_1");
+
+  // Switching back to Party tab clears unreadCount and peeks while preserving unreadSinceId
+  store.getState().setPartyTabActive(true);
+  snap = store.getState();
+  assert.equal(snap.unreadCount, 0);
+  assert.equal(snap.peeks.length, 0);
+  assert.equal(snap.unreadSinceId, "m_friends_tab");
+
+  // Unicode/Arabic mentions work accurately without substring false positives
+  const arTokens = chat.parseChatTokens("أهلاً @أحمد، جاهز؟");
+  assert.equal(arTokens.some((t) => t.type === "mention" && t.username === "أحمد"), true);
+  assert.equal(chat.textMentionsUsername("أهلاً @أحمد، جاهز؟", "أحمد"), true);
+  assert.equal(chat.textMentionsUsername("مش @أحمدي", "أحمد"), false);
+
+  // Reply previews never return empty for voice notes, captionless photos, or polls
+  const vnPreview = chat.formatChatReplyPreview(
+    { text: "", voiceNote: { id: "v1", durationMs: 5000, dataB64: "AA", waveform: [] } },
+    false,
+  );
+  assert.match(vnPreview, /Voice note/i);
+  const imgPreview = chat.formatChatReplyPreview(
+    {
+      text: "",
+      image: {
+        id: "i1",
+        width: 100,
+        height: 100,
+        byteLen: 500,
+        spoiler: false,
+        revealed: true,
+        status: "ready",
+        objectUrl: null,
+        receivedAtMs: 0,
+        expiresAtMs: null,
+      },
+    },
+    false,
+  );
+  assert.match(imgPreview, /Photo/i);
+  const pollPreview = chat.formatChatReplyPreview(
+    {
+      text: "",
+      pollResult: {
+        id: "p1",
+        question: "Next?",
+        options: ["A", "B"],
+        addedBy: {},
+        creator: "Maya",
+        votes: {},
+        totalVotes: 0,
+        endedAtMs: 0,
+      },
+    },
+    false,
+  );
+  assert.match(pollPreview, /Next\?/);
+
+  // Source invariants across chat components
+  const vnBubbleSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/RoomVoiceNoteBubble.tsx"),
+    "utf8",
+  );
+  assert.equal(vnBubbleSrc.includes("ep-chat-bubble-out"), false);
+  assert.equal(vnBubbleSrc.includes("ep-chat-bubble-in"), false);
+
+  const pollCardSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/PollCardSurface.tsx"),
+    "utf8",
+  );
+  assert.equal(pollCardSrc.includes("hideParticipants"), true);
+  assert.equal(pollCardSrc.includes("rtl:space-x-reverse"), true);
+
+  const chatSidebarSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"),
+    "utf8",
+  );
+  assert.equal(chatSidebarSrc.includes("searchChatHistory"), true);
+  assert.equal(chatSidebarSrc.includes("pendingDelete"), true);
+  assert.equal(chatSidebarSrc.includes("editDraft"), true);
+  assert.equal(chatSidebarSrc.includes("externalLinkConfirm"), true);
+  assert.equal(chatSidebarSrc.includes("sendPartyChatVoiceNote"), true);
+
+  const friendsSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/FriendsDrawer.tsx"),
+    "utf8",
+  );
+  assert.equal(friendsSrc.includes("st.labelAr"), true);
+  assert.equal(friendsSrc.includes("handleSendPendingImage"), true);
+
+  const dmPeekSrc = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/ui/DirectMessagePeekToast.tsx"),
+    "utf8",
+  );
+  assert.equal(dmPeekSrc.includes('rtl:-scale-x-100'), true);
 });

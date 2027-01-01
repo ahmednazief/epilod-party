@@ -242,10 +242,78 @@ test("resolveRatingWindowStart opens 3s before outro, credits chapter, or propor
     source: "peer-outro",
     confirmed: true,
   });
-  // Store receives peer outro hint cleanly
-  m.useRatingStore.getState().receivePeerOutroHint("movie_key_1", 6800, 7180, "HostUser");
+  // Store receives peer outro hint cleanly, keeps confirmed over unconfirmed, and tracks latestRoomOutro
+  m.useRatingStore.getState().receivePeerOutroHint("movie_key_1", 6800, 7180, "HostUser", true);
   assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.startSecs, 6800);
   assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.from, "HostUser");
+  assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.confirmed, true);
+  assert.equal(m.useRatingStore.getState().latestRoomOutro?.key, "movie_key_1");
+
+  // Unconfirmed hint from another peer does NOT overwrite confirmed hint
+  m.useRatingStore.getState().receivePeerOutroHint("movie_key_1", 6750, 0, "GuestUser", false);
+  assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.startSecs, 6800);
+  assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.confirmed, true);
+
+  // Earlier confirmed hint from another peer wins (within 240s)
+  m.useRatingStore.getState().receivePeerOutroHint("movie_key_1", 6740, 7180, "GuestUser", true);
+  assert.equal(m.useRatingStore.getState().peerOutroByKey["movie_key_1"]?.startSecs, 6740);
+
+  // Both peers have confirmed outros -> converge to earlier sane peer outro
+  assert.deepEqual(
+    m.ratingWindow.resolveRatingWindow({
+      detectedOutro: {
+        startSecs: 6820,
+        endSecs: 7180,
+        skipTargetSecs: 7180,
+        source: "audioFingerprint",
+        confidence: 0.9,
+        kind: "outro",
+        label: "Next Episode",
+      },
+      chapters: [],
+      durationSecs: 7200,
+      peerOutroStartSecs: 6780,
+      peerOutroConfirmed: true,
+    }),
+    { startSecs: 6779, source: "peer-outro", confirmed: true },
+  );
+
+  // Unconfirmed peer fallback hint syncs fallback start without marking confirmed
+  assert.deepEqual(
+    m.ratingWindow.resolveRatingWindow({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+      peerOutroStartSecs: 7020,
+      peerOutroConfirmed: false,
+    }),
+    { startSecs: 7019, source: "fallback", confirmed: false },
+  );
+
+  // Continuous fallback curve has no cliff across 2890/2910 or 4490/4510
+  const fb2890 = m.ratingWindow.resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 2890,
+  })!;
+  const fb2910 = m.ratingWindow.resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 2910,
+  })!;
+  assert.ok(Math.abs((2910 - fb2910) - (2890 - fb2890)) <= 2);
+
+  const fb4490 = m.ratingWindow.resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 4490,
+  })!;
+  const fb4510 = m.ratingWindow.resolveRatingWindowStart({
+    detectedOutro: null,
+    chapters: [],
+    durationSecs: 4510,
+  })!;
+  assert.ok(Math.abs((4510 - fb4510) - (4490 - fb4490)) <= 2);
   // Unnamed final scene chapter at 85% does NOT trigger early; falls back to adaptive tail
   assert.equal(
     m.ratingWindow.resolveRatingWindowStart({
@@ -372,4 +440,164 @@ test("My Ratings archive: extractRatingMetadata, humanizeRatingMediaId, update, 
   rs.restorePersonalRating(mediaId, removed!);
   assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.score, 9.5);
   assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.title, "Dune: Part Two");
+});
+
+test("Regression: ESC + reopenForKey never leaks ratings from another movie across rooms", async () => {
+  installMockLocalStorage();
+  const m = await loadRatingModules();
+  const { ratings, useRatingStore } = m;
+
+  // 1. Site-branded / bracketed movie names must produce distinct mediaIds
+  const idFaselA = ratings.buildEpisodeRatingId("FaselHD [Inception] 1080p.mp4", 8880);
+  const idFaselB = ratings.buildEpisodeRatingId("FaselHD [Interstellar] 1080p.mp4", 10140);
+  assert.ok(idFaselA && idFaselB);
+  assert.notEqual(idFaselA, idFaselB);
+
+  const idEgyA = ratings.buildEpisodeRatingId("EgyBest (Movie A).mp4", 6000);
+  const idEgyB = ratings.buildEpisodeRatingId("EgyBest (Movie B).mp4", 6200);
+  assert.ok(idEgyA && idEgyB);
+  assert.notEqual(idEgyA, idEgyB);
+
+  const idVp1 = ratings.buildEpisodeRatingId("videoplayback (1).mp4", 5400);
+  const idVp2 = ratings.buildEpisodeRatingId("videoplayback (2).mp4", 7200);
+  assert.ok(idVp1 && idVp2);
+  assert.notEqual(idVp1, idVp2);
+
+  // Rate Movie A in Room 1
+  const rs = useRatingStore.getState();
+  const keyA = ratings.buildRatingKey("FaselHD [Inception] 1080p.mp4", 8880)!;
+  rs.openForKey(keyA, "Inception", "FaselHD [Inception] 1080p.mp4", 8880);
+  rs.castLocalVote(keyA, "Engy", "luna", 9, "FaselHD [Inception] 1080p.mp4", true, "Inception", 8880);
+
+  // Switch to Room 2 (session reset) and watch Movie B
+  rs.resetSession();
+  const keyB = ratings.buildRatingKey("FaselHD [Interstellar] 1080p.mp4", 10140)!;
+  rs.openForKey(keyB, "Interstellar", "FaselHD [Interstellar] 1080p.mp4", 10140);
+  assert.equal(useRatingStore.getState().myScoreByKey[keyB], undefined);
+
+  // Press ESC before voting, then reopen via right-click
+  rs.close(true);
+  rs.reopenForKey(
+    keyB,
+    "Interstellar",
+    "FaselHD [Interstellar] 1080p.mp4",
+    { username: "Engy", avatarId: "luna" },
+    10140,
+  );
+  assert.equal(useRatingStore.getState().myScoreByKey[keyB], undefined);
+  assert.equal(Object.keys(useRatingStore.getState().votesByKey[keyB] ?? {}).length, 0);
+
+  // 2. Generic filenames ("Stream", "video.mp4", "movie.mp4") are duration-bucketed
+  const genStreamA = ratings.buildEpisodeRatingId("Stream", 5400);
+  const genStreamB = ratings.buildEpisodeRatingId("Stream", 7800);
+  assert.ok(genStreamA && genStreamB);
+  assert.notEqual(genStreamA, genStreamB);
+  assert.equal(ratings.buildEpisodeRatingId("Stream"), null);
+  assert.equal(ratings.buildEpisodeRatingId("video.mp4"), null);
+  assert.equal(ratings.buildEpisodeRatingId("movie.mp4"), null);
+
+  rs.resetSession();
+  const sKeyA = ratings.buildRatingKey("video.mp4", 5400)!;
+  rs.openForKey(sKeyA, "video", "video.mp4", 5400);
+  rs.castLocalVote(sKeyA, "Engy", "luna", 7, "video.mp4", false, "video", 5400);
+
+  rs.resetSession();
+  const sKeyB = ratings.buildRatingKey("video.mp4", 7800)!;
+  rs.openForKey(sKeyB, "video", "video.mp4", 7800);
+  rs.close(true);
+  rs.reopenForKey(sKeyB, "video", "video.mp4", { username: "Engy", avatarId: "luna" }, 7800);
+  assert.equal(useRatingStore.getState().myScoreByKey[sKeyB], undefined);
+  assert.equal(Object.keys(useRatingStore.getState().votesByKey[sKeyB] ?? {}).length, 0);
+
+  // 3. Duration-mismatch guard protects even against an already-collided saved entry
+  const collidedFile = "Collided.Title.mp4";
+  const collidedId = ratings.buildEpisodeRatingId(collidedFile, 5400)!;
+  useRatingStore.getState().replacePersonalRatings({
+    ...useRatingStore.getState().personalByMediaId,
+    [collidedId]: {
+      score: 10,
+      hearted: true,
+      updatedAt: Date.now(),
+      title: "Old Movie",
+      fileName: collidedFile,
+      mediaKind: "movie",
+      durationSecs: 5400,
+    },
+  });
+  const longKey = ratings.buildRatingKey(collidedFile, 7800)!;
+  rs.resetSession();
+  rs.reopenForKey(longKey, "New Movie", collidedFile, { username: "Engy", avatarId: "luna" }, 7800);
+  assert.equal(useRatingStore.getState().myScoreByKey[longKey], undefined);
+  assert.equal(useRatingStore.getState().myHeartByKey[longKey], undefined);
+
+  // 4. Normal titled movies/episodes keep backward-compatible duration-free mediaIds
+  assert.equal(
+    ratings.buildEpisodeRatingId("Frieren.S01E05.1080p.mkv"),
+    ratings.buildEpisodeRatingId("Frieren.S01E05.720p.WEB-DL.mkv", 1440),
+  );
+  assert.equal(
+    ratings.buildEpisodeRatingId("[SubsPlease] Frieren - S01E05 (1080p).mkv"),
+    ratings.buildEpisodeRatingId("Frieren.S01E05.1080p.mkv", 1440),
+  );
+});
+
+test("Ratings toggle-to-cancel: clearing local and peer votes cleans votesByKey, personalByMediaId, and partyByMediaId", async () => {
+  const store = installMockLocalStorage();
+  const m = await loadRatingModules();
+  const { ratings, useRatingStore } = m;
+
+  const fileName = "Andor.S01E10.1080p.mkv";
+  const key = ratings.buildRatingKey(fileName, 2700)!;
+  const mediaId = ratings.buildEpisodeRatingId(fileName, 2700)!;
+
+  // 1. Cast 8 then cancel (0, not hearted) -> removes local, personal, party, and persisted storage entries
+  useRatingStore.getState().openForKey(key, "Andor S01E10", fileName, 2700);
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 8, fileName, false, "Andor S01E10", 2700);
+  assert.equal(useRatingStore.getState().myScoreByKey[key], 8);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.score, 8);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId]?.totalVotes, 1);
+
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 0, fileName, false, "Andor S01E10", 2700);
+  assert.equal(useRatingStore.getState().myScoreByKey[key], undefined);
+  assert.equal(useRatingStore.getState().myHeartByKey[key], undefined);
+  assert.equal(useRatingStore.getState().votesByKey[key], undefined);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId], undefined);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId], undefined);
+  assert.equal(
+    JSON.parse(store.get("epilod.v1.userEpisodeRatings") || "{}")[mediaId],
+    undefined,
+  );
+  assert.equal(
+    JSON.parse(store.get("epilod.v1.partyEpisodeRatings") || "{}")[mediaId],
+    undefined,
+  );
+
+  // 2. Heart + numeric score: cancelling score keeps heart, then removing heart deletes everything
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 8, fileName, true, "Andor S01E10", 2700);
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 0, fileName, true, "Andor S01E10", 2700);
+  assert.equal(useRatingStore.getState().myScoreByKey[key], undefined);
+  assert.equal(useRatingStore.getState().myHeartByKey[key], true);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.score, 0);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId]?.hearted, true);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId], undefined);
+
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 0, fileName, false, "Andor S01E10", 2700);
+  assert.equal(useRatingStore.getState().myHeartByKey[key], undefined);
+  assert.equal(useRatingStore.getState().personalByMediaId[mediaId], undefined);
+  assert.equal(useRatingStore.getState().votesByKey[key], undefined);
+
+  // 3. Multi-voter room: cancelling Ahmed keeps Sara, then Sara cancelling clears party summary
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 8, fileName, false, "Andor S01E10", 2700);
+  useRatingStore.getState().receivePeerVote(key, "Sara", "luna", 6, fileName, false, 2700);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId]?.totalVotes, 2);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId]?.average, 7);
+
+  useRatingStore.getState().castLocalVote(key, "Ahmed", "fox", 0, fileName, false, "Andor S01E10", 2700);
+  assert.equal(Object.keys(useRatingStore.getState().votesByKey[key] ?? {}).length, 1);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId]?.totalVotes, 1);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId]?.average, 6);
+
+  useRatingStore.getState().receivePeerVote(key, "Sara", "luna", 0, fileName, false, 2700);
+  assert.equal(useRatingStore.getState().votesByKey[key], undefined);
+  assert.equal(useRatingStore.getState().partyByMediaId[mediaId], undefined);
 });

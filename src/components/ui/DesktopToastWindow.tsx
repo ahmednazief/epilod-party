@@ -96,6 +96,18 @@ export function DesktopToastWindow() {
   }, []);
 
   useEffect(() => {
+    if (!payload) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void invoke("win_toast_dismiss").catch(() => undefined);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [payload]);
+
+  useEffect(() => {
     if (!payload || hovered) return;
     const id = window.setTimeout(() => {
       void invoke("win_toast_dismiss").catch(() => undefined);
@@ -152,6 +164,9 @@ export function DesktopToastWindow() {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             void invoke("win_toast_click", { inviteId: payload.inviteId }).catch(() => undefined);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            void invoke("win_toast_dismiss").catch(() => undefined);
           }
         }}
         key={payload.seq}
@@ -196,7 +211,7 @@ export function DesktopToastWindow() {
               e.stopPropagation();
               void invoke("win_toast_dismiss").catch(() => undefined);
             }}
-            className="ep-bar-icon-btn h-7 w-7 rounded-full inline-flex items-center justify-center text-white/42 hover:text-white cursor-pointer shrink-0"
+            className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full inline-flex items-center justify-center text-white/42 hover:text-white cursor-pointer shrink-0"
           >
             <AppCloseIcon size={10.5} />
           </button>

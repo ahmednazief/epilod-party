@@ -199,6 +199,7 @@ interface IntroState {
   autoAdvancedOutroKeys: string[];
   skipVotesBySegKey: Record<string, string[]>;
   recordSkipVote: (segKey: string, username: string) => void;
+  removeSkipVote: (segKey: string, username: string) => void;
   clearSkipVotes: () => void;
 
   resetForVideo: (videoPath?: string | null) => void;
@@ -209,6 +210,7 @@ interface IntroState {
   markManualEnd: (endSecs: number) => void;
   clearManualIntro: () => void;
   markAutoSkipped: (segKey: string) => void;
+  dismissIntro: (segKey: string) => void;
   dismissOutro: (outroKey: string) => void;
   markOutroAutoAdvanced: (outroKey: string) => void;
 }
@@ -300,6 +302,13 @@ export const useIntroStore = create<IntroState>((set, get) => ({
         : { autoSkippedKeys: [...s.autoSkippedKeys, segKey] }
     ),
 
+  dismissIntro: (segKey) =>
+    set((s) =>
+      s.dismissedKeys.includes(segKey)
+        ? s
+        : { dismissedKeys: [...s.dismissedKeys, segKey] }
+    ),
+
   dismissOutro: (outroKey) =>
     set((s) =>
       s.dismissedOutroKeys.includes(outroKey)
@@ -330,6 +339,23 @@ export const useIntroStore = create<IntroState>((set, get) => ({
           [segKey]: [...existing, cleanUser],
         },
       };
+    }),
+
+  removeSkipVote: (segKey, username) =>
+    set((s) => {
+      const cleanUser = username.trim().toLowerCase();
+      if (!segKey || !cleanUser) return s;
+      const existing = s.skipVotesBySegKey[segKey];
+      if (!existing || existing.length === 0) return s;
+      const filtered = existing.filter((u) => u.toLowerCase() !== cleanUser);
+      if (filtered.length === existing.length) return s;
+      const next = { ...s.skipVotesBySegKey };
+      if (filtered.length === 0) {
+        delete next[segKey];
+      } else {
+        next[segKey] = filtered;
+      }
+      return { skipVotesBySegKey: next };
     }),
 
   clearSkipVotes: () => set({ skipVotesBySegKey: {} }),

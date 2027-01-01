@@ -812,7 +812,7 @@ struct SharedVoiceRuntime {
     runtime_epoch: Instant,
     far_end_rms_bits: AtomicU32,
     far_end_ref_fifo: Mutex<VecDeque<[f32; VOICE_FRAME_10MS]>>,
-    own_tx_env: Mutex<VecDeque<f32>>,
+    own_tx_env: Mutex<(u64, VecDeque<f32>)>,
     voice_logs: Mutex<VecDeque<String>>,
     test_loopback_tx: Mutex<Option<std::sync::mpsc::SyncSender<Vec<f32>>>>,
     duck: Arc<DuckController>,
@@ -1082,7 +1082,7 @@ impl VoiceController {
             runtime_epoch: Instant::now(),
             far_end_rms_bits: AtomicU32::new(0.0f32.to_bits()),
             far_end_ref_fifo: Mutex::new(VecDeque::with_capacity(16)),
-            own_tx_env: Mutex::new(VecDeque::with_capacity(256)),
+            own_tx_env: Mutex::new((0, VecDeque::with_capacity(256))),
             voice_logs: Mutex::new(VecDeque::with_capacity(200)),
             test_loopback_tx: Mutex::new(None),
             duck,
@@ -2444,6 +2444,81 @@ fn open_input_stream(
     })
 }
 
+fn build_cpal_loopback_stream<E>(
+    dev: &cpal::Device,
+    stream_cfg: &cpal::StreamConfig,
+    fmt: cpal::SampleFormat,
+    channels: usize,
+    err_cb: E,
+) -> Option<(cpal::Stream, ringbuf::HeapCons<f32>)>
+where
+    E: FnMut(cpal::StreamError) + Send + 'static,
+{
+    let rb = HeapRb::<f32>::new(VOICE_SAMPLE_RATE);
+    let (mut prod, cons) = rb.split();
+    let stream = match fmt {
+        cpal::SampleFormat::F32 => dev
+            .build_input_stream(
+                stream_cfg,
+                move |data: &[f32], _| {
+                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| s);
+                },
+                err_cb,
+                None,
+            )
+            .ok()?,
+        cpal::SampleFormat::I16 => dev
+            .build_input_stream(
+                stream_cfg,
+                move |data: &[i16], _| {
+                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| (s as f32) / 32768.0);
+                },
+                err_cb,
+                None,
+            )
+            .ok()?,
+        cpal::SampleFormat::U16 => dev
+            .build_input_stream(
+                stream_cfg,
+                move |data: &[u16], _| {
+                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| {
+                        ((s as f32) - 32768.0) / 32768.0
+                    });
+                },
+                err_cb,
+                None,
+            )
+            .ok()?,
+        cpal::SampleFormat::I32 => dev
+            .build_input_stream(
+                stream_cfg,
+                move |data: &[i32], _| {
+                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| {
+                        (s as f32) / 2_147_483_648.0
+                    });
+                },
+                err_cb,
+                None,
+            )
+            .ok()?,
+        _ => return None,
+    };
+    Some((stream, cons))
+}
+
+/// Pops exactly one contiguous 10 ms frame only when a full 480-sample frame is available.
+/// Leaves partial samples untouched so AEC3 never receives zero-padded phase holes.
+fn pop_contiguous_frame_10ms(fifo: &mut VecDeque<f32>) -> Option<[f32; VOICE_FRAME_10MS]> {
+    if fifo.len() < VOICE_FRAME_10MS {
+        return None;
+    }
+    let mut frame = [0.0f32; VOICE_FRAME_10MS];
+    for dst in &mut frame {
+        *dst = fifo.pop_front().unwrap_or(0.0);
+    }
+    Some(frame)
+}
+
 /// Captures system render loopback (movie audio + peer voices) for echo guard & WebRTC AEC3.
 fn open_loopback_stream(
     selected_output: &str,
@@ -2463,61 +2538,20 @@ fn open_loopback_stream(
     let sample_rate = def_cfg.sample_rate().0;
     let channels = def_cfg.channels().max(1) as usize;
     let fmt = def_cfg.sample_format();
-    let stream_cfg = def_cfg.config();
+    let default_stream_cfg = def_cfg.config();
+    let low_latency_cfg = low_latency_stream_config(&def_cfg, 10);
 
-    let rb = HeapRb::<f32>::new(VOICE_SAMPLE_RATE);
-    let (mut prod, cons) = rb.split();
     let err_cb = move |_err| {
         err_flag.store(true, Ordering::Release);
     };
 
-    let stream = match fmt {
-        cpal::SampleFormat::F32 => dev
-            .build_input_stream(
-                &stream_cfg,
-                move |data: &[f32], _| {
-                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| s);
-                },
-                err_cb,
-                None,
-            )
-            .ok()?,
-        cpal::SampleFormat::I16 => dev
-            .build_input_stream(
-                &stream_cfg,
-                move |data: &[i16], _| {
-                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| (s as f32) / 32768.0);
-                },
-                err_cb,
-                None,
-            )
-            .ok()?,
-        cpal::SampleFormat::U16 => dev
-            .build_input_stream(
-                &stream_cfg,
-                move |data: &[u16], _| {
-                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| {
-                        ((s as f32) - 32768.0) / 32768.0
-                    });
-                },
-                err_cb,
-                None,
-            )
-            .ok()?,
-        cpal::SampleFormat::I32 => dev
-            .build_input_stream(
-                &stream_cfg,
-                move |data: &[i32], _| {
-                    push_pcm_to_mono_rb(data, channels, &mut prod, |s| {
-                        (s as f32) / 2_147_483_648.0
-                    });
-                },
-                err_cb,
-                None,
-            )
-            .ok()?,
-        _ => return None,
-    };
+    let (stream, cons) = if let Some(ref ll_cfg) = low_latency_cfg {
+        build_cpal_loopback_stream(&dev, ll_cfg, fmt, channels, err_cb.clone()).or_else(|| {
+            build_cpal_loopback_stream(&dev, &default_stream_cfg, fmt, channels, err_cb)
+        })
+    } else {
+        build_cpal_loopback_stream(&dev, &default_stream_cfg, fmt, channels, err_cb)
+    }?;
 
     stream.play().ok()?;
     Some((stream, cons, sample_rate))
@@ -3102,7 +3136,8 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
     let mut lb_resampler: Option<VoiceResamplerState> = None;
     let mut lb_raw_accum: Vec<f32> = Vec::with_capacity(4096);
     let mut lb_mono_48k_fifo: VecDeque<f32> = VecDeque::with_capacity(4096);
-    let mut loopback_attempted = false;
+    let mut last_loopback_attempt: Option<Instant> = None;
+    let mut loopback_retry_count: u8 = 0;
 
     let mut frame_10ms = [0.0f32; VOICE_FRAME_10MS];
     let mut aec_out = [0.0f32; VOICE_FRAME_10MS];
@@ -3229,18 +3264,25 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
             || lb_err_flag.swap(false, Ordering::AcqRel)
         {
             active_loopback = None;
-            loopback_attempted = false;
+            last_loopback_attempt = None;
+            loopback_retry_count = 0;
             lb_resampler = None;
             lb_raw_accum.clear();
             lb_mono_48k_fifo.clear();
             webrtc_aec3.reset();
         }
 
-        if active_loopback.is_none() && !loopback_attempted {
-            loopback_attempted = true;
+        if active_loopback.is_none()
+            && !shared.active_output_is_bt.load(Ordering::Relaxed)
+            && loopback_retry_count < 3
+            && last_loopback_attempt.is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+        {
+            last_loopback_attempt = Some(Instant::now());
+            loopback_retry_count = loopback_retry_count.saturating_add(1);
             if let Some((lb_stream, lb_cons, lb_rate)) =
                 open_loopback_stream(&cfg.output_device, Arc::clone(&lb_err_flag))
             {
+                loopback_retry_count = 0;
                 lb_resampler = build_mono_48k_resampler(lb_rate);
                 active_loopback = Some((lb_stream, lb_cons, lb_rate));
             }
@@ -3331,8 +3373,28 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
                 &mut lb_resampler,
                 &mut lb_mono_48k_fifo,
             );
-            // Keep render loopback latency tightly bounded in whole 10 ms frames so FFT phase stays aligned
-            while lb_mono_48k_fifo.len() > VOICE_FRAME_10MS * 6 {
+            // If mic has a frame ready but loopback is phase-offset slightly, wait up to 4 ms for it.
+            if mono_48k_fifo.len() >= VOICE_FRAME_10MS
+                && mono_48k_fifo.len() < VOICE_FRAME_10MS * 3
+                && lb_mono_48k_fifo.len() < VOICE_FRAME_10MS
+                && lb_empty_ticks == 0
+            {
+                for _ in 0..2 {
+                    sleeper.sleep(Duration::from_millis(2));
+                    drain_mono_stream_to_48k(
+                        lb_cons,
+                        &mut lb_raw_accum,
+                        &mut lb_resampler,
+                        &mut lb_mono_48k_fifo,
+                    );
+                    if lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS {
+                        break;
+                    }
+                }
+            }
+            // Keep render loopback latency tightly bounded relative to mic FIFO in whole 10 ms frames.
+            let max_lb = mono_48k_fifo.len().max(VOICE_FRAME_10MS) + VOICE_FRAME_10MS * 4;
+            while lb_mono_48k_fifo.len() > max_lb {
                 lb_mono_48k_fifo.drain(..VOICE_FRAME_10MS);
             }
         }
@@ -3341,6 +3403,16 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
         while mono_48k_fifo.len() >= VOICE_FRAME_10MS {
             processed_any = true;
             let t_dsp0 = Instant::now();
+            if let Some((_, ref mut lb_cons, _)) = active_loopback {
+                if lb_mono_48k_fifo.len() < VOICE_FRAME_10MS {
+                    drain_mono_stream_to_48k(
+                        lb_cons,
+                        &mut lb_raw_accum,
+                        &mut lb_resampler,
+                        &mut lb_mono_48k_fifo,
+                    );
+                }
+            }
             for s in &mut frame_10ms {
                 *s = mono_48k_fifo.pop_front().unwrap_or(0.0);
             }
@@ -3359,16 +3431,12 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
 
             let is_aura = cfg.engine_mode == VoiceEngineModeWire::Aura;
             // Feed playback far-end reference: prefer system WASAPI render loopback (covers mpv movie + voice).
-            // During brief (<40 ms) WASAPI loopback callback jitter, hold steady with partial/zero padding
-            // instead of jumping mid-stream to peer-only far_end_ref_fifo (which lacks movie audio).
+            // Never pop/zero-pad partial loopback frames (preserves FFT phase coherence), and tolerate up to
+            // 150 ms of loopback callback jitter before falling back to peer-only far_end_ref_fifo.
             let mut popped_peer_ref = None;
-            let far_frame =
-                if active_loopback.is_some() && lb_mono_48k_fifo.len() >= VOICE_FRAME_10MS {
+            let far_frame = if active_loopback.is_some() {
+                if let Some(f) = pop_contiguous_frame_10ms(&mut lb_mono_48k_fifo) {
                     lb_empty_ticks = 0;
-                    let mut f = [0.0f32; VOICE_FRAME_10MS];
-                    for dst in &mut f {
-                        *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
-                    }
                     // Keep peer FIFO drained in lockstep while loopback is live so fallback stays fresh.
                     let _ = shared
                         .far_end_ref_fifo
@@ -3376,22 +3444,14 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
                         .unwrap_or_else(|e| e.into_inner())
                         .pop_front();
                     Some(f)
-                } else if active_loopback.is_some() && lb_empty_ticks < 4 {
+                } else if lb_empty_ticks < 15 {
                     lb_empty_ticks = lb_empty_ticks.saturating_add(1);
                     let _ = shared
                         .far_end_ref_fifo
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .pop_front();
-                    if !lb_mono_48k_fifo.is_empty() {
-                        let mut f = [0.0f32; VOICE_FRAME_10MS];
-                        for dst in &mut f {
-                            *dst = lb_mono_48k_fifo.pop_front().unwrap_or(0.0);
-                        }
-                        Some(f)
-                    } else {
-                        Some([0.0f32; VOICE_FRAME_10MS])
-                    }
+                    Some([0.0f32; VOICE_FRAME_10MS])
                 } else {
                     lb_empty_ticks = lb_empty_ticks.saturating_add(1);
                     popped_peer_ref = shared
@@ -3400,7 +3460,16 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
                         .unwrap_or_else(|e| e.into_inner())
                         .pop_front();
                     popped_peer_ref
-                };
+                }
+            } else {
+                lb_empty_ticks = lb_empty_ticks.saturating_add(1);
+                popped_peer_ref = shared
+                    .far_end_ref_fifo
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front();
+                popped_peer_ref
+            };
             let _ = (lb_empty_ticks, popped_peer_ref);
             let far_rms = if let Some(ref f) = far_frame {
                 (f.iter().map(|s| s * s).sum::<f32>() / VOICE_FRAME_10MS as f32).sqrt()
@@ -3430,24 +3499,24 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
                 shared.emit_status_snapshot();
             }
 
-            if !out_is_headphone && (show_speaker_leak || far_rms > 0.0025) {
-                speaker_echo_hold_ticks = 150; // 1.5 s hangover while speaker playback is active
+            if show_speaker_leak {
+                speaker_echo_hold_ticks = 500; // 5.0 s hangover once speaker leak is confirmed
             } else {
                 speaker_echo_hold_ticks = speaker_echo_hold_ticks.saturating_sub(1);
             }
 
-            // Always-on WebRTC AEC3 cancels faint headphone earcup bleed and short bursts;
-            // on open speakers engage neural residual suppression continuously while playback is active
-            // (with 1.5 s hangover) instead of dropping out when RMS correlation fluctuates.
+            // Always-on WebRTC AEC3 cancels faint headphone earcup bleed and short bursts without
+            // resetting on leak flicker; on confirmed speaker leak, cascade delay-aligned DEC neural RES.
             let use_aec = cfg.aec_enabled || cfg.echo_guard_enabled;
             if use_aec {
                 let lag_frames = echo_detector.best_lag_frames();
-                if lag_frames > 0 {
+                if lag_frames > 0 && (detected_leak || echo_detector.peak_correlation() >= 0.65) {
                     webrtc_aec3.set_delay_ms((lag_frames as i32) * 10);
                 }
-                webrtc_aec3.set_headphone_mode(out_is_headphone && !detected_leak);
+                webrtc_aec3.set_headphone_mode(out_is_headphone);
                 let engage_neural_res = is_aura
-                    && (show_speaker_leak || (!out_is_headphone && speaker_echo_hold_ticks > 0));
+                    && !out_is_headphone
+                    && (show_speaker_leak || speaker_echo_hold_ticks > 0);
                 webrtc_aec3.set_neural_res_active(engage_neural_res);
                 let ref_opt = far_frame.as_ref();
                 webrtc_aec3.process_10ms(&frame_10ms, ref_opt, &mut aec_out);
@@ -3742,11 +3811,12 @@ fn run_dsp_tx_thread(shared: Arc<SharedVoiceRuntime>, stop: Arc<AtomicBool>) {
                 } else {
                     0.0
                 };
-                let mut q = shared.own_tx_env.lock().unwrap_or_else(|e| e.into_inner());
-                if q.len() >= 256 {
-                    q.pop_front();
+                let mut g = shared.own_tx_env.lock().unwrap_or_else(|e| e.into_inner());
+                g.0 = g.0.wrapping_add(1);
+                if g.1.len() >= 256 {
+                    g.1.pop_front();
                 }
-                q.push_back(env);
+                g.1.push_back(env);
             }
             for frame in gate_out.iter().take(out_cnt) {
                 encode_accum.extend_from_slice(frame);
@@ -4378,10 +4448,12 @@ fn run_mix_rx_thread(
         let mut neural_used_this_tick: usize = 0;
         let is_aura = cfg.engine_mode == VoiceEngineModeWire::Aura;
         let total_peers = peers.len().max(1);
+        let mut own_tx_tick: u64 = 0;
         own_env_buf.clear();
         if !peers.is_empty() && !deafened {
             let env_guard = shared.own_tx_env.lock().unwrap_or_else(|e| e.into_inner());
-            own_env_buf.extend(env_guard.iter().copied());
+            own_tx_tick = env_guard.0;
+            own_env_buf.extend(env_guard.1.iter().copied());
         }
         round_robin_peer_keys(&mut peer_keys_order, &peers, neural_rr_cursor);
         if !peer_keys_order.is_empty() {
@@ -4424,7 +4496,9 @@ fn run_mix_rx_thread(
 
             if has_audio && !peer_muted && !deafened {
                 // Remove our own voice coming back from this peer's speakers (works regardless of their app version).
-                state.echo_sup.process_20ms(&own_env_buf, &mut decoded_buf);
+                state
+                    .echo_sup
+                    .process_20ms_at_tick(&own_env_buf, own_tx_tick, &mut decoded_buf);
                 if is_aura && cfg.noise_mode != NoiseModeWire::Off {
                     let gap_discontinuity = !is_plc_only
                         && state
@@ -4488,6 +4562,8 @@ fn run_mix_rx_thread(
                         state.is_speaking = true;
                     }
                 }
+            } else if !peer_muted && !deafened {
+                state.echo_sup.on_silence_at_tick(&own_env_buf, own_tx_tick);
             }
             if peer_muted || deafened {
                 state.rx_floor.reset();
@@ -4651,7 +4727,7 @@ fn run_mix_rx_thread(
                     .far_end_ref_fifo
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                while q.len() >= 6 {
+                while q.len() >= 8 {
                     q.pop_front();
                 }
                 q.push_back(f0);
@@ -4697,7 +4773,7 @@ fn run_mix_rx_thread(
                 .far_end_ref_fifo
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            while q.len() >= 6 {
+            while q.len() >= 8 {
                 q.pop_front();
             }
             q.push_back([0.0f32; VOICE_FRAME_10MS]);
@@ -5897,5 +5973,19 @@ mod tests {
             .shared
             .loopback_device_dirty
             .swap(false, Ordering::AcqRel));
+    }
+
+    #[test]
+    fn pop_contiguous_frame_10ms_preserves_partial_samples_without_zero_holes() {
+        let mut fifo: VecDeque<f32> = (0..300).map(|i| i as f32).collect();
+        assert!(pop_contiguous_frame_10ms(&mut fifo).is_none());
+        assert_eq!(fifo.len(), 300);
+
+        fifo.extend((300..500).map(|i| i as f32));
+        let frame = pop_contiguous_frame_10ms(&mut fifo).expect("full 480-sample frame expected");
+        assert_eq!(frame[0], 0.0);
+        assert_eq!(frame[VOICE_FRAME_10MS - 1], 479.0);
+        assert_eq!(fifo.len(), 20);
+        assert_eq!(fifo.front().copied(), Some(480.0));
     }
 }

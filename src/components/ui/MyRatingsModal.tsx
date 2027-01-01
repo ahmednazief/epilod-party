@@ -8,7 +8,7 @@ import {
 } from "../../lib/mediaPoster";
 import { fetchShowOfficialRatings, getCachedShowRatings } from "../../lib/officialRatings";
 import { formatRatingScore, getRatingScorePalette } from "../../lib/ratings";
-import { playSoundCue } from "../../lib/soundEffects";
+import { playRatingScoreSound, playRatingScrubTick, playSoundCue } from "../../lib/soundEffects";
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useNotificationStore } from "../../store/useNotificationStore";
@@ -20,6 +20,7 @@ import {
 } from "../../store/useRatingStore";
 import { AnimatedCollapse } from "./AnimatedCollapse";
 import { useI18n, formatLocaleDate, type TranslationKey } from "../../i18n";
+import { formatPlural } from "../../i18n/plural";
 import { LtrToken } from "./LtrToken";
 import {
   AppCheckIcon,
@@ -108,7 +109,7 @@ function RatingsSortMenu({
         aria-label={locale === "ar" ? "ترتيب التقييمات" : "Sort ratings"}
         onClick={() => setOpen((o) => !o)}
         style={pillWidth ? { width: `${pillWidth}px` } : undefined}
-        className={`ep-press h-9 px-3.5 rounded-xl overflow-hidden inline-flex items-center justify-center text-[12px] font-medium shrink-0 cursor-pointer transition-[transform,width,background-color,box-shadow,color] duration-[220ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+        className={`ep-press h-9 px-3.5 rounded-xl overflow-hidden inline-flex items-center justify-center text-[12px] font-medium shrink-0 cursor-pointer ${
           open
             ? "bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)]"
             : "bg-white/[0.06] hover:bg-white/[0.09] text-white/75 hover:text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)]"
@@ -188,12 +189,27 @@ function resolveEpisodeDisplayLabel(
 
 function formatRatedCountLabel(count: number, locale: string): string {
   if (locale === "ar") {
-    if (count === 1) return "تقييم واحد";
-    if (count === 2) return "تقييمان";
-    if (count >= 3 && count <= 10) return `${count} تقييمات`;
-    return `${count} تقييم`;
+    return formatPlural("ar", count, {
+      zero: "لا توجد تقييمات",
+      one: "تقييم واحد",
+      two: "تقييمان",
+      few: "{count} تقييمات",
+      many: "{count} تقييماً",
+      other: "{count} تقييم",
+    });
   }
+  if (count === 0) return "No ratings yet";
   return count === 1 ? "1 rated" : `${count} rated`;
+}
+
+function normalizeSearchText(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670]/g, "")
+    .replace(/[أإآ]/g, "ا")
+    .replace(/ة/g, "ه")
+    .replace(/ى/g, "ي")
+    .trim();
 }
 
 interface ResolvedRatingItem {
@@ -410,13 +426,15 @@ const MovieRatingRow = memo(function MovieRatingRow({
           <PosterThumb url={posterUrl} title={item.displayTitle} />
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[13.5px] font-semibold text-white truncate">
+              <span dir="auto" className="text-[13.5px] font-semibold text-white truncate rtl:text-right">
                 {item.displayTitle}
               </span>
               {item.entry.hearted && (
-                <span className="text-rose-400 shrink-0" title={t("ratings.love")}>
-                  <HeartIcon filled size={11} />
-                </span>
+                <GlassHoverTip label={t("ratings.love")} className="inline-flex items-center shrink-0">
+                  <span className="text-rose-400 shrink-0">
+                    <HeartIcon filled size={11} />
+                  </span>
+                </GlassHoverTip>
               )}
             </div>
             <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-white/45">
@@ -501,7 +519,7 @@ const SeriesRatingGroup = memo(function SeriesRatingGroup({
           <PosterThumb url={posterUrl} title={entry.seriesTitle} />
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span className="text-[14px] font-semibold text-white truncate tracking-[-0.01em]">
+              <span dir="auto" className="text-[14px] font-semibold text-white truncate tracking-[-0.01em] rtl:text-right">
                 {entry.seriesTitle}
               </span>
               {entry.lovedCount > 0 && (
@@ -590,7 +608,7 @@ const SeriesRatingGroup = memo(function SeriesRatingGroup({
                         className="ep-glass-shimmer inline-block w-24 h-3 rounded bg-white/[0.06]"
                       />
                     ) : (
-                      <span className="text-[12.5px] text-white/85 truncate">
+                      <span dir="auto" className="text-[12.5px] text-white/85 truncate rtl:text-right">
                         {epInfo.label}
                       </span>
                     )}
@@ -633,9 +651,21 @@ function InlineRatingEditor({
   const [hoverScore, setHoverScore] = useState<number | null>(null);
   const [morphing, setMorphing] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+  }, [item.mediaId]);
+
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const timer = window.setTimeout(() => setConfirmDelete(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmDelete]);
   const btnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
   const scrubbingRef = useRef(false);
   const scrubScoreRef = useRef<number | null>(null);
+  const scrubStartScoreRef = useRef<number | null>(null);
+  const scrubMovedRef = useRef(false);
   const prevScoreRef = useRef<number | null>(currentScore);
   const [indicator, setIndicator] = useState<{ left: number; width: number }>({
     left: 0,
@@ -697,19 +727,60 @@ function InlineRatingEditor({
   }, []);
 
   const commitScore = useCallback(
-    (score: number) => {
+    (score: number, allowToggleOff = true) => {
+      if (allowToggleOff && currentScore !== null && currentScore === score) {
+        const p = usePlayerStore.getState();
+        playRatingScoreSound(0, { moviePlaying: p.loaded && !p.paused, kind: "cancel" });
+        if (item.entry.hearted) {
+          updatePersonalRating(item.mediaId, { score: 0 });
+        } else {
+          const removed = deletePersonalRating(item.mediaId);
+          if (removed) {
+            pushNote(
+              "info",
+              isAr
+                ? `تم حذف تقييم ${item.displayTitle}`
+                : `Removed rating for ${item.displayTitle}`,
+              5000,
+              "rating-removed",
+              {
+                label: isAr ? "تراجع" : "Undo",
+                onClick: () => {
+                  restorePersonalRating(item.mediaId, removed);
+                },
+              },
+            );
+          }
+          onDone();
+        }
+        return;
+      }
       updatePersonalRating(item.mediaId, { score });
       const p = usePlayerStore.getState();
-      playSoundCue("ratingSubmitted", { moviePlaying: p.loaded && !p.paused });
+      playRatingScoreSound(score, { moviePlaying: p.loaded && !p.paused, kind: "score" });
     },
-    [item.mediaId, updatePersonalRating],
+    [
+      currentScore,
+      deletePersonalRating,
+      isAr,
+      item.displayTitle,
+      item.entry.hearted,
+      item.mediaId,
+      onDone,
+      pushNote,
+      restorePersonalRating,
+      updatePersonalRating,
+    ],
   );
 
   const handleToggleHeart = () => {
     const next = !item.entry.hearted;
     updatePersonalRating(item.mediaId, { hearted: next });
     const p = usePlayerStore.getState();
-    playSoundCue("pillHoverTick", { moviePlaying: p.loaded && !p.paused });
+    playRatingScoreSound(item.entry.score ?? 0, {
+      moviePlaying: p.loaded && !p.paused,
+      kind: next ? "heart" : "cancel",
+    });
   };
 
   const handleDelete = () => {
@@ -772,7 +843,9 @@ function InlineRatingEditor({
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           scrubbingRef.current = true;
+          scrubMovedRef.current = false;
           const hit = resolveScoreFromClientX(e.clientX);
+          scrubStartScoreRef.current = hit;
           if (hit !== null) {
             scrubScoreRef.current = hit;
             setHoverScore(hit);
@@ -787,6 +860,13 @@ function InlineRatingEditor({
           if (!scrubbingRef.current) return;
           const hit = resolveScoreFromClientX(e.clientX);
           if (hit !== null) {
+            if (scrubScoreRef.current !== hit) {
+              const p = usePlayerStore.getState();
+              playRatingScrubTick(hit, { moviePlaying: p.loaded && !p.paused });
+            }
+            if (scrubStartScoreRef.current !== null && hit !== scrubStartScoreRef.current) {
+              scrubMovedRef.current = true;
+            }
             scrubScoreRef.current = hit;
             setHoverScore(hit);
           }
@@ -795,7 +875,10 @@ function InlineRatingEditor({
           if (!scrubbingRef.current) return;
           scrubbingRef.current = false;
           const hit = resolveScoreFromClientX(e.clientX) ?? scrubScoreRef.current;
+          const wasMoved = scrubMovedRef.current;
           scrubScoreRef.current = null;
+          scrubStartScoreRef.current = null;
+          scrubMovedRef.current = false;
           try {
             if (e.currentTarget.hasPointerCapture(e.pointerId)) {
               e.currentTarget.releasePointerCapture(e.pointerId);
@@ -804,12 +887,14 @@ function InlineRatingEditor({
             // ignore
           }
           if (hit !== null) {
-            commitScore(hit);
+            commitScore(hit, !wasMoved);
           }
         }}
         onPointerCancel={() => {
           scrubbingRef.current = false;
           scrubScoreRef.current = null;
+          scrubStartScoreRef.current = null;
+          scrubMovedRef.current = false;
         }}
         className="bg-black/35 relative flex w-full items-center gap-0.5 p-[3px] rounded-xl select-none touch-none"
       >
@@ -967,12 +1052,16 @@ export function MyRatingsModal({
           setEditingMediaId(null);
           return;
         }
+        if (query.trim().length > 0) {
+          setQuery("");
+          return;
+        }
         onClose();
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, editingMediaId, onClose]);
+  }, [open, editingMediaId, query, onClose]);
 
   const resolvedItems = useMemo<ResolvedRatingItem[]>(() => {
     return Object.entries(personalByMediaId).map(([mediaId, entry]) => {
@@ -1017,13 +1106,13 @@ export function MyRatingsModal({
   }, [resolvedItems]);
 
   const displayEntries = useMemo<DisplayEntry[]>(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeSearchText(query);
     const filtered = resolvedItems.filter((it) => {
       if (filter === "loved" && !it.entry.hearted) return false;
       if (filter === "series" && it.mediaKind !== "episode") return false;
       if (filter === "movies" && it.mediaKind !== "movie") return false;
       if (q) {
-        const hay = `${it.displayTitle} ${it.seriesTitle ?? ""} ${it.entry.fileName ?? ""}`.toLowerCase();
+        const hay = normalizeSearchText(`${it.displayTitle} ${it.seriesTitle ?? ""} ${it.entry.fileName ?? ""}`);
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1153,14 +1242,16 @@ export function MyRatingsModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t("common.close")}
-            className="ep-press w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-white/60 hover:text-white cursor-pointer shrink-0"
-          >
-            <AppCloseIcon size={13} />
-          </button>
+          <GlassHoverTip label={t("common.close")}>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t("common.close")}
+              className="ep-press w-8 h-8 rounded-full bg-white/[0.05] hover:bg-white/[0.11] flex items-center justify-center text-white/60 hover:text-white cursor-pointer shrink-0"
+            >
+              <AppCloseIcon size={13} />
+            </button>
+          </GlassHoverTip>
         </div>
 
         {/* Always-Visible Native Epilod Search + Sort Row */}
@@ -1179,14 +1270,16 @@ export function MyRatingsModal({
               className="w-full h-9 ps-9 pe-8 rounded-xl bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] text-[12.5px] text-white placeholder:text-white/38 focus:outline-none transition-[background-color,box-shadow] duration-150"
             />
             {query && (
-              <button
-                type="button"
-                onClick={() => setQuery("")}
-                aria-label={locale === "ar" ? "مسح البحث" : "Clear search"}
-                className="absolute end-2 top-1/2 -translate-y-1/2 w-5 h-5 rounded-full flex items-center justify-center text-white/45 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
-              >
-                <AppCloseIcon size={10} />
-              </button>
+              <GlassHoverTip label={locale === "ar" ? "مسح البحث" : "Clear search"} className="absolute end-2 top-1/2 -translate-y-1/2 inline-flex">
+                <button
+                  type="button"
+                  onClick={() => setQuery("")}
+                  aria-label={locale === "ar" ? "مسح البحث" : "Clear search"}
+                  className="w-5 h-5 rounded-full flex items-center justify-center text-white/45 hover:text-white hover:bg-white/10 cursor-pointer transition-colors"
+                >
+                  <AppCloseIcon size={10} />
+                </button>
+              </GlassHoverTip>
             )}
           </div>
 

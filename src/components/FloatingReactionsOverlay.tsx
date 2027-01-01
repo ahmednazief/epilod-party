@@ -50,7 +50,8 @@ const UI_FONT =
 
 function truncateSenderLabel(raw: string): string {
   const clean = raw.trim() || (getLocale() === "ar" ? "مشاهد" : "Viewer");
-  return clean.length > 10 ? `${clean.slice(0, 9)}…` : clean;
+  const chars = Array.from(clean);
+  return chars.length > 10 ? `${chars.slice(0, 9).join("")}…` : clean;
 }
 
 function springPopScale(t: number): number {
@@ -104,6 +105,7 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
   const avatarBitmapCacheRef = useRef<Map<AvatarId, HTMLCanvasElement>>(new Map());
   const emojiBitmapCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
   const badgeBitmapCacheRef = useRef<Map<string, HTMLCanvasElement>>(new Map());
+  const measureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const laneCursorRef = useRef(0);
 
   const configRef = useRef({
@@ -246,7 +248,9 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
       const gap = 5;
       const shadowPad = 10;
 
-      const measureCanvas = document.createElement("canvas");
+      const measureCanvas =
+        measureCanvasRef.current ??
+        (measureCanvasRef.current = document.createElement("canvas"));
       const mctx = measureCanvas.getContext("2d");
       let textW = 34;
       if (mctx) {
@@ -335,6 +339,7 @@ export const FloatingReactionsOverlay = memo(function FloatingReactionsOverlay({
         // Sender display name
         octx.font = `600 10.5px ${UI_FONT}`;
         octx.fillStyle = "rgba(248, 250, 252, 0.96)";
+        octx.direction = /[\u0600-\u06FF]/.test(label) ? "rtl" : "ltr";
         octx.textAlign = "left";
         octx.textBaseline = "middle";
         octx.fillText(label, avX + avatarSize + gap, py + pillH / 2 + 0.5);

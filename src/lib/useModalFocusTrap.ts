@@ -1,4 +1,32 @@
-import { useEffect, type RefObject } from "react";
+import { useEffect, useSyncExternalStore, type RefObject } from "react";
+
+let activeModalTrapCount = 0;
+const trapListeners = new Set<() => void>();
+
+function notifyTrapListeners(): void {
+  for (const listener of trapListeners) {
+    listener();
+  }
+}
+
+function subscribeTrapCount(listener: () => void): () => void {
+  trapListeners.add(listener);
+  return () => {
+    trapListeners.delete(listener);
+  };
+}
+
+function getHasActiveModalTrap(): boolean {
+  return activeModalTrapCount > 0;
+}
+
+/**
+ * Reactive hook that reports whether any modal using `useModalFocusTrap` is
+ * currently active (e.g. QuickSwitcher, BugReport, Settings, WatchSquads, etc.).
+ */
+export function useHasActiveModalTrap(): boolean {
+  return useSyncExternalStore(subscribeTrapCount, getHasActiveModalTrap, () => false);
+}
 
 const FOCUSABLE_SELECTOR = [
   "a[href]",
@@ -26,6 +54,8 @@ export function useModalFocusTrap(
 ): void {
   useEffect(() => {
     if (!active) return;
+    activeModalTrapCount += 1;
+    notifyTrapListeners();
     const prevFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
@@ -77,6 +107,8 @@ export function useModalFocusTrap(
       if (prevFocused && prevFocused.isConnected) {
         prevFocused.focus({ preventScroll: true });
       }
+      activeModalTrapCount = Math.max(0, activeModalTrapCount - 1);
+      notifyTrapListeners();
     };
   }, [active, containerRef]);
 }

@@ -316,7 +316,7 @@ test("Shortcuts, UI components, WatchRoom, and Rust IPC wire Smart Skip Intro cl
   assert.match(overlaySrc, /PlayerSkipIntroIcon/);
   assert.match(overlaySrc, /max-w-\[1140px\]/);
   assert.doesNotMatch(overlaySrc, /transition-(colors|all|transform)/);
-  assert.doesNotMatch(overlaySrc, /ep-glass-primary-pill|ep-glass-capsule|AppCloseIcon|Cancel|violet/);
+  assert.doesNotMatch(overlaySrc, /ep-glass-primary-pill|ep-glass-capsule|violet/);
 
   const settingsSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/components/SettingsModal.tsx"),

@@ -1771,7 +1771,7 @@ export function CustomAvatarSvgContent({
         )}
         {/* Clean neutral studio mannequin background */}
         <rect width="64" height="64" fill="#171525" />
-        <circle cx="48" cy="16" r="17" fill="#6D28D9" opacity="0.18" />
+        <circle cx="32" cy="30" r="24" fill="#8B5CF6" opacity="0.10" />
 
         {/* Optional hair / ghost hair silhouette */}
         {showHairFull && (

@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { FALLBACK_APP_VERSION } from "./appVersion";
 import { isDesktop } from "./bridge";
 import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
 import { useAppStore } from "../store/useAppStore";
@@ -9,8 +10,8 @@ import { useVoiceStore } from "../store/useVoiceStore";
 export const OPEN_BUG_REPORT_EVENT = "epilod:open-bug-report";
 
 const WATCHER_IDENTITY_KEY = "ep.watcherIdentity.v1";
-const FALLBACK_VERSION = "0.4.9";
 const LOCAL_DEDUP_MS = 5 * 60_000;
+const MAX_RECENT_FINGERPRINTS = 200;
 const VISUAL_WATCH_INTERVAL_MS = 15_000;
 const MAX_BREADCRUMBS = 40;
 
@@ -77,7 +78,7 @@ async function resolveAppVersion(): Promise<string> {
       // Fallback below
     }
   }
-  cachedVersion = FALLBACK_VERSION;
+  cachedVersion = FALLBACK_APP_VERSION;
   return cachedVersion;
 }
 
@@ -126,6 +127,11 @@ function shouldSendLocally(key: string): boolean {
     for (const [k, ts] of recentFingerprints) {
       if (now - ts >= LOCAL_DEDUP_MS) recentFingerprints.delete(k);
     }
+  }
+  while (recentFingerprints.size > MAX_RECENT_FINGERPRINTS) {
+    const oldest = recentFingerprints.keys().next().value;
+    if (oldest === undefined) break;
+    recentFingerprints.delete(oldest);
   }
   return true;
 }
@@ -194,7 +200,9 @@ function sendAutoError(
 }
 
 function runVisualAnomalyChecks(): void {
-  if (typeof document === "undefined") return;
+  if (typeof document === "undefined" || document.hidden || document.visibilityState !== "visible") {
+    return;
+  }
   const app = useAppStore.getState();
   if (app.screen !== "room") return;
 

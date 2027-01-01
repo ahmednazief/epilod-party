@@ -1,4 +1,5 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { FALLBACK_APP_VERSION } from "./appVersion";
 import { isDesktop } from "./bridge";
 import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
 import { useAppStore } from "../store/useAppStore";
@@ -12,7 +13,6 @@ const TELEMETRY_ENABLED_KEY = "epilod.telemetry.enabled.v1";
 const WATCHER_IDENTITY_KEY = "ep.watcherIdentity.v1";
 const HEARTBEAT_INTERVAL_MS = 15 * 60_000;
 const INITIAL_DELAY_MS = 5_000;
-const FALLBACK_VERSION = "0.5.0";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const WATCHER_ID_RE = /^w_[0-9a-f]{24}$/i;
@@ -132,7 +132,7 @@ async function resolveAppVersion(): Promise<string> {
       // Fallback below
     }
   }
-  cachedVersion = FALLBACK_VERSION;
+  cachedVersion = FALLBACK_APP_VERSION;
   return cachedVersion;
 }
 

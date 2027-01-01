@@ -1,8 +1,10 @@
 import { memo, useEffect, useState } from "react";
 import { useI18n } from "../i18n";
+import { formatPlural } from "../i18n/plural";
 import { formatReadableMediaName } from "../lib/fileMismatch";
 import { playSoundCue } from "../lib/soundEffects";
 import { startOrUpdateHostStream } from "../lib/streamActions";
+import { maskPeerDisplayName } from "../lib/syncController";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import {
@@ -32,6 +34,7 @@ export const ChatStreamStrip = memo(function ChatStreamStrip({
   const { dir, t, locale } = useI18n();
   const isAr = locale === "ar";
   const selectedFilePath = useAppStore((s) => s.selectedFilePath);
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const pushNote = useNotificationStore((s) => s.push);
 
   const streamRole = useStreamStore((s) => s.role);
@@ -76,7 +79,7 @@ export const ChatStreamStrip = memo(function ChatStreamStrip({
 
   const extraCount = Math.max(0, requesters.length - 1);
   const dismissLabel = isAr
-    ? "تجاهل وإسكات الطلبات ٣ دقائق"
+    ? "تجاهل وإسكات الطلبات 3 دقائق"
     : "Dismiss & snooze requests for 3m";
 
   return (
@@ -97,11 +100,11 @@ export const ChatStreamStrip = memo(function ChatStreamStrip({
                   <span className="text-[11.5px] font-medium text-white/90 truncate">
                     {isAr ? (
                       <>
-                        يبث <LtrToken>{activeStream.hostUsername}</LtrToken>
+                        يبث <LtrToken>{maskPeerDisplayName(activeStream.hostUsername, hideParticipants, isAr)}</LtrToken>
                       </>
                     ) : (
                       <>
-                        <LtrToken>{activeStream.hostUsername}</LtrToken> is live
+                        <LtrToken>{maskPeerDisplayName(activeStream.hostUsername, hideParticipants, isAr)}</LtrToken> is live
                       </>
                     )}
                   </span>
@@ -129,10 +132,33 @@ export const ChatStreamStrip = memo(function ChatStreamStrip({
               <div className="flex items-center gap-2 min-w-0">
                 <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300/90 ms-0.5" />
                 <span className="text-[11.5px] font-medium text-white/90 truncate">
-                  {requesters.length >= 3 ? (
+                  {hideParticipants ? (
+                    isAr ? (
+                      formatPlural(locale, requesters.length, {
+                        one: "طلب مشارك البث",
+                        two: "طلب مشاركان البث",
+                        few: "طلب {count} مشاركين البث",
+                        many: "طلب {count} مشاركاً البث",
+                        other: "طلب {count} مشارك البث",
+                      })
+                    ) : (
+                      formatPlural(locale, requesters.length, {
+                        one: "A viewer asked to stream",
+                        other: "{count} viewers asked to stream",
+                      })
+                    )
+                  ) : requesters.length >= 3 ? (
                     isAr ? (
                       <>
-                        طلب <LtrToken>{primaryRequester}</LtrToken> و{extraCount} آخرون البث
+                        طلب <LtrToken>{primaryRequester}</LtrToken>{" "}
+                        {formatPlural(locale, extraCount, {
+                          one: "وآخر",
+                          two: "وآخران",
+                          few: "و{count} آخرون",
+                          many: "و{count} آخرين",
+                          other: "و{count} آخرين",
+                        })}{" "}
+                        البث
                       </>
                     ) : (
                       <>
@@ -187,15 +213,16 @@ export const ChatStreamStrip = memo(function ChatStreamStrip({
                 >
                   <span>{isAr ? "بث" : "Stream"}</span>
                 </button>
-                <button
-                  type="button"
-                  aria-label={dismissLabel}
-                  title={dismissLabel}
-                  onClick={() => dismissStreamRequest()}
-                  className="ep-bar-icon-btn ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-muted hover:text-white cursor-pointer"
-                >
-                  <AppCloseIcon size={11} />
-                </button>
+                <GlassHoverTip label={dismissLabel}>
+                  <button
+                    type="button"
+                    aria-label={dismissLabel}
+                    onClick={() => dismissStreamRequest()}
+                    className="ep-bar-icon-btn ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-muted hover:text-white cursor-pointer"
+                  >
+                    <AppCloseIcon size={11} />
+                  </button>
+                </GlassHoverTip>
               </div>
             </div>
           )}

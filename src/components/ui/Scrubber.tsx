@@ -1,4 +1,6 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useI18n } from "../../i18n";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 export interface ScrubberChangeMeta {
   phase: "start" | "move" | "commit" | "key";
@@ -51,6 +53,8 @@ export function Scrubber({
   alwaysShowThumb = false,
   className = "",
 }: ScrubberProps) {
+  const { locale } = useI18n();
+  const isAr = locale === "ar";
   const trackRef = useRef<HTMLDivElement | null>(null);
   const pointerDownXRef = useRef(0);
   const pointerDownValRef = useRef(value);
@@ -312,22 +316,33 @@ export function Scrubber({
           {timelineHighlights.map((hl) => {
             const pct = clamp(((hl.positionSecs - min) / (max - min)) * 100, 1, 99);
             return (
-              <button
+              <div
                 key={hl.id}
-                type="button"
-                title={`${hl.label} · ${hl.username}`}
-                aria-label={`Jump to ${hl.label}`}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange(hl.positionSecs, { phase: "commit" });
-                  onCommit?.(hl.positionSecs);
-                }}
-                className="pointer-events-auto absolute top-1/2 -translate-y-[calc(100%+3px)] -translate-x-1/2 text-[10px] leading-none text-amber-300 hover:text-amber-100 hover:scale-125 transition-transform drop-shadow-[0_0_6px_rgba(251,191,36,0.9)] cursor-pointer"
+                className="pointer-events-auto absolute top-1/2 -translate-y-[calc(100%+3px)] -translate-x-1/2"
                 style={{ left: `${pct}%` }}
               >
-                ★
-              </button>
+                <GlassHoverTip label={`${hl.label} · ${hl.username}`}>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={isAr ? `الانتقال إلى ${hl.label}` : `Jump to ${hl.label}`}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (disabled) return;
+                      onChange(hl.positionSecs, { phase: "commit" });
+                      onCommit?.(hl.positionSecs);
+                    }}
+                    className={`text-[10px] leading-none text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.9)] ${
+                      disabled
+                        ? "opacity-60 cursor-default"
+                        : "hover:text-amber-100 hover:scale-125 transition-transform cursor-pointer"
+                    }`}
+                  >
+                    ★
+                  </button>
+                </GlassHoverTip>
+              </div>
             );
           })}
         </div>

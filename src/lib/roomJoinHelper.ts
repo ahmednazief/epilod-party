@@ -6,7 +6,7 @@ import {
   type DeepLinkInvite,
 } from "./inviteLinks";
 import { dpapiUnprotectSecret, probePinnedRooms } from "./localLibrary";
-import { mpvStop } from "./mpv";
+import { mpvStop, streamHostStop, streamViewerLeave } from "./mpv";
 import { scanMediaPaths } from "./playlist";
 import { roomTransitionGuard } from "./roomSessionLogic";
 import {
@@ -20,6 +20,7 @@ import {
   CLOUD_ENDPOINT,
   formatServerDisplayName,
 } from "./syncStatusDisplay";
+import { requestConfirm } from "../store/useConfirmStore";
 import { useAppStore } from "../store/useAppStore";
 import { useFriendsStore } from "../store/useFriendsStore";
 import { useNotificationStore } from "../store/useNotificationStore";
@@ -195,17 +196,16 @@ async function applyDeepLinkInviteInternal(
   const friendCode = parseFriendDeepLink(invite.uri || "");
   if (friendCode) {
     // External links (browser / OS) must never silently send a friend request on the user's behalf.
-    if (
-      options?.requireConfirm &&
-      typeof window !== "undefined" &&
-      typeof window.confirm === "function"
-    ) {
+    if (options?.requireConfirm) {
       const isAr = getLocale() === "ar";
-      const ok = window.confirm(
-        isAr
-          ? `إرسال طلب صداقة إلى «${friendCode}»؟`
+      const ok = await requestConfirm({
+        title: isAr ? "إرسال طلب صداقة" : "Send Friend Request",
+        message: isAr
+          ? `هل تريد إرسال طلب صداقة إلى «${friendCode}»؟`
           : `Send a friend request to "${friendCode}"?`,
-      );
+        confirmLabel: isAr ? "إرسال" : "Send",
+        cancelLabel: isAr ? "إلغاء" : "Cancel",
+      });
       if (!ok) {
         return;
       }
@@ -244,24 +244,34 @@ async function applyDeepLinkInviteInternal(
     return;
   }
 
-  if (options?.requireConfirm && typeof window !== "undefined" && typeof window.confirm === "function") {
+  if (options?.requireConfirm) {
     const isAr = getLocale() === "ar";
     const serverLabel = formatServerDisplayName(targetEndpoint);
     const leaveNotice =
       app.screen === "room"
         ? (isAr ? "\nستغادر غرفتك الحالية." : "\nYou will leave your current Watch Party room.")
         : "";
-    const ok = window.confirm(
-      isAr
+    const ok = await requestConfirm({
+      title: isAr ? "الانضمام إلى الغرفة" : "Join Watch Party Room",
+      message: isAr
         ? `الانضمام إلى غرفة «${invite.roomName}»؟\nالخادم: ${serverLabel}${leaveNotice}`
         : `Join Watch Party room "${invite.roomName}"?\nServer: ${serverLabel}${leaveNotice}`,
-    );
+      confirmLabel: isAr ? "انضمام" : "Join",
+      cancelLabel: isAr ? "إلغاء" : "Cancel",
+    });
     if (!ok) {
       return;
     }
   }
 
   if (app.screen === "room") {
+    const streamState = useStreamStore.getState();
+    if (streamState.role === "host") {
+      await streamHostStop().catch(() => undefined);
+    } else if (streamState.role === "viewer") {
+      await streamViewerLeave().catch(() => undefined);
+    }
+    streamState.reset();
     await syncDisconnect().catch(() => undefined);
     app.leaveRoom();
     await mpvStop().catch(() => undefined);
@@ -305,6 +315,77 @@ async function applyDeepLinkInviteInternal(
   useAppStore
     .getState()
     .enterRoom(invite.roomName, invite.literalRoom, hostOnly, false);
+}
+
+export async function joinRecentRoomSafely(room: RecentRoomEntry): Promise<void> {
+  await roomTransitionGuard.run(async () => {
+    const app = useAppStore.getState();
+    const targetEndpoint = normalizeRecentServerHost(room.serverHost || CLOUD_ENDPOINT);
+    const targetId = buildRecentRoomId(room.roomName, targetEndpoint, room.literalRoom);
+    const currentId =
+      app.screen === "room" && app.roomCode
+        ? buildRecentRoomId(app.roomCode, app.serverEndpoint, app.literalRoom)
+        : null;
+
+    if (currentId && currentId === targetId) {
+      useNotificationStore
+        .getState()
+        .push(
+          "info",
+          getLocale() === "ar"
+            ? "أنت موجود في هذه الغرفة بالفعل."
+            : "Already in this Watch Party room.",
+        );
+      return;
+    }
+
+    if (app.screen === "room") {
+      const streamState = useStreamStore.getState();
+      if (streamState.role === "host") {
+        await streamHostStop().catch(() => undefined);
+      } else if (streamState.role === "viewer") {
+        await streamViewerLeave().catch(() => undefined);
+      }
+      streamState.reset();
+      await syncDisconnect().catch(() => undefined);
+      app.leaveRoom();
+      await mpvStop().catch(() => undefined);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+    }
+
+    useAppStore.getState().setServerEndpoint(targetEndpoint);
+
+    if (room.hasPassword) {
+      const savedPass = await resolveSavedRoomPassword(room);
+      if (savedPass) {
+        useAppStore.getState().setServerPassword(savedPass);
+      } else {
+        useAppStore.getState().setServerPassword("");
+        useAppStore.getState().setPendingDeepLinkPasswordRoomId(room.id);
+        useNotificationStore
+          .getState()
+          .push(
+            "info",
+            getLocale() === "ar"
+              ? "أدخل كلمة سر الغرفة للانضمام."
+              : "Enter the room password to join this Watch Party.",
+          );
+        return;
+      }
+    } else {
+      useAppStore.getState().setServerPassword("");
+    }
+
+    const loaded = await loadMediaForRecentRoom(room);
+    if (!loaded) {
+      usePlaylistStore.getState().clearPlaylist();
+      useAppStore.getState().setSelectedFile(null, null);
+    }
+
+    useAppStore
+      .getState()
+      .enterRoom(room.roomName, room.literalRoom, Boolean(room.hostOnly), false);
+  });
 }
 
 export async function applyDeepLinkInvite(

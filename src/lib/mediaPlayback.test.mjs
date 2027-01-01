@@ -446,6 +446,28 @@ test("RatingOverlay window aligns with outro start and episode fallback window",
     }),
     { startSecs: 6849, source: "peer-outro", confirmed: true },
   );
+  // Both confirmed -> converge to earlier sane outro
+  assert.deepEqual(
+    resolveRatingWindow({
+      detectedOutro: { startSecs: 6900, endSecs: 7180, confidence: 0.9, source: "audio" },
+      chapters: [],
+      durationSecs: 7200,
+      peerOutroStartSecs: 6850,
+      peerOutroConfirmed: true,
+    }),
+    { startSecs: 6849, source: "peer-outro", confirmed: true },
+  );
+  // Unconfirmed peer fallback syncs fallback window without flipping confirmed
+  assert.deepEqual(
+    resolveRatingWindow({
+      detectedOutro: null,
+      chapters: [],
+      durationSecs: 7200,
+      peerOutroStartSecs: 7020,
+      peerOutroConfirmed: false,
+    }),
+    { startSecs: 7019, source: "fallback", confirmed: false },
+  );
 
   // 5. Named movie credits chapter ("End Titles" / Arabic "النهاية")
   const namedMovie = resolveRatingWindowStart({

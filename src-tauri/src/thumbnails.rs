@@ -1,11 +1,14 @@
 use epilod_core::cloud_sync::sha256_hex;
 use epilod_core::validation::{validate_existing_local_file_with_options, LocalPathOptions};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::AppHandle;
 use tokio::process::Command;
+use tokio::sync::Semaphore;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
@@ -246,9 +249,32 @@ fn touch_cache_file(path: &Path) {
     }
 }
 
-#[derive(Default)]
 pub struct ThumbnailController {
     generation: AtomicU64,
+    resume_sem: Semaphore,
+    resume_in_flight: Mutex<HashSet<String>>,
+}
+
+impl Default for ThumbnailController {
+    fn default() -> Self {
+        Self {
+            generation: AtomicU64::new(0),
+            resume_sem: Semaphore::new(2),
+            resume_in_flight: Mutex::new(HashSet::new()),
+        }
+    }
+}
+
+struct ResumeInFlightGuard<'a> {
+    set: &'a Mutex<HashSet<String>>,
+    key: String,
+}
+
+impl Drop for ResumeInFlightGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = self.set.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&self.key);
+    }
 }
 
 impl ThumbnailController {
@@ -266,43 +292,60 @@ impl ThumbnailController {
         let Some(plan) = compute_sprite_plan(duration_secs) else {
             return Ok(None);
         };
-        let validated_buf = validate_existing_local_file_with_options(raw_path, opts)
-            .map_err(|e| format!("Thumbnail path rejected: {e}"))?;
-        let validated = validated_buf.to_string_lossy().into_owned();
-        let meta = std::fs::metadata(&validated)
-            .map_err(|e| format!("Failed reading video metadata: {e}"))?;
-        let size = meta.len();
-        let mtime_secs = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+
+        let raw_path_owned = raw_path.to_string();
+        let plan_for_cache = plan.clone();
+        let prep = tokio::task::spawn_blocking(move || {
+            let validated_buf = validate_existing_local_file_with_options(&raw_path_owned, opts)
+                .map_err(|e| format!("Thumbnail path rejected: {e}"))?;
+            let validated = validated_buf.to_string_lossy().into_owned();
+            let meta = std::fs::metadata(&validated)
+                .map_err(|e| format!("Failed reading video metadata: {e}"))?;
+            let size = meta.len();
+            let mtime_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+
+            let cache_dir = thumbnail_cache_dir()
+                .unwrap_or_else(|| std::env::temp_dir().join("EpilodPartyThumbs"));
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let key = thumbnail_cache_key(&validated, size, mtime_secs);
+            let sprite_path = cache_dir.join(format!("{key}.jpg"));
+
+            // Serve from cache immediately when present and non-empty without bumping generation.
+            if let Ok(bytes) = std::fs::read(&sprite_path) {
+                if !bytes.is_empty() {
+                    touch_cache_file(&sprite_path);
+                    let dto = ThumbnailSpriteDto {
+                        data_url: format!("data:image/jpeg;base64,{}", encode_base64_std(&bytes)),
+                        cols: plan_for_cache.cols,
+                        rows: plan_for_cache.rows,
+                        frame_w: plan_for_cache.frame_w,
+                        frame_h: plan_for_cache.frame_h,
+                        interval_secs: plan_for_cache.interval_secs,
+                        frame_count: plan_for_cache.frame_count,
+                    };
+                    return Ok::<_, String>(Err(dto));
+                }
+            }
+
+            Ok(Ok((validated, cache_dir, key, sprite_path)))
+        })
+        .await
+        .map_err(|e| format!("Thumbnail cache task failed: {e}"))??;
+
+        let (validated, cache_dir, key, sprite_path) = match prep {
+            Err(cached_dto) => return Ok(Some(cached_dto)),
+            Ok(miss) => miss,
+        };
 
         let gen_id = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let cache_dir =
-            thumbnail_cache_dir().unwrap_or_else(|| std::env::temp_dir().join("EpilodPartyThumbs"));
-        let _ = std::fs::create_dir_all(&cache_dir);
-        let key = thumbnail_cache_key(&validated, size, mtime_secs);
-        let sprite_path = cache_dir.join(format!("{key}.jpg"));
-
-        // Serve from cache immediately when present and non-empty.
-        if let Ok(bytes) = std::fs::read(&sprite_path) {
-            if !bytes.is_empty() {
-                touch_cache_file(&sprite_path);
-                return Ok(Some(ThumbnailSpriteDto {
-                    data_url: format!("data:image/jpeg;base64,{}", encode_base64_std(&bytes)),
-                    cols: plan.cols,
-                    rows: plan.rows,
-                    frame_w: plan.frame_w,
-                    frame_h: plan.frame_h,
-                    interval_secs: plan.interval_secs,
-                    frame_count: plan.frame_count,
-                }));
-            }
-        }
 
         let Some(ffmpeg_exe) = crate::mpv::process::resolve_ffmpeg_exe(app) else {
+            eprintln!("[thumbnails] ffmpeg.exe not found; skipping seekbar thumbnail generation");
             return Ok(None);
         };
 
@@ -348,7 +391,10 @@ impl ThumbnailController {
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(_) => return Ok(None),
+            Err(e) => {
+                eprintln!("[thumbnails] failed to spawn ffmpeg: {e}");
+                return Ok(None);
+            }
         };
         if let Some(pid) = child.id() {
             crate::job_object::assign_pid_to_kill_job(pid);
@@ -363,6 +409,7 @@ impl ThumbnailController {
                 return Ok(None);
             }
             if started.elapsed() >= THUMB_FFMPEG_TIMEOUT {
+                eprintln!("[thumbnails] ffmpeg sprite generation timed out for key={key}");
                 let _ = child.kill().await;
                 let _ = std::fs::remove_file(&tmp_path);
                 return Ok(None);
@@ -370,13 +417,17 @@ impl ThumbnailController {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     if !status.success() {
+                        eprintln!(
+                            "[thumbnails] ffmpeg sprite exited with status {status} for key={key}"
+                        );
                         let _ = std::fs::remove_file(&tmp_path);
                         return Ok(None);
                     }
                     break;
                 }
                 Ok(None) => tokio::time::sleep(Duration::from_millis(120)).await,
-                Err(_) => {
+                Err(e) => {
+                    eprintln!("[thumbnails] error waiting on ffmpeg sprite: {e}");
                     let _ = child.kill().await;
                     let _ = std::fs::remove_file(&tmp_path);
                     return Ok(None);
@@ -389,25 +440,31 @@ impl ThumbnailController {
             return Ok(None);
         }
 
-        let bytes = match std::fs::read(&tmp_path) {
-            Ok(b) if !b.is_empty() => b,
-            _ => {
+        tokio::task::spawn_blocking(move || {
+            let bytes = match std::fs::read(&tmp_path) {
+                Ok(b) if !b.is_empty() => b,
+                _ => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return None;
+                }
+            };
+            if std::fs::rename(&tmp_path, &sprite_path).is_err() {
                 let _ = std::fs::remove_file(&tmp_path);
-                return Ok(None);
             }
-        };
-        let _ = std::fs::rename(&tmp_path, &sprite_path);
-        prune_thumbnail_cache(&cache_dir, get_thumb_cache_cap_bytes());
+            prune_thumbnail_cache(&cache_dir, get_thumb_cache_cap_bytes());
 
-        Ok(Some(ThumbnailSpriteDto {
-            data_url: format!("data:image/jpeg;base64,{}", encode_base64_std(&bytes)),
-            cols: plan.cols,
-            rows: plan.rows,
-            frame_w: plan.frame_w,
-            frame_h: plan.frame_h,
-            interval_secs: plan.interval_secs,
-            frame_count: plan.frame_count,
-        }))
+            Some(ThumbnailSpriteDto {
+                data_url: format!("data:image/jpeg;base64,{}", encode_base64_std(&bytes)),
+                cols: plan.cols,
+                rows: plan.rows,
+                frame_w: plan.frame_w,
+                frame_h: plan.frame_h,
+                interval_secs: plan.interval_secs,
+                frame_count: plan.frame_count,
+            })
+        })
+        .await
+        .map_err(|e| format!("Thumbnail finalize task failed: {e}"))
     }
 
     pub async fn capture_resume_frame(
@@ -418,18 +475,53 @@ impl ThumbnailController {
         key: &str,
         opts: LocalPathOptions,
     ) -> Result<Option<String>, String> {
-        let Some(target_path) = resume_thumbnail_path(key) else {
+        let norm_key = key.trim().to_lowercase();
+        if norm_key.is_empty() {
             return Ok(None);
-        };
-        let validated =
-            validate_existing_local_file_with_options(path, opts).map_err(|e| e.to_string())?;
-        let validated_str = validated.to_string_lossy();
-        let Some(ffmpeg_exe) = crate::mpv::process::resolve_ffmpeg_exe(app) else {
-            return Ok(None);
-        };
-        if let Some(parent) = target_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
         }
+        {
+            let mut in_flight = self
+                .resume_in_flight
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !in_flight.insert(norm_key.clone()) {
+                return Ok(None);
+            }
+        }
+        let _in_flight_guard = ResumeInFlightGuard {
+            set: &self.resume_in_flight,
+            key: norm_key,
+        };
+        let Ok(_permit) = self.resume_sem.acquire().await else {
+            return Ok(None);
+        };
+
+        let key_owned = key.to_string();
+        let path_owned = path.to_string();
+        let Some((target_path, validated_str)) = tokio::task::spawn_blocking(move || {
+            let Some(target_path) = resume_thumbnail_path(&key_owned) else {
+                return Ok::<_, String>(None);
+            };
+            let validated = validate_existing_local_file_with_options(&path_owned, opts)
+                .map_err(|e| e.to_string())?;
+            if let Some(parent) = target_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            Ok(Some((
+                target_path,
+                validated.to_string_lossy().into_owned(),
+            )))
+        })
+        .await
+        .map_err(|e| format!("Resume thumbnail validation task failed: {e}"))??
+        else {
+            return Ok(None);
+        };
+
+        let Some(ffmpeg_exe) = crate::mpv::process::resolve_ffmpeg_exe(app) else {
+            eprintln!("[thumbnails] ffmpeg.exe not found; skipping resume frame capture");
+            return Ok(None);
+        };
 
         let pos = if position_secs.is_finite() && position_secs > 1.0 {
             position_secs
@@ -451,7 +543,7 @@ impl ThumbnailController {
             "-ss",
             &format!("{pos:.2}"),
             "-i",
-            validated_str.as_ref(),
+            validated_str.as_str(),
             "-an",
             "-sn",
             "-dn",
@@ -471,7 +563,10 @@ impl ThumbnailController {
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(_) => return Ok(None),
+            Err(e) => {
+                eprintln!("[thumbnails] failed to spawn ffmpeg for resume frame: {e}");
+                return Ok(None);
+            }
         };
         if let Some(pid) = child.id() {
             crate::job_object::assign_pid_to_kill_job(pid);
@@ -480,28 +575,35 @@ impl ThumbnailController {
         let timed = tokio::time::timeout(Duration::from_secs(15), child.wait()).await;
         match timed {
             Ok(Ok(status)) if status.success() => {}
-            _ => {
+            other => {
+                eprintln!("[thumbnails] resume frame ffmpeg failed: {other:?}");
                 let _ = child.kill().await;
                 let _ = std::fs::remove_file(&tmp_path);
                 return Ok(None);
             }
         }
 
-        let bytes = match std::fs::read(&tmp_path) {
-            Ok(b) if !b.is_empty() => b,
-            _ => {
+        tokio::task::spawn_blocking(move || {
+            let bytes = match std::fs::read(&tmp_path) {
+                Ok(b) if !b.is_empty() => b,
+                _ => {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return None;
+                }
+            };
+            if std::fs::rename(&tmp_path, &target_path).is_err() {
                 let _ = std::fs::remove_file(&tmp_path);
-                return Ok(None);
             }
-        };
-        let _ = std::fs::rename(&tmp_path, &target_path);
-        if let Some(dir) = resume_thumbnail_dir() {
-            prune_thumbnail_cache(&dir, 8 * 1024 * 1024);
-        }
-        Ok(Some(format!(
-            "data:image/jpeg;base64,{}",
-            encode_base64_std(&bytes)
-        )))
+            if let Some(dir) = resume_thumbnail_dir() {
+                prune_thumbnail_cache(&dir, 8 * 1024 * 1024);
+            }
+            Some(format!(
+                "data:image/jpeg;base64,{}",
+                encode_base64_std(&bytes)
+            ))
+        })
+        .await
+        .map_err(|e| format!("Resume thumbnail finalize task failed: {e}"))
     }
 }
 
@@ -610,5 +712,15 @@ mod tests {
         let a = resume_thumbnail_key_hash("Movie.A.mkv::5400");
         let b = resume_thumbnail_key_hash("  movie.a.mkv::5400 ");
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn thumbnail_controller_default_initializes_concurrency_guards() {
+        let ctrl = ThumbnailController::default();
+        assert_eq!(ctrl.resume_sem.available_permits(), 2);
+        assert!(ctrl.resume_in_flight.lock().unwrap().is_empty());
+        assert_eq!(ctrl.generation.load(Ordering::SeqCst), 0);
+        ctrl.cancel();
+        assert_eq!(ctrl.generation.load(Ordering::SeqCst), 1);
     }
 }

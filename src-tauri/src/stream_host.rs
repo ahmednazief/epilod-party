@@ -2938,6 +2938,239 @@ impl PerPeerSendQueues {
 
 type CachedHostSegment = (u32, u32, [u8; 32], [u8; 64], Vec<u8>);
 
+/// First 8 init chunks (~8.8 KiB) send immediately so typical small fMP4 init segments
+/// incur zero startup delay. Larger init segments (up to 256 KiB / 238 chunks) are paced
+/// non-blockingly via `PendingInitTransfers` on `pace_tick` so they never stall NACK/ACK
+/// or video delivery for unrelated peers.
+const INIT_CHUNK_BURST_FREE_COUNT: usize = 8;
+const MAX_PENDING_INIT_TRANSFERS: usize = 64;
+
+pub(crate) fn init_chunk_pacing_delay_us(chunk_idx: usize, target_kbps: u32) -> u64 {
+    if chunk_idx < INIT_CHUNK_BURST_FREE_COUNT {
+        return 0;
+    }
+    // Wire payload is ~1,187 B (IPv4) / 1,207 B (IPv6); use 1,200 B = 9,600 bits per chunk.
+    let safe_kbps = target_kbps.max(120) as u64;
+    let raw_us = (1_200u64 * 8 * 1_000) / safe_kbps;
+    raw_us.clamp(1_000, 15_000)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InitTransferTarget {
+    Direct(String),
+    Relay { helper: String, target_slot: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum InitTransferKind {
+    Video,
+    Audio,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PendingInitTransfer {
+    pub target: InitTransferTarget,
+    pub kind: InitTransferKind,
+    pub session_id: [u8; 16],
+    pub epoch: u32,
+    pub total_len: u32,
+    pub total_chunks: u16,
+    pub sig: [u8; 64],
+    pub bytes: Arc<Vec<u8>>,
+    pub next_chunk: u16,
+    pub next_send_at_us: u64,
+}
+
+pub(crate) struct DueInitChunk {
+    pub target: InitTransferTarget,
+    pub kind: InitTransferKind,
+    pub session_id: [u8; 16],
+    pub epoch: u32,
+    pub chunk_idx: u16,
+    pub total_len: u32,
+    pub total_chunks: u16,
+    pub sig: [u8; 64],
+    pub data: Vec<u8>,
+    pub is_final: bool,
+}
+
+/// Bounded, round-robin, non-blocking per-peer scheduler for paced InitChunk / AudioInitChunk
+/// tails (`chunk_idx >= INIT_CHUNK_BURST_FREE_COUNT`). No locks or sleeps are held across awaits.
+#[derive(Default)]
+pub(crate) struct PendingInitTransfers {
+    entries: Vec<PendingInitTransfer>,
+    cursor: usize,
+}
+
+impl PendingInitTransfers {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when an identical, fresh transfer is already queued and draining
+    /// so callers do not restart `0..8` bursts or reset `next_chunk` back to `8`.
+    pub(crate) fn has_active(
+        &self,
+        target: &InitTransferTarget,
+        kind: InitTransferKind,
+        session_id: &[u8; 16],
+        epoch: u32,
+        total_len: u32,
+        sig: &[u8; 64],
+    ) -> bool {
+        self.entries.iter().any(|e| {
+            &e.target == target
+                && e.kind == kind
+                && &e.session_id == session_id
+                && e.epoch == epoch
+                && e.total_len == total_len
+                && &e.sig == sig
+                && e.next_chunk < e.total_chunks
+        })
+    }
+
+    /// Enqueues or replaces the remaining tail for `(target, kind)`.
+    /// Returns `false` if the bounded cap (`MAX_PENDING_INIT_TRANSFERS`) rejects a new target.
+    pub(crate) fn schedule(&mut self, transfer: PendingInitTransfer) -> bool {
+        if transfer.next_chunk >= transfer.total_chunks {
+            return true;
+        }
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.target == transfer.target && e.kind == transfer.kind)
+        {
+            let same_payload = existing.session_id == transfer.session_id
+                && existing.epoch == transfer.epoch
+                && existing.total_len == transfer.total_len
+                && existing.sig == transfer.sig;
+            if same_payload && existing.next_chunk < existing.total_chunks {
+                // Keep active progress and round-robin position intact.
+                return true;
+            }
+            *existing = transfer;
+            return true;
+        }
+        if self.entries.len() >= MAX_PENDING_INIT_TRANSFERS {
+            return false;
+        }
+        self.entries.push(transfer);
+        true
+    }
+
+    pub(crate) fn retain_fresh(
+        &mut self,
+        current_sid: &[u8; 16],
+        latest_epoch: u32,
+        direct_peers: &std::collections::HashSet<String>,
+    ) {
+        self.entries.retain(|e| {
+            let sid_ok = &e.session_id == current_sid;
+            let epoch_ok = is_cached_init_fresh(e.epoch, latest_epoch);
+            let peer_ok = match &e.target {
+                InitTransferTarget::Direct(p) => direct_peers.contains(p),
+                InitTransferTarget::Relay { helper, .. } => direct_peers.contains(helper),
+            };
+            sid_ok && epoch_ok && peer_ok
+        });
+        if self.entries.is_empty() {
+            self.cursor = 0;
+        } else {
+            self.cursor %= self.entries.len();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_peer(&mut self, peer: &str) {
+        self.entries.retain(|e| match &e.target {
+            InitTransferTarget::Direct(p) => p != peer,
+            InitTransferTarget::Relay { helper, .. } => helper != peer,
+        });
+        if self.entries.is_empty() {
+            self.cursor = 0;
+        } else {
+            self.cursor %= self.entries.len();
+        }
+    }
+
+    /// Pops at most one due chunk using round-robin selection across active transfers.
+    /// Drops stale-epoch or stale-session entries immediately without emitting them.
+    pub(crate) fn pop_next_due(
+        &mut self,
+        now_us: u64,
+        current_sid: &[u8; 16],
+        latest_epoch: u32,
+        target_kbps: u32,
+    ) -> Option<DueInitChunk> {
+        let len = self.entries.len();
+        if len == 0 {
+            self.cursor = 0;
+            return None;
+        }
+        let mut checked = 0usize;
+        while checked < self.entries.len() {
+            let idx = self.cursor % self.entries.len();
+            let stale = &self.entries[idx].session_id != current_sid
+                || !is_cached_init_fresh(self.entries[idx].epoch, latest_epoch)
+                || self.entries[idx].next_chunk >= self.entries[idx].total_chunks;
+            if stale {
+                self.entries.remove(idx);
+                if self.entries.is_empty() {
+                    self.cursor = 0;
+                    return None;
+                }
+                self.cursor = idx % self.entries.len();
+                continue;
+            }
+            if now_us >= self.entries[idx].next_send_at_us {
+                let entry = &mut self.entries[idx];
+                let chunk_idx = entry.next_chunk;
+                let start =
+                    (chunk_idx as usize) * epilod_core::p2p_stream::STREAM_BLOCK_PAYLOAD_BYTES;
+                let end = (start + epilod_core::p2p_stream::STREAM_BLOCK_PAYLOAD_BYTES)
+                    .min(entry.bytes.len());
+                let data = entry.bytes[start..end].to_vec();
+                entry.next_chunk = entry.next_chunk.saturating_add(1);
+                let is_final = entry.next_chunk >= entry.total_chunks;
+                let out = DueInitChunk {
+                    target: entry.target.clone(),
+                    kind: entry.kind,
+                    session_id: entry.session_id,
+                    epoch: entry.epoch,
+                    chunk_idx,
+                    total_len: entry.total_len,
+                    total_chunks: entry.total_chunks,
+                    sig: entry.sig,
+                    data,
+                    is_final,
+                };
+                if is_final {
+                    self.entries.remove(idx);
+                    if self.entries.is_empty() {
+                        self.cursor = 0;
+                    } else {
+                        self.cursor = idx % self.entries.len();
+                    }
+                } else {
+                    let delay_us =
+                        init_chunk_pacing_delay_us(entry.next_chunk as usize, target_kbps);
+                    entry.next_send_at_us = now_us.saturating_add(delay_us);
+                    self.cursor = (idx + 1) % self.entries.len();
+                }
+                return Some(out);
+            }
+            self.cursor = (idx + 1) % self.entries.len();
+            checked += 1;
+        }
+        None
+    }
+}
+
 /// Returns `true` only when a cached `init.mp4` originates from at least the currently active epoch.
 /// Prevents stale prior-epoch initialization (e.g., AV1 epoch 1) from being sent after
 /// `active_epoch` advances (e.g., fallback to HEVC epoch 2) before the new `Init` arrives.
@@ -3305,6 +3538,7 @@ fn spawn_host_p2p_pump(
         let mut init_sent_to: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut relay_init_sent_to: std::collections::HashSet<u8> =
             std::collections::HashSet::new();
+        let mut pending_inits = PendingInitTransfers::default();
         let mut relay_routes: Vec<(String, u8)> = Vec::new();
         let mut meta_seeded_to: std::collections::HashSet<String> =
             std::collections::HashSet::new();
@@ -3434,16 +3668,25 @@ fn spawn_host_p2p_pump(
                                     active_epoch.load(Ordering::Acquire),
                                 )
                             {
-                                if !init_sent_to.contains(peer_ref) {
+                                let direct_target = InitTransferTarget::Direct(peer_ref.clone());
+                                if !init_sent_to.contains(peer_ref)
+                                    && !pending_inits.has_active(
+                                        &direct_target,
+                                        InitTransferKind::Video,
+                                        &sid,
+                                        init_ep,
+                                        init_bytes.len() as u32,
+                                        &isig,
+                                    )
+                                {
                                     let total_chunks = init_bytes
                                         .len()
                                         .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
                                         as u16;
+                                    let immediate_end =
+                                        (total_chunks as usize).min(INIT_CHUNK_BURST_FREE_COUNT);
                                     let mut completed = true;
-                                    for (idx, chunk) in init_bytes
-                                        .chunks(STREAM_BLOCK_PAYLOAD_BYTES)
-                                        .enumerate()
-                                    {
+                                    for idx in 0..immediate_end {
                                         if !is_cached_init_fresh(
                                             init_ep,
                                             active_epoch.load(Ordering::Acquire),
@@ -3451,18 +3694,49 @@ fn spawn_host_p2p_pump(
                                             completed = false;
                                             break;
                                         }
+                                        let start = idx * STREAM_BLOCK_PAYLOAD_BYTES;
+                                        let end = (start + STREAM_BLOCK_PAYLOAD_BYTES)
+                                            .min(init_bytes.len());
                                         let pkt = StreamPacket::InitChunk {
                                             session_id: sid,
                                             total_len: init_bytes.len() as u32,
                                             chunk_idx: idx as u16,
                                             total_chunks,
                                             sig: isig,
-                                            data: chunk.to_vec(),
+                                            data: init_bytes[start..end].to_vec(),
                                         };
                                         let _ = transport.send_packet(peer_ref, &pkt).await;
                                     }
                                     if completed {
-                                        init_sent_to.insert(peer_ref.clone());
+                                        if (immediate_end as u16) >= total_chunks {
+                                            init_sent_to.insert(peer_ref.clone());
+                                        } else {
+                                            let next_us = now_ms()
+                                                .saturating_mul(1_000)
+                                                .saturating_add(init_chunk_pacing_delay_us(
+                                                    immediate_end,
+                                                    current_target_kbps,
+                                                ));
+                                            let scheduled =
+                                                pending_inits.schedule(PendingInitTransfer {
+                                                    target: InitTransferTarget::Direct(
+                                                        peer_ref.clone(),
+                                                    ),
+                                                    kind: InitTransferKind::Video,
+                                                    session_id: sid,
+                                                    epoch: init_ep,
+                                                    total_len: init_bytes.len() as u32,
+                                                    total_chunks,
+                                                    sig: isig,
+                                                    bytes: Arc::new(init_bytes.to_vec()),
+                                                    next_chunk: immediate_end as u16,
+                                                    next_send_at_us: next_us,
+                                                });
+                                            if !scheduled {
+                                                // Leave peer out of init_sent_to so a later tick retries cleanly.
+                                                init_sent_to.remove(peer_ref);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3912,7 +4186,17 @@ fn spawn_host_p2p_pump(
                                                 active_epoch.load(Ordering::Acquire),
                                             )
                                         {
-                                            if !init_sent_to.contains(peer) {
+                                            let direct_target = InitTransferTarget::Direct(peer.clone());
+                                            if !init_sent_to.contains(peer)
+                                                && !pending_inits.has_active(
+                                                    &direct_target,
+                                                    InitTransferKind::Video,
+                                                    &sid,
+                                                    init_ep,
+                                                    init_bytes.len() as u32,
+                                                    &isig,
+                                                )
+                                            {
                                                 let total_chunks = init_bytes
                                                     .len()
                                                     .div_ceil(STREAM_BLOCK_PAYLOAD_BYTES)
@@ -4095,8 +4379,79 @@ fn spawn_host_p2p_pump(
                 break;
             }
             tokio::select! {
-                _ = pace_tick.tick(), if !recovery_queue.is_empty() || !normal_queue.is_empty() => {
+                _ = pace_tick.tick(), if !recovery_queue.is_empty() || !normal_queue.is_empty() || !pending_inits.is_empty() => {
                     let latest_ep = active_epoch.load(Ordering::Acquire);
+                    if !pending_inits.is_empty() {
+                        let direct_set: std::collections::HashSet<String> =
+                            transport.list_direct_peers().into_iter().collect();
+                        pending_inits.retain_fresh(&current_sid, latest_ep, &direct_set);
+                        let now_us = now_ms().saturating_mul(1_000);
+                        let mut init_sent_this_tick = 0usize;
+                        while init_sent_this_tick < 4 {
+                            let Some(due) = pending_inits.pop_next_due(
+                                now_us,
+                                &current_sid,
+                                active_epoch.load(Ordering::Acquire),
+                                current_target_kbps,
+                            ) else {
+                                break;
+                            };
+                            if !is_cached_init_fresh(due.epoch, active_epoch.load(Ordering::Acquire))
+                            {
+                                continue;
+                            }
+                            let pkt = match due.kind {
+                                InitTransferKind::Video => StreamPacket::InitChunk {
+                                    session_id: due.session_id,
+                                    total_len: due.total_len,
+                                    chunk_idx: due.chunk_idx,
+                                    total_chunks: due.total_chunks,
+                                    sig: due.sig,
+                                    data: due.data,
+                                },
+                                InitTransferKind::Audio => StreamPacket::AudioInitChunk {
+                                    session_id: due.session_id,
+                                    total_len: due.total_len,
+                                    chunk_idx: due.chunk_idx,
+                                    total_chunks: due.total_chunks,
+                                    sig: due.sig,
+                                    data: due.data,
+                                },
+                            };
+                            match due.target {
+                                InitTransferTarget::Direct(peer) => {
+                                    let _ = transport.send_packet(&peer, &pkt).await;
+                                    if due.is_final {
+                                        match due.kind {
+                                            InitTransferKind::Video => {
+                                                init_sent_to.insert(peer);
+                                            }
+                                            InitTransferKind::Audio => {
+                                                audio_init_sent_to.insert(peer);
+                                            }
+                                        }
+                                    }
+                                }
+                                InitTransferTarget::Relay {
+                                    helper,
+                                    target_slot,
+                                } => {
+                                    if let Ok(payload) = pkt.encode() {
+                                        let rf = StreamPacket::RelayForward {
+                                            target_slot,
+                                            origin_slot: 0,
+                                            payload,
+                                        };
+                                        let _ = transport.send_packet(&helper, &rf).await;
+                                        if due.is_final {
+                                            relay_init_sent_to.insert(target_slot);
+                                        }
+                                    }
+                                }
+                            }
+                            init_sent_this_tick += 1;
+                        }
+                    }
                     let mut sent_this_tick = 0usize;
                     let mut rec_burst = 0u8;
                     // O7-B per-peer hard send gate (F1/F2/F4):
@@ -4490,7 +4845,17 @@ fn spawn_host_p2p_pump(
                                     active_epoch.load(Ordering::Acquire),
                                 )
                             {
-                                if !init_sent_to.contains(&peer) {
+                                let direct_target = InitTransferTarget::Direct(peer.clone());
+                                if !init_sent_to.contains(&peer)
+                                    && !pending_inits.has_active(
+                                        &direct_target,
+                                        InitTransferKind::Video,
+                                        &sid,
+                                        init_ep,
+                                        init_bytes.len() as u32,
+                                        &sig,
+                                    )
+                                {
                                     let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                     let mut completed = true;
                                     for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
@@ -4593,10 +4958,24 @@ fn spawn_host_p2p_pump(
                                         active_epoch.load(Ordering::Acquire),
                                     )
                                 {
-                                    if !relay_init_sent_to.contains(target_slot) {
+                                    let relay_target = InitTransferTarget::Relay {
+                                        helper: helper_name.clone(),
+                                        target_slot: *target_slot,
+                                    };
+                                    if !relay_init_sent_to.contains(target_slot)
+                                        && !pending_inits.has_active(
+                                            &relay_target,
+                                            InitTransferKind::Video,
+                                            &sid,
+                                            init_ep,
+                                            init_bytes.len() as u32,
+                                            &sig,
+                                        )
+                                    {
                                         let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                                        let immediate_end = (total_chunks as usize).min(INIT_CHUNK_BURST_FREE_COUNT);
                                         let mut completed = true;
-                                        for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                        for idx in 0..immediate_end {
                                             if !is_cached_init_fresh(
                                                 init_ep,
                                                 active_epoch.load(Ordering::Acquire),
@@ -4604,13 +4983,15 @@ fn spawn_host_p2p_pump(
                                                 completed = false;
                                                 break;
                                             }
+                                            let start = idx * STREAM_BLOCK_PAYLOAD_BYTES;
+                                            let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(init_bytes.len());
                                             let pkt = StreamPacket::InitChunk {
                                                 session_id: sid,
                                                 total_len: init_bytes.len() as u32,
                                                 chunk_idx: idx as u16,
                                                 total_chunks,
                                                 sig,
-                                                data: chunk.to_vec(),
+                                                data: init_bytes[start..end].to_vec(),
                                             };
                                             if let Ok(payload) = pkt.encode() {
                                                 let rf = StreamPacket::RelayForward {
@@ -4622,7 +5003,31 @@ fn spawn_host_p2p_pump(
                                             }
                                         }
                                         if completed {
-                                            relay_init_sent_to.insert(*target_slot);
+                                            if (immediate_end as u16) >= total_chunks {
+                                                relay_init_sent_to.insert(*target_slot);
+                                            } else {
+                                                let next_us = now_ms().saturating_mul(1_000).saturating_add(
+                                                    init_chunk_pacing_delay_us(immediate_end, current_target_kbps),
+                                                );
+                                                let scheduled = pending_inits.schedule(PendingInitTransfer {
+                                                    target: InitTransferTarget::Relay {
+                                                        helper: helper_name.clone(),
+                                                        target_slot: *target_slot,
+                                                    },
+                                                    kind: InitTransferKind::Video,
+                                                    session_id: sid,
+                                                    epoch: init_ep,
+                                                    total_len: init_bytes.len() as u32,
+                                                    total_chunks,
+                                                    sig,
+                                                    bytes: Arc::new(init_bytes.to_vec()),
+                                                    next_chunk: immediate_end as u16,
+                                                    next_send_at_us: next_us,
+                                                });
+                                                if !scheduled {
+                                                    relay_init_sent_to.remove(target_slot);
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -5245,6 +5650,8 @@ fn spawn_host_p2p_pump(
                                 .and_then(|s| sign_init_segment(&s, &wire_room, &session_id, &bytes).ok())
                                 .unwrap_or([0u8; 64]);
                             let total_chunks = bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
+                            let shared_bytes = Arc::new(bytes.clone());
+                            let immediate_end = (total_chunks as usize).min(INIT_CHUNK_BURST_FREE_COUNT);
                             for peer in transport.list_direct_peers() {
                                 if !is_cached_init_fresh(epoch, active_epoch.load(Ordering::Acquire))
                                     || is_peer_av1_blocked(
@@ -5258,23 +5665,46 @@ fn spawn_host_p2p_pump(
                                     continue;
                                 }
                                 let mut completed = true;
-                                for (idx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                for idx in 0..immediate_end {
                                     if !is_cached_init_fresh(epoch, active_epoch.load(Ordering::Acquire)) {
                                         completed = false;
                                         break;
                                     }
+                                    let start = idx * STREAM_BLOCK_PAYLOAD_BYTES;
+                                    let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(shared_bytes.len());
                                     let pkt = StreamPacket::InitChunk {
                                         session_id,
-                                        total_len: bytes.len() as u32,
+                                        total_len: shared_bytes.len() as u32,
                                         chunk_idx: idx as u16,
                                         total_chunks,
                                         sig,
-                                        data: chunk.to_vec(),
+                                        data: shared_bytes[start..end].to_vec(),
                                     };
                                     let _ = transport.send_packet(&peer, &pkt).await;
                                 }
                                 if completed {
-                                    init_sent_to.insert(peer);
+                                    if (immediate_end as u16) >= total_chunks {
+                                        init_sent_to.insert(peer);
+                                    } else {
+                                        let next_us = now_ms().saturating_mul(1_000).saturating_add(
+                                            init_chunk_pacing_delay_us(immediate_end, current_target_kbps),
+                                        );
+                                        let scheduled = pending_inits.schedule(PendingInitTransfer {
+                                            target: InitTransferTarget::Direct(peer.clone()),
+                                            kind: InitTransferKind::Video,
+                                            session_id,
+                                            epoch,
+                                            total_len: shared_bytes.len() as u32,
+                                            total_chunks,
+                                            sig,
+                                            bytes: Arc::clone(&shared_bytes),
+                                            next_chunk: immediate_end as u16,
+                                            next_send_at_us: next_us,
+                                        });
+                                        if !scheduled {
+                                            init_sent_to.remove(&peer);
+                                        }
+                                    }
                                 }
                             }
                             if is_cached_init_fresh(epoch, active_epoch.load(Ordering::Acquire)) {
@@ -5469,19 +5899,52 @@ fn spawn_host_p2p_pump(
                                 .iter()
                                 .cloned()
                                 .collect();
+                            let shared_audio_bytes = Arc::new(bytes.clone());
+                            let immediate_audio_end = (total_chunks as usize).min(INIT_CHUNK_BURST_FREE_COUNT);
+                            let audio_epoch = active_epoch.load(Ordering::Acquire);
                             for peer in targets {
-                                for (idx, chunk) in bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
+                                let mut completed = true;
+                                for idx in 0..immediate_audio_end {
+                                    if !is_cached_init_fresh(audio_epoch, active_epoch.load(Ordering::Acquire)) {
+                                        completed = false;
+                                        break;
+                                    }
+                                    let start = idx * STREAM_BLOCK_PAYLOAD_BYTES;
+                                    let end = (start + STREAM_BLOCK_PAYLOAD_BYTES).min(shared_audio_bytes.len());
                                     let pkt = StreamPacket::AudioInitChunk {
                                         session_id,
-                                        total_len: bytes.len() as u32,
+                                        total_len: shared_audio_bytes.len() as u32,
                                         chunk_idx: idx as u16,
                                         total_chunks,
                                         sig,
-                                        data: chunk.to_vec(),
+                                        data: shared_audio_bytes[start..end].to_vec(),
                                     };
                                     let _ = transport.send_packet(&peer, &pkt).await;
                                 }
-                                audio_init_sent_to.insert(peer);
+                                if completed {
+                                    if (immediate_audio_end as u16) >= total_chunks {
+                                        audio_init_sent_to.insert(peer);
+                                    } else {
+                                        let next_us = now_ms().saturating_mul(1_000).saturating_add(
+                                            init_chunk_pacing_delay_us(immediate_audio_end, current_target_kbps),
+                                        );
+                                        let scheduled = pending_inits.schedule(PendingInitTransfer {
+                                            target: InitTransferTarget::Direct(peer.clone()),
+                                            kind: InitTransferKind::Audio,
+                                            session_id,
+                                            epoch: audio_epoch,
+                                            total_len: shared_audio_bytes.len() as u32,
+                                            total_chunks,
+                                            sig,
+                                            bytes: Arc::clone(&shared_audio_bytes),
+                                            next_chunk: immediate_audio_end as u16,
+                                            next_send_at_us: next_us,
+                                        });
+                                        if !scheduled {
+                                            audio_init_sent_to.remove(&peer);
+                                        }
+                                    }
+                                }
                             }
                             cached_audio_init = Some((session_id, bytes, sig));
                         }
@@ -5673,7 +6136,18 @@ fn spawn_host_p2p_pump(
                             }
                             for peer in &targets {
                                 if let Some((sid, ref init_bytes, isig)) = cached_audio_init {
-                                    if sid == session_id && !audio_init_sent_to.contains(peer) {
+                                    let audio_target = InitTransferTarget::Direct(peer.clone());
+                                    if sid == session_id
+                                        && !audio_init_sent_to.contains(peer)
+                                        && !pending_inits.has_active(
+                                            &audio_target,
+                                            InitTransferKind::Audio,
+                                            &sid,
+                                            active_epoch.load(Ordering::Acquire),
+                                            init_bytes.len() as u32,
+                                            &isig,
+                                        )
+                                    {
                                         let total_chunks = init_bytes.len().div_ceil(STREAM_BLOCK_PAYLOAD_BYTES) as u16;
                                         for (idx, chunk) in init_bytes.chunks(STREAM_BLOCK_PAYLOAD_BYTES).enumerate() {
                                             let pkt = StreamPacket::AudioInitChunk {
@@ -14255,5 +14729,304 @@ mod tests {
             main_only_ratio < 0.02,
             "main-tier ratio must isolate slow peer drops: {main_only_ratio}"
         );
+    }
+
+    #[test]
+    fn init_chunk_pacing_keeps_small_init_instant_and_bounds_weak_uplink_bursts() {
+        // First 8 chunks (~8.8 KiB) must send with zero delay on any link speed.
+        for idx in 0..INIT_CHUNK_BURST_FREE_COUNT {
+            assert_eq!(init_chunk_pacing_delay_us(idx, 120), 0);
+            assert_eq!(init_chunk_pacing_delay_us(idx, 250), 0);
+            assert_eq!(init_chunk_pacing_delay_us(idx, 5_000), 0);
+        }
+        // Beyond 8 chunks, delay is bounded to [1_000us, 15_000us] and scales inversely with bitrate.
+        let slow = init_chunk_pacing_delay_us(8, 250);
+        let ultra_slow = init_chunk_pacing_delay_us(8, 80);
+        let fast = init_chunk_pacing_delay_us(8, 10_000);
+        assert_eq!(ultra_slow, 15_000);
+        assert!(
+            slow > fast,
+            "expected slower link delay {slow} > fast {fast}"
+        );
+        assert!(slow <= 15_000);
+        assert_eq!(fast, 1_000);
+        // Worst-case 256 KiB init (~238 chunks) finishes pacing in well under 3.5s at 250 kbps
+        // without blocking forever or dropping into a deadlock.
+        let total_us: u64 = (0..238)
+            .map(|idx| init_chunk_pacing_delay_us(idx, 250))
+            .sum();
+        assert!(total_us > 0 && total_us <= 3_500_000);
+    }
+
+    #[test]
+    fn pending_init_transfers_enforces_fairness_epoch_freshness_disconnect_and_cap() {
+        use epilod_core::p2p_stream::STREAM_BLOCK_PAYLOAD_BYTES;
+        let sid = [0x42u8; 16];
+        let other_sid = [0x99u8; 16];
+        let sig = [0u8; 64];
+        let mut sched = PendingInitTransfers::default();
+
+        // 1. Small init (<= 8 chunks) needs zero queued tail.
+        let small_bytes = Arc::new(vec![1u8; 4 * STREAM_BLOCK_PAYLOAD_BYTES]);
+        assert!(sched.schedule(PendingInitTransfer {
+            target: InitTransferTarget::Direct("small".into()),
+            kind: InitTransferKind::Video,
+            session_id: sid,
+            epoch: 2,
+            total_len: small_bytes.len() as u32,
+            total_chunks: 4,
+            sig,
+            bytes: small_bytes,
+            next_chunk: 4,
+            next_send_at_us: 0,
+        }));
+        assert!(sched.is_empty());
+
+        // 2. Two concurrent large inits alternate fairly in strict ascending chunk order.
+        let large_a = Arc::new(vec![0xAAu8; 10 * STREAM_BLOCK_PAYLOAD_BYTES]);
+        let large_b = Arc::new(vec![0xBBu8; 10 * STREAM_BLOCK_PAYLOAD_BYTES]);
+        assert!(sched.schedule(PendingInitTransfer {
+            target: InitTransferTarget::Direct("alice".into()),
+            kind: InitTransferKind::Video,
+            session_id: sid,
+            epoch: 2,
+            total_len: large_a.len() as u32,
+            total_chunks: 10,
+            sig,
+            bytes: large_a,
+            next_chunk: 8,
+            next_send_at_us: 1_000,
+        }));
+        assert!(sched.schedule(PendingInitTransfer {
+            target: InitTransferTarget::Direct("bob".into()),
+            kind: InitTransferKind::Audio,
+            session_id: sid,
+            epoch: 2,
+            total_len: large_b.len() as u32,
+            total_chunks: 10,
+            sig,
+            bytes: large_b,
+            next_chunk: 8,
+            next_send_at_us: 1_000,
+        }));
+        // Before due timestamp, nothing blocks or pops.
+        assert!(sched.pop_next_due(500, &sid, 2, 250).is_none());
+
+        let c1 = sched.pop_next_due(1_000, &sid, 2, 250).unwrap();
+        let c2 = sched.pop_next_due(1_000, &sid, 2, 250).unwrap();
+        assert_eq!(c1.target, InitTransferTarget::Direct("alice".into()));
+        assert_eq!(c1.chunk_idx, 8);
+        assert!(!c1.is_final);
+        assert_eq!(c2.target, InitTransferTarget::Direct("bob".into()));
+        assert_eq!(c2.chunk_idx, 8);
+        assert!(!c2.is_final);
+
+        // 3. Epoch change drops stale Video AND Audio init without emitting final chunk.
+        assert!(sched.pop_next_due(100_000, &sid, 3, 250).is_none());
+        assert!(sched.is_empty());
+
+        // 4. Session mismatch and peer disconnect cancel pending transfers cleanly.
+        let bytes_c = Arc::new(vec![0xCCu8; 10 * STREAM_BLOCK_PAYLOAD_BYTES]);
+        assert!(sched.schedule(PendingInitTransfer {
+            target: InitTransferTarget::Direct("charlie".into()),
+            kind: InitTransferKind::Video,
+            session_id: other_sid,
+            epoch: 3,
+            total_len: bytes_c.len() as u32,
+            total_chunks: 10,
+            sig,
+            bytes: Arc::clone(&bytes_c),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        assert!(sched.pop_next_due(0, &sid, 3, 250).is_none());
+        assert!(sched.is_empty());
+
+        assert!(sched.schedule(PendingInitTransfer {
+            target: InitTransferTarget::Direct("dave".into()),
+            kind: InitTransferKind::Video,
+            session_id: sid,
+            epoch: 3,
+            total_len: bytes_c.len() as u32,
+            total_chunks: 10,
+            sig,
+            bytes: Arc::clone(&bytes_c),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        sched.remove_peer("dave");
+        assert!(sched.is_empty());
+
+        // 5. Queue capacity remains strictly bounded at MAX_PENDING_INIT_TRANSFERS.
+        for i in 0..MAX_PENDING_INIT_TRANSFERS {
+            assert!(sched.schedule(PendingInitTransfer {
+                target: InitTransferTarget::Direct(format!("p{i}")),
+                kind: InitTransferKind::Video,
+                session_id: sid,
+                epoch: 3,
+                total_len: bytes_c.len() as u32,
+                total_chunks: 10,
+                sig,
+                bytes: Arc::clone(&bytes_c),
+                next_chunk: 8,
+                next_send_at_us: 0,
+            }));
+        }
+        assert_eq!(sched.len(), MAX_PENDING_INIT_TRANSFERS);
+        assert!(!sched.schedule(PendingInitTransfer {
+            target: InitTransferTarget::Direct("overflow".into()),
+            kind: InitTransferKind::Video,
+            session_id: sid,
+            epoch: 3,
+            total_len: bytes_c.len() as u32,
+            total_chunks: 10,
+            sig,
+            bytes: bytes_c,
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        assert_eq!(sched.len(), MAX_PENDING_INIT_TRANSFERS);
+    }
+
+    #[test]
+    fn pending_init_transfers_prevents_restart_and_recovers_after_full_queue() {
+        use epilod_core::p2p_stream::STREAM_BLOCK_PAYLOAD_BYTES;
+        let sid_a = [0x11u8; 16];
+        let sid_b = [0x22u8; 16];
+        let sig_a = [0xA1u8; 64];
+        let sig_b = [0xB2u8; 64];
+        let payload_a = Arc::new(vec![0xAAu8; 11 * STREAM_BLOCK_PAYLOAD_BYTES]);
+        let payload_b = Arc::new(vec![0xBBu8; 11 * STREAM_BLOCK_PAYLOAD_BYTES]);
+        let target = InitTransferTarget::Direct("alice".into());
+        let mut sched = PendingInitTransfers::default();
+
+        // 1. Enqueue large transfer and advance partial progress (chunk 8 sent, chunk 9 next).
+        assert!(sched.schedule(PendingInitTransfer {
+            target: target.clone(),
+            kind: InitTransferKind::Video,
+            session_id: sid_a,
+            epoch: 2,
+            total_len: payload_a.len() as u32,
+            total_chunks: 11,
+            sig: sig_a,
+            bytes: Arc::clone(&payload_a),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        assert!(sched.has_active(
+            &target,
+            InitTransferKind::Video,
+            &sid_a,
+            2,
+            payload_a.len() as u32,
+            &sig_a,
+        ));
+        let c8 = sched.pop_next_due(0, &sid_a, 2, 250).unwrap();
+        assert_eq!(c8.chunk_idx, 8);
+        assert!(!c8.is_final);
+
+        // 2. Repeated enqueue of identical fresh payload must NOT reset next_chunk back to 8.
+        assert!(sched.schedule(PendingInitTransfer {
+            target: target.clone(),
+            kind: InitTransferKind::Video,
+            session_id: sid_a,
+            epoch: 2,
+            total_len: payload_a.len() as u32,
+            total_chunks: 11,
+            sig: sig_a,
+            bytes: Arc::clone(&payload_a),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        let c9 = sched.pop_next_due(100_000, &sid_a, 2, 250).unwrap();
+        assert_eq!(c9.chunk_idx, 9);
+        assert!(!c9.is_final);
+
+        // 3. Stale epoch / changed payload replaces immediately and restarts at chunk 8.
+        assert!(!sched.has_active(
+            &target,
+            InitTransferKind::Video,
+            &sid_a,
+            3,
+            payload_b.len() as u32,
+            &sig_b,
+        ));
+        assert!(sched.schedule(PendingInitTransfer {
+            target: target.clone(),
+            kind: InitTransferKind::Video,
+            session_id: sid_a,
+            epoch: 3,
+            total_len: payload_b.len() as u32,
+            total_chunks: 11,
+            sig: sig_b,
+            bytes: Arc::clone(&payload_b),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        let r8 = sched.pop_next_due(200_000, &sid_a, 3, 250).unwrap();
+        assert_eq!(r8.epoch, 3);
+        assert_eq!(r8.chunk_idx, 8);
+
+        // 4. Changed session replaces cleanly.
+        assert!(sched.schedule(PendingInitTransfer {
+            target: target.clone(),
+            kind: InitTransferKind::Video,
+            session_id: sid_b,
+            epoch: 3,
+            total_len: payload_b.len() as u32,
+            total_chunks: 11,
+            sig: sig_b,
+            bytes: Arc::clone(&payload_b),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        assert!(sched.pop_next_due(300_000, &sid_b, 3, 250).is_some());
+        assert!(sched.pop_next_due(400_000, &sid_b, 3, 250).is_some());
+        let done = sched.pop_next_due(500_000, &sid_b, 3, 250).unwrap();
+        assert!(done.is_final);
+        assert!(sched.is_empty());
+
+        // 5. Full queue rejects new target; freeing one slot allows retry to succeed.
+        for i in 0..MAX_PENDING_INIT_TRANSFERS {
+            assert!(sched.schedule(PendingInitTransfer {
+                target: InitTransferTarget::Direct(format!("peer-{i}")),
+                kind: InitTransferKind::Video,
+                session_id: sid_b,
+                epoch: 3,
+                total_len: payload_b.len() as u32,
+                total_chunks: 11,
+                sig: sig_b,
+                bytes: Arc::clone(&payload_b),
+                next_chunk: 8,
+                next_send_at_us: 0,
+            }));
+        }
+        let late_target = InitTransferTarget::Direct("late".into());
+        assert!(!sched.schedule(PendingInitTransfer {
+            target: late_target.clone(),
+            kind: InitTransferKind::Video,
+            session_id: sid_b,
+            epoch: 3,
+            total_len: payload_b.len() as u32,
+            total_chunks: 11,
+            sig: sig_b,
+            bytes: Arc::clone(&payload_b),
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        sched.remove_peer("peer-0");
+        assert!(sched.schedule(PendingInitTransfer {
+            target: late_target,
+            kind: InitTransferKind::Video,
+            session_id: sid_b,
+            epoch: 3,
+            total_len: payload_b.len() as u32,
+            total_chunks: 11,
+            sig: sig_b,
+            bytes: payload_b,
+            next_chunk: 8,
+            next_send_at_us: 0,
+        }));
+        assert_eq!(sched.len(), MAX_PENDING_INIT_TRANSFERS);
     }
 }

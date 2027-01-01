@@ -105,14 +105,20 @@ test("ContextMenu component supports sectioned headers with icons and nested fly
 
 test("WatchRoom and HomeScreen right-click menus are divided into sections with custom icons and submenus", () => {
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
-  for (const sectionId of [
-    "ctx-lbl-playback",
-    "ctx-lbl-tracks",
-    "ctx-lbl-media",
-    "ctx-lbl-party",
-    "ctx-lbl-app",
+  assert.equal(watchRoom.includes("ctx-lbl-playback"), false, "Top-level bloated section headers should be removed");
+  assert.equal(watchRoom.includes('id: "sub-close-media"'), false, "Duplicate sub-close-media entry should be removed");
+  for (const dividerId of ["div-media-party", "div-app"]) {
+    assert.equal(watchRoom.includes(dividerId), true, `WatchRoom ContextMenu missing divider ${dividerId}`);
+  }
+  for (const preservedId of [
+    "rate-current-watch",
+    "stream-start",
+    "stream-controls",
+    "ctx-highlight",
+    "ctx-brb",
+    "close-media",
   ]) {
-    assert.equal(watchRoom.includes(sectionId), true, `WatchRoom ContextMenu missing section ${sectionId}`);
+    assert.equal(watchRoom.includes(`id: "${preservedId}"`), true, `WatchRoom ContextMenu missing preserved action ${preservedId}`);
   }
   for (const submenuId of [
     "sub-playback-opts",
@@ -272,7 +278,7 @@ test("Rounded floating menus clip corners with overflow-hidden shells and scroll
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
   assert.doesNotMatch(watchRoom, /popover\.value\.tab === "reactions"[\s\S]{0,200}: "overflow-y-auto/);
   assert.match(watchRoom, /flex flex-col overflow-hidden rounded-\[22px\] p-3\.5/);
-  assert.match(watchRoom, /ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden -mr-2\.5 pr-2\.5/);
+  assert.match(watchRoom, /ep-menu-scroll flex-1 min-h-0 overflow-y-auto overflow-x-hidden -me-2\.5 pe-2\.5/);
 
   const homeScreen = readRepoFile("src/components/HomeScreen.tsx");
   assert.doesNotMatch(homeScreen, /max-h-\[calc\(100vh-4rem\)\] overflow-y-auto/);
@@ -385,7 +391,11 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
   const sourceFiles = listSourceFiles(path.join(REPO_ROOT, "src"));
   for (const file of sourceFiles) {
     const rel = path.relative(REPO_ROOT, file).replace(/\\/g, "/");
-    if (rel === "src/components/TitleBar.tsx" || rel === "src/components/ui/GlassHoverTip.tsx") continue;
+    if (
+      rel === "src/components/TitleBar.tsx" ||
+      rel === "src/components/ui/GlassHoverTip.tsx" ||
+      rel === "src/components/ui/avatar/AvatarCustomizerStudio.tsx"
+    ) continue;
     const content = fs.readFileSync(file, "utf8");
     const tipMatches = content.match(/<GlassHoverTip[^>]*placement=["']bottom["']/g);
     assert.equal(tipMatches, null, `Unexpected GlassHoverTip placement="bottom" in ${rel}`);

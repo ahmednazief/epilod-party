@@ -150,6 +150,7 @@ interface ChatState {
   unreadCount: number;
   unreadSinceId: string | null;
   chatOpen: boolean;
+  partyTabActive: boolean;
   replyToId: string | null;
   editingMsgId: string | null;
   typingPeers: Record<string, number>;
@@ -164,22 +165,28 @@ interface ChatState {
   historyIds: Record<string, true>;
   sessionDividerBeforeId: string | null;
   setChatOpen: (open: boolean) => void;
+  setPartyTabActive: (active: boolean) => void;
+  extendAllPeeksExpiry: (minRemainingMs?: number) => void;
   setReplyToId: (id: string | null) => void;
   setEditingMsgId: (id: string | null) => void;
   setSidebarWidth: (width: number) => void;
   setMessageDeliveryStatus: (id: string, status: ChatDeliveryStatus, error?: string | null) => void;
   recordPeerSeen: (username: string, lastMsgId: string, nowMs?: number) => void;
-  appendVoiceNoteMessage: (msg: {
-    id: string;
-    sender: string;
-    avatarId: string;
-    durationMs: number;
-    dataB64: string;
-    waveform: number[];
-    isSelf: boolean;
-    via: ChatTransportVia;
-    timestampMs?: number;
-  }) => void;
+  appendVoiceNoteMessage: (
+    msg: {
+      id: string;
+      sender: string;
+      avatarId: string;
+      durationMs: number;
+      dataB64: string;
+      waveform: number[];
+      isSelf: boolean;
+      via: ChatTransportVia;
+      timestampMs?: number;
+      deliveryStatus?: ChatDeliveryStatus;
+    },
+    options?: { allowPeek?: boolean },
+  ) => void;
   appendPollResultMessage: (
     snapshot: ChatPollSnapshot,
     options: { text: string; avatarId?: string; isSelf?: boolean },
@@ -299,6 +306,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   unreadCount: 0,
   unreadSinceId: null,
   chatOpen: false,
+  partyTabActive: true,
   replyToId: null,
   editingMsgId: null,
   typingPeers: {},
@@ -314,15 +322,59 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sessionDividerBeforeId: null,
 
   setChatOpen: (open) =>
-    set((s) => ({
-      chatOpen: open,
-      unreadCount: open ? 0 : s.unreadCount,
-      unreadSinceId: open ? s.unreadSinceId : null,
-      peeks: open ? [] : s.peeks,
-    })),
-  appendVoiceNoteMessage: (msg) =>
+    set((s) => {
+      if (open) {
+        if (s.partyTabActive) {
+          return {
+            chatOpen: true,
+            unreadCount: 0,
+            unreadSinceId: s.unreadSinceId,
+            peeks: [],
+          };
+        }
+        return { chatOpen: true };
+      }
+      return {
+        chatOpen: false,
+        unreadSinceId: null,
+      };
+    }),
+  setPartyTabActive: (active) =>
+    set((s) => {
+      if (active === s.partyTabActive) return s;
+      if (active && s.chatOpen) {
+        return {
+          partyTabActive: true,
+          unreadCount: 0,
+          peeks: [],
+        };
+      }
+      if (!active && s.chatOpen) {
+        return {
+          partyTabActive: false,
+          unreadSinceId: null,
+        };
+      }
+      return { partyTabActive: active };
+    }),
+  extendAllPeeksExpiry: (minRemainingMs = 2400) =>
+    set((s) => {
+      if (s.peeks.length === 0) return s;
+      const floor = Date.now() + minRemainingMs;
+      let changed = false;
+      const next = s.peeks.map((p) => {
+        if (p.expiresAtMs < floor) {
+          changed = true;
+          return { ...p, expiresAtMs: floor };
+        }
+        return p;
+      });
+      return changed ? { peeks: next } : s;
+    }),
+  appendVoiceNoteMessage: (msg, options) =>
     set((s) => {
       if (s.messages.some((m) => m.id === msg.id)) return s;
+      const nowMs = msg.timestampMs ?? Date.now();
       const nextMsg: ChatMessage = {
         id: msg.id,
         kind: "message",
@@ -331,11 +383,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         text: "",
         replyToId: null,
         isSelf: msg.isSelf,
-        timestampMs: msg.timestampMs ?? Date.now(),
+        timestampMs: nowMs,
         editedAtMs: null,
         reactions: {},
         via: msg.via,
-        deliveryStatus: "delivered",
+        deliveryStatus: msg.deliveryStatus ?? "delivered",
         voiceNote: {
           id: msg.id,
           durationMs: msg.durationMs,
@@ -344,9 +396,41 @@ export const useChatStore = create<ChatState>((set, get) => ({
         },
       };
       const messages = appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount);
+      const partyVisible = s.chatOpen && s.partyTabActive;
+      const shouldNotify = !msg.isSelf && !partyVisible;
+      const secs = Math.max(1, Math.round(msg.durationMs / 1000));
+      const peekText =
+        getLocale() === "ar"
+          ? `🎤 رسالة صوتية (${secs}ث)`
+          : `🎤 Voice note (${secs}s)`;
+      const nextPeeks =
+        shouldNotify && (options?.allowPeek ?? true)
+          ? [
+              ...s.peeks.filter((p) => p.expiresAtMs > nowMs && p.id !== msg.id),
+              {
+                id: msg.id,
+                sender: msg.sender,
+                avatarId: msg.avatarId,
+                text: peekText,
+                isMention: false,
+                createdAtMs: nowMs,
+                expiresAtMs: nowMs + CHAT_PEEK_TTL_MS,
+              },
+            ].slice(-MAX_CHAT_PEEKS)
+          : s.peeks;
       return {
         messages,
-        unreadCount: s.chatOpen || msg.isSelf ? s.unreadCount : s.unreadCount + 1,
+        unreadCount: shouldNotify ? s.unreadCount + 1 : s.unreadCount,
+        unreadSinceId: msg.isSelf
+          ? null
+          : partyVisible
+            ? null
+            : s.unreadSinceId ?? msg.id,
+        peeks: nextPeeks,
+        sessionDividerBeforeId:
+          s.sessionDividerBeforeId === null && s.historyLoadedCount > 0
+            ? nextMsg.id
+            : s.sessionDividerBeforeId,
       };
     }),
 
@@ -371,7 +455,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => {
       if (s.messages.some((m) => m.id === msgId)) return s;
       const messages = appendMessageCapped(s.messages, nextMsg, s.historyLoadedCount);
-      const counts = !(s.chatOpen || options.isSelf);
+      const partyVisible = s.chatOpen && s.partyTabActive;
+      const counts = !(partyVisible || options.isSelf);
       return {
         messages,
         unreadCount: counts ? s.unreadCount + 1 : s.unreadCount,
@@ -484,12 +569,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const localName = options?.localUsername?.trim().toLowerCase();
     const isMention = Boolean(
       localName &&
-        new RegExp(`(^|\\s)@${localName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\b|\\s|$)`, "i").test(
-          msg.text,
-        ),
+        new RegExp(
+          `(^|\\s)@${localName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?=$|[\\s.,!?;:،؛؟)\\]}])`,
+          "i",
+        ).test(msg.text),
     );
 
-    const shouldPeek = !state.chatOpen && ((options?.allowPeek ?? true) || isMention);
+    const partyVisible = state.chatOpen && state.partyTabActive;
+    const shouldPeek = !partyVisible && ((options?.allowPeek ?? true) || isMention);
     const nextPeeks = shouldPeek
       ? [
           ...state.peeks.filter((p) => p.expiresAtMs > nowMs && p.id !== msg.id),
@@ -505,11 +592,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         ].slice(-MAX_CHAT_PEEKS)
       : state.peeks;
 
-    const nextUnreadSince = state.chatOpen ? null : state.unreadSinceId ?? msg.id;
+    const nextUnreadSince = partyVisible ? null : state.unreadSinceId ?? msg.id;
 
     set({
       messages: appendMessageCapped(state.messages, nextMsg, state.historyLoadedCount),
-      unreadCount: state.chatOpen ? 0 : state.unreadCount + 1,
+      unreadCount: partyVisible ? 0 : state.unreadCount + 1,
       unreadSinceId: nextUnreadSince,
       typingPeers: nextTyping,
       peeks: nextPeeks,
@@ -792,7 +879,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       },
     };
 
-    const shouldPeek = !state.chatOpen && (options.allowPeek ?? true);
+    const partyVisible = state.chatOpen && state.partyTabActive;
+    const shouldPeek = !partyVisible && (options.allowPeek ?? true);
     const peekText = msg.caption?.trim()
       ? `📷 ${msg.caption.trim()}`
       : getLocale() === "ar"
@@ -816,8 +904,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set({
       messages: appendMessageCapped(state.messages, nextMsg, state.historyLoadedCount),
       pendingImageData: nextPending,
-      unreadCount: state.chatOpen ? 0 : state.unreadCount + 1,
-      unreadSinceId: state.chatOpen ? null : state.unreadSinceId ?? msg.id,
+      unreadCount: partyVisible ? 0 : state.unreadCount + 1,
+      unreadSinceId: partyVisible ? null : state.unreadSinceId ?? msg.id,
       peeks: nextPeeks,
       sessionDividerBeforeId:
         state.sessionDividerBeforeId === null && state.historyLoadedCount > 0
@@ -1056,6 +1144,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         unreadCount: 0,
         unreadSinceId: null,
         chatOpen: false,
+        partyTabActive: true,
         replyToId: null,
         editingMsgId: null,
         typingPeers: {},

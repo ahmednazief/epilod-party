@@ -1,5 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../i18n";
+import { toggleStreamAudioOnlyEmergency } from "../lib/playerActions";
+import { maskPeerDisplayName } from "../lib/syncController";
 import {
   mpvSetStreamShaders,
   safeMpvCall,
@@ -205,6 +207,7 @@ export const StreamPanel = memo(function StreamPanel({
 }: StreamPanelProps) {
   const { dir, t, locale } = useI18n();
   const isAr = locale === "ar";
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
   const selectedFilePath = useAppStore((s) => s.selectedFilePath);
   const loaded = usePlayerStore((s) => s.loaded);
   const pushNote = useNotificationStore((s) => s.push);
@@ -242,7 +245,7 @@ export const StreamPanel = memo(function StreamPanel({
     streamRole === "host"
       ? t("stream.hostingBadge")
       : activeStream?.hostUsername
-        ? `${t("stream.watchingBadge")} · ${activeStream.hostUsername}`
+        ? `${t("stream.watchingBadge")} · ${maskPeerDisplayName(activeStream.hostUsername, hideParticipants, isAr)}`
         : t("stream.watchingBadge");
 
   const previewQuality = hoveredQuality ?? streamQuality;
@@ -389,13 +392,30 @@ export const StreamPanel = memo(function StreamPanel({
               if (streamRole === "viewer") {
                 setStreamQuality(preset);
                 if (preset === "audio") {
+                  const prevAudioOnly = audioOnlyEmergency;
                   setAudioOnlyEmergency(true);
-                  void streamViewerSetAudioOnly(true).catch(() => undefined);
+                  void streamViewerSetAudioOnly(true).catch(() => {
+                    setAudioOnlyEmergency(prevAudioOnly);
+                    setStreamQuality(prevPreset);
+                    pushNote(
+                      "error",
+                      isAr ? "تعذّر التبديل إلى وضع الصوت فقط" : "Could not switch to audio-only mode",
+                    );
+                    playSoundCue("errorTone");
+                  });
                   return;
                 }
                 if (audioOnlyEmergency) {
                   setAudioOnlyEmergency(false);
-                  void streamViewerSetAudioOnly(false).catch(() => undefined);
+                  void streamViewerSetAudioOnly(false).catch(() => {
+                    setAudioOnlyEmergency(true);
+                    setStreamQuality(prevPreset);
+                    pushNote(
+                      "error",
+                      isAr ? "تعذّر إعادة تفعيل الفيديو" : "Could not re-enable video",
+                    );
+                    playSoundCue("errorTone");
+                  });
                 }
                 const targetKbps =
                   preset === "auto" ? 0 : STREAM_QUALITY_PROFILES[preset].targetKbps;
@@ -403,6 +423,18 @@ export const StreamPanel = memo(function StreamPanel({
                   preset === "auto" ? 0 : STREAM_QUALITY_PROFILES[preset].maxHeight;
                 setSwitchingQuality(true);
                 void streamViewerRequestQuality(targetKbps, maxHeight)
+                  .then(() => {
+                    pushNote(
+                      "info",
+                      isAr
+                        ? preset === "auto"
+                          ? "تم إرسال طلب جودة تلقائية للمضيف"
+                          : `تم إرسال طلب ${maxHeight}p للمضيف`
+                        : preset === "auto"
+                          ? "Requested Auto quality from host"
+                          : `Requested ${maxHeight}p quality from host`,
+                    );
+                  })
                   .catch(() => {
                     setStreamQuality(prevPreset);
                     pushNote(
@@ -464,8 +496,8 @@ export const StreamPanel = memo(function StreamPanel({
         <p className="px-1.5 text-[11px] text-white/55 leading-snug">
           {streamRole === "viewer" && previewQuality !== "audio" && previewQuality !== "auto"
             ? isAr
-              ? `يضبط البث لجميع المشاهدين على ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`
-              : `Requests ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps from host`
+              ? `يطلب من المضيف ضبط جودة البث للغرفة على ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`
+              : `Requests host to switch room quality to ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`
             : qualityCaption}
         </p>
         {streamRole === "host" &&
@@ -473,10 +505,10 @@ export const StreamPanel = memo(function StreamPanel({
           (streamSwarmStats.betterHostUploadKbps ?? 0) >= 1200 && (
             <p className="px-1.5 pt-0.5 text-[11px] text-emerald-200/80 leading-snug">
               {isAr
-                ? `${streamSwarmStats.betterHostPeer} لديه نفس الملف وسرعة رفع أعلى (${(
+                ? `${maskPeerDisplayName(streamSwarmStats.betterHostPeer, hideParticipants, isAr)} لديه نفس الملف وسرعة رفع أعلى (${(
                     (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
                   ).toFixed(1)} ميجا) — يمكنه الاستضافة لبث أكثر سلاسة`
-                : `${streamSwarmStats.betterHostPeer} has the same file with faster upload (${(
+                : `${maskPeerDisplayName(streamSwarmStats.betterHostPeer, hideParticipants, isAr)} has the same file with faster upload (${(
                     (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
                   ).toFixed(1)} Mbps) — can host for smoother playback`}
             </p>
@@ -517,8 +549,16 @@ export const StreamPanel = memo(function StreamPanel({
             },
           ]}
           onChange={(mode) => {
+            const prevMode = streamDataMode;
             setStreamDataMode(mode);
-            void streamSetDataMode(mode).catch(() => undefined);
+            void streamSetDataMode(mode).catch(() => {
+              setStreamDataMode(prevMode);
+              pushNote(
+                "error",
+                isAr ? "تعذّر تغيير وضع الشبكة" : "Could not update network mode",
+              );
+              playSoundCue("errorTone");
+            });
           }}
         />
         <p className="px-1.5 text-[11px] text-white/55 leading-snug">
@@ -534,9 +574,17 @@ export const StreamPanel = memo(function StreamPanel({
             aria-checked={qualityPriority && streamDataMode !== "saver"}
             disabled={streamDataMode === "saver"}
             onClick={() => {
+              const prevPriority = qualityPriority;
               const next = !qualityPriority;
               setQualityPriority(next);
-              void streamSetQualityPriority(next).catch(() => undefined);
+              void streamSetQualityPriority(next).catch(() => {
+                setQualityPriority(prevPriority);
+                pushNote(
+                  "error",
+                  isAr ? "تعذّر تحديث أولوية الجودة" : "Could not update quality priority",
+                );
+                playSoundCue("errorTone");
+              });
             }}
             className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
           >
@@ -620,19 +668,7 @@ export const StreamPanel = memo(function StreamPanel({
             type="button"
             role="menuitemcheckbox"
             aria-checked={audioOnlyEmergency}
-            onClick={() => {
-              const next = !audioOnlyEmergency;
-              setAudioOnlyEmergency(next);
-              if (next) {
-                setStreamQuality("audio");
-              } else if (streamQuality === "audio") {
-                setStreamQuality("auto");
-                if (streamRole === "viewer") {
-                  void streamViewerRequestQuality(0, 0).catch(() => undefined);
-                }
-              }
-              void streamViewerSetAudioOnly(next).catch(() => undefined);
-            }}
+            onClick={() => toggleStreamAudioOnlyEmergency(!audioOnlyEmergency)}
             className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer"
           >
             <span className="flex items-center gap-2.5 min-w-0">
@@ -661,6 +697,13 @@ export const StreamPanel = memo(function StreamPanel({
                 playSoundCue("streamStopped");
                 onClose?.();
               })
+              .catch(() => {
+                pushNote(
+                  "error",
+                  isAr ? "تعذّر إيقاف البث" : "Could not stop the stream",
+                );
+                playSoundCue("errorTone");
+              })
               .finally(() => {
                 setStopping(false);
               });
@@ -688,6 +731,13 @@ export const StreamPanel = memo(function StreamPanel({
               .then(() => {
                 playSoundCue("streamStopped");
                 onClose?.();
+              })
+              .catch(() => {
+                pushNote(
+                  "error",
+                  isAr ? "تعذّر مغادرة البث" : "Could not leave the stream",
+                );
+                playSoundCue("errorTone");
               })
               .finally(() => {
                 setStopping(false);

@@ -1,9 +1,17 @@
 import { RuntimeUnavailableError } from "./bridge";
 import { t, getLocale } from "../i18n";
 
+function stripTechnicalPrefix(raw: string): string {
+  return raw
+    .replace(/^(?:TypeError|SyntaxError|ReferenceError|Invoke error|Uncaught Error|IPC error|Error):\s*/i, "")
+    .trim();
+}
+
 function localizeKnownError(raw: string): string | null {
-  if (getLocale() !== "ar") return null;
-  const lower = raw.toLowerCase();
+  const isAr = getLocale() === "ar";
+  const cleaned = stripTechnicalPrefix(raw);
+  const lower = cleaned.toLowerCase();
+
   if (lower.includes("incorrect room password") || lower.includes("bad_password")) {
     return t("err.badPassword");
   }
@@ -25,15 +33,21 @@ function localizeKnownError(raw: string): string | null {
   if (lower.includes("requires epilod cloud")) {
     return t("err.cloudOnly");
   }
-  if (lower.includes("timed out")) {
-    return t("err.timeout");
+  if (lower.includes("timed out") || lower.includes("timeout")) {
+    return isAr
+      ? t("err.timeout")
+      : "That took too long. Check your connection and try again.";
   }
   if (
     lower.includes("failed to fetch") ||
     lower.includes("networkerror") ||
-    lower.includes("network error")
+    lower.includes("network error") ||
+    lower.includes("econnreset") ||
+    lower.includes("enotfound")
   ) {
-    return "تعذّر الاتصال بالإنترنت — تأكد من الشبكة وحاول مرة أخرى.";
+    return isAr
+      ? "تعذّر الاتصال بالإنترنت. تأكد من الشبكة وحاول مجدداً."
+      : "Couldn't reach the server. Check your connection and try again.";
   }
   if (
     lower.includes("websocket") ||
@@ -41,31 +55,64 @@ function localizeKnownError(raw: string): string | null {
     lower.includes("econnrefused") ||
     lower.includes("dns")
   ) {
-    return "تعذّر الوصول إلى الخادم — تأكد من اتصالك بالإنترنت.";
+    return isAr
+      ? "تعذّر الوصول إلى الخادم. تأكد من اتصالك بالإنترنت."
+      : "Couldn't connect to the server. Check your internet connection.";
+  }
+  if (
+    /\bhttp\s*5\d\d\b/.test(lower) ||
+    lower.includes("bad gateway") ||
+    lower.includes("service unavailable") ||
+    lower.includes("internal server error")
+  ) {
+    return isAr
+      ? "الخادم مشغول مؤقتاً. حاول مرة أخرى بعد لحظات."
+      : "The server is temporarily unavailable. Try again in a moment.";
+  }
+  if (lower.includes("unexpected token") || lower.includes("invalid json")) {
+    return isAr
+      ? "وصل رد غير سليم من الخادم. حاول مرة أخرى."
+      : "Received an invalid response from the server. Please try again.";
   }
   if (lower.includes("offline") || lower.includes("disconnected")) {
-    return "انقطع الاتصال — جارٍ المحاولة مجدداً.";
+    return isAr
+      ? "انقطع الاتصال، جارٍ إعادة الربط…"
+      : "Connection lost. Reconnecting…";
   }
-  if (lower.includes("permission denied") || lower.includes("notallowederror")) {
-    return "تم رفض الصلاحية المطلوبة.";
+  if (
+    lower.includes("permission denied") ||
+    lower.includes("notallowederror") ||
+    lower.includes("eacces")
+  ) {
+    return isAr
+      ? "لم يتم منح الصلاحية المطلوبة."
+      : "Permission denied. Allow access and try again.";
   }
-  if (lower.includes("file not found") || lower.includes("no such file")) {
-    return "الملف غير موجود أو تم نقله من مكانه.";
+  if (
+    lower.includes("file not found") ||
+    lower.includes("no such file") ||
+    lower.includes("enoent")
+  ) {
+    return isAr
+      ? "الملف غير موجود أو تم نقله من مكانه."
+      : "The file couldn't be found or was moved.";
   }
   if (lower.includes("room_full") || lower.includes("room is full")) {
-    return "الغرفة ممتلئة حالياً.";
+    return isAr ? "الغرفة ممتلئة حاليًا." : "This room is currently full.";
   }
   if (lower.includes("room code is already in use")) {
-    return "رمز الغرفة مستخدم بالفعل — جرّب رمزاً آخر.";
+    return isAr
+      ? "رمز الغرفة مستخدم بالفعل، جرّب رمزاً آخر."
+      : "That room code is already in use. Try another one.";
   }
   if (lower.includes("cannot remove this participant")) {
-    return "لا يمكنك إخراج هذا العضو.";
+    return isAr ? "لا يمكنك إخراج هذا العضو." : "You can't remove this participant.";
   }
   if (lower.includes("exceeds payload limit") || lower.includes("exceeds 4 kb limit")) {
-    return "الرسالة أطول من الحد المسموح.";
+    return isAr ? "الرسالة أطول من الحد المسموح." : "This message is too long to send.";
   }
   if (lower.includes("invalid cloud endpoint")) {
-    return "عنوان الخادم غير صالح.";
+    return isAr ? "عنوان الخادم غير صالح." : "The server address is invalid.";
   }
   return null;
 }
@@ -78,11 +125,11 @@ export function formatUserError(err: unknown, fallback?: string): string {
       : err.message;
   }
   if (typeof err === "string") {
-    const clean = err.trim();
+    const clean = stripTechnicalPrefix(err);
     return localizeKnownError(clean) || clean || safeFallback;
   }
   if (err instanceof Error) {
-    const clean = err.message.trim();
+    const clean = stripTechnicalPrefix(err.message);
     return localizeKnownError(clean) || clean || safeFallback;
   }
   if (
@@ -91,7 +138,7 @@ export function formatUserError(err: unknown, fallback?: string): string {
     "message" in err &&
     typeof (err as { message?: unknown }).message === "string"
   ) {
-    const clean = ((err as { message: string }).message || "").trim();
+    const clean = stripTechnicalPrefix((err as { message: string }).message || "");
     return localizeKnownError(clean) || clean || safeFallback;
   }
   return safeFallback;

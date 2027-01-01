@@ -41,16 +41,30 @@ impl Drop for KeepAwakeGuard {
 
 #[cfg(windows)]
 fn apply_execution_state(keep_awake: bool) {
+    use std::sync::{mpsc, OnceLock};
     use windows_sys::Win32::System::Power::{
         SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED,
     };
-    unsafe {
-        if keep_awake {
-            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
-        } else {
-            SetThreadExecutionState(ES_CONTINUOUS);
-        }
-    }
+
+    static KEEP_AWAKE_TX: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
+    let tx = KEEP_AWAKE_TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let _ = std::thread::Builder::new()
+            .name("epilod-keep-awake".to_string())
+            .spawn(move || {
+                while let Ok(active) = rx.recv() {
+                    unsafe {
+                        if active {
+                            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+                        } else {
+                            SetThreadExecutionState(ES_CONTINUOUS);
+                        }
+                    }
+                }
+            });
+        tx
+    });
+    let _ = tx.send(keep_awake);
 }
 
 #[cfg(not(windows))]
@@ -344,6 +358,19 @@ mod tests {
             assert_eq!(KeepAwakeGuard::active_count(), base + 1);
             drop(g1);
         }
+        assert_eq!(KeepAwakeGuard::active_count(), base);
+    }
+
+    #[test]
+    fn keep_awake_guard_cross_thread_drop_resets_count() {
+        let base = KeepAwakeGuard::active_count();
+        let guard = KeepAwakeGuard::acquire();
+        assert_eq!(KeepAwakeGuard::active_count(), base + 1);
+        std::thread::spawn(move || {
+            drop(guard);
+        })
+        .join()
+        .expect("drop thread joins cleanly");
         assert_eq!(KeepAwakeGuard::active_count(), base);
     }
 

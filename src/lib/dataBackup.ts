@@ -1,5 +1,7 @@
 import { getLocale } from "../i18n";
+import { FALLBACK_APP_VERSION } from "./appVersion";
 import { useAppStore } from "../store/useAppStore";
+import { useCustomAvatarsStore } from "../store/useCustomAvatarsStore";
 import { sanitizeWatcherIdentityForStorage } from "./backupIdentitySanitize";
 import { runTransactionalRestore } from "./backupTransactional";
 import { getExportableWatcherIdentityJson } from "./presence";
@@ -275,7 +277,7 @@ export function collectBackupData(stripPaths = true): BackupDataPayload {
   };
 }
 
-export function buildBackupEnvelopeJson(appVersion = "0.1.5"): string {
+export function buildBackupEnvelopeJson(appVersion = FALLBACK_APP_VERSION): string {
   const data = collectBackupData();
   const envelope: EpilodBackupEnvelope = {
     format: BACKUP_FORMAT,
@@ -479,6 +481,7 @@ function applySettingsToLocalAndStore(settings: Record<string, string>, mode: "m
   useVoiceStore.getState().hydrateFromStorage();
   useFriendsStore.getState().hydrateFromStorage();
   useNotificationPrefsStore.getState().hydrateFromStorage();
+  useCustomAvatarsStore.getState().hydrateFromStorage();
 }
 
 const PREF_STORAGE_KEYS = [

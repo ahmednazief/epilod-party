@@ -7,7 +7,7 @@ import {
   AppShuffleIcon,
   AppStudioIcon,
 } from "./AppIcons";
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ACHROMATIC_AVATAR_ACCENT_RGB,
   hexToRgbTriplet,
@@ -18,22 +18,23 @@ import { AnimatedCollapse } from "./AnimatedCollapse";
 import { GlassHoverTip } from "./GlassHoverTip";
 import { SegmentedTabs } from "./SegmentedTabs";
 import { getLocale, useI18n } from "../../i18n";
+import { formatPlural } from "../../i18n/plural";
+import { useCustomAvatarsStore } from "../../store/useCustomAvatarsStore";
+import { useNotificationStore } from "../../store/useNotificationStore";
 import { LtrToken } from "./LtrToken";
-import { AvatarCustomizerStudio } from "./avatar/AvatarCustomizerStudio";
+const AvatarStudioModal = lazy(() =>
+  import("./avatar/AvatarCustomizerStudio").then((m) => ({ default: m.AvatarStudioModal })),
+);
 import { CustomAvatarSvgContent } from "./avatar/CustomAvatarRenderer";
 import {
   BG_THEMES,
   decodeCustomAvatar,
   encodeCustomAvatar,
   isValidCustomAvatarId,
-  loadSavedCustomAvatars,
   MAX_SAVED_CUSTOM_AVATARS,
   OUTFIT_COLORS,
   presetToStartingRecipe,
   randomizeCustomRecipe,
-  removeSavedCustomAvatar,
-  saveCustomAvatarsList,
-  upsertSavedCustomAvatar,
   type CustomAvatarId,
 } from "./avatar/customAvatarSchema";
 
@@ -101,6 +102,33 @@ export const AVATAR_PRESETS: readonly AvatarPreset[] = [
   { id: "astro-pip", label: "Astro", category: "characters" },
   { id: "astro-rose", label: "Astro Rose", category: "characters" },
 ] as const;
+
+const PRESET_LABELS_AR: Record<PresetAvatarId, string> = {
+  nova: "نوفا",
+  "nova-star": "نوفا ستار",
+  luna: "لونا",
+  "luna-mint": "لونا نعناع",
+  sakura: "ساكورا",
+  "sakura-gold": "ساكورا ذهبي",
+  maya: "مايا",
+  "aria-beret": "آريا",
+  leo: "ليو",
+  "leo-amber": "ليو كهرماني",
+  kai: "كاي",
+  "kai-crimson": "كاي قرمزي",
+  omar: "عمر",
+  "omar-cobalt": "عمر أزرق",
+  zayd: "زيد",
+  "milo-gamer": "مايلو",
+  "snoo-violet": "بوب بوت",
+  "snoo-cinema": "سينما",
+  "snoo-gold": "ستار بوت",
+  "snoo-mint": "مينت بوت",
+  "mochi-cat": "موتشي",
+  "kuro-cat": "كورو",
+  "astro-pip": "أسترو",
+  "astro-rose": "أسترو روز",
+};
 
 export const DEFAULT_AVATAR_ID: AvatarId = "snoo-violet";
 
@@ -889,6 +917,8 @@ interface AvatarPickerProps {
   value: AvatarId;
   onChange: (avatarId: AvatarId) => void;
   compact?: boolean;
+  parentOpen?: boolean;
+  openStudioSeq?: number;
   onStudioModeChange?: (active: boolean) => void;
 }
 
@@ -898,9 +928,12 @@ export function AvatarPicker({
   value,
   onChange,
   compact = false,
+  parentOpen = true,
+  openStudioSeq = 0,
   onStudioModeChange,
 }: AvatarPickerProps) {
-  const { t } = useI18n();
+  const { t, dir } = useI18n();
+  const isAr = dir === "rtl";
   const [filter, setFilter] = useState<"all" | AvatarCategory>("all");
   const [expanded, setExpanded] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
@@ -908,20 +941,42 @@ export function AvatarPicker({
     isValidCustomAvatarId(value) ? value : encodeCustomAvatar(presetToStartingRecipe(value)),
   );
   const [editingSlotId, setEditingSlotId] = useState<CustomAvatarId | null>(null);
-  const [savedCustoms, setSavedCustoms] = useState<CustomAvatarId[]>(() =>
-    loadSavedCustomAvatars(),
-  );
+  const savedCustoms = useCustomAvatarsStore((s) => s.savedCustoms);
+  const ensureSaved = useCustomAvatarsStore((s) => s.ensureSaved);
+  const upsertSaved = useCustomAvatarsStore((s) => s.upsert);
+  const removeSaved = useCustomAvatarsStore((s) => s.remove);
+  const restoreSavedAt = useCustomAvatarsStore((s) => s.restoreAt);
+  const [deletedUndo, setDeletedUndo] = useState<{
+    id: CustomAvatarId;
+    index: number;
+    wasActive: boolean;
+  } | null>(null);
+  const undoTimerRef = useRef<number | null>(null);
   const extraPresence = useAnimatedPresence(expanded, 340);
 
   useEffect(() => {
-    if (isValidCustomAvatarId(value) && !savedCustoms.includes(value)) {
-      const next = upsertSavedCustomAvatar(savedCustoms, value);
-      setSavedCustoms(next);
-      saveCustomAvatarsList(next);
+    if (isValidCustomAvatarId(value)) {
+      ensureSaved(value);
     }
-  }, [value, savedCustoms]);
+  }, [value, ensureSaved]);
+
+  useEffect(() => {
+    if (!parentOpen && studioOpen) {
+      setStudioOpen(false);
+      onStudioModeChange?.(false);
+    }
+  }, [parentOpen, studioOpen, onStudioModeChange]);
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    };
+  }, []);
+
+  const [studioEverOpened, setStudioEverOpened] = useState(false);
 
   const setStudioActive = (active: boolean) => {
+    if (active) setStudioEverOpened(true);
     setStudioOpen(active);
     onStudioModeChange?.(active);
   };
@@ -929,11 +984,6 @@ export function AvatarPicker({
   const openStudioFor = (initial: CustomAvatarId, replaceSlot: CustomAvatarId | null) => {
     setStudioInitialId(initial);
     setEditingSlotId(replaceSlot);
-    onChange(initial);
-    const nextSaved = upsertSavedCustomAvatar(savedCustoms, initial, replaceSlot);
-    setSavedCustoms(nextSaved);
-    saveCustomAvatarsList(nextSaved);
-    setEditingSlotId(initial);
     setStudioActive(true);
   };
 
@@ -947,37 +997,74 @@ export function AvatarPicker({
   };
 
   const handleNewCustomClick = () => {
-    const fresh = encodeCustomAvatar(randomizeCustomRecipe("girl"));
+    const inferredBase = isValidCustomAvatarId(value)
+      ? decodeCustomAvatar(value).base === 1
+        ? "boy"
+        : "girl"
+      : AVATAR_PRESETS.find((p) => p.id === value)?.category === "boys"
+        ? "boy"
+        : "girl";
+    const fresh = encodeCustomAvatar(randomizeCustomRecipe(inferredBase));
     openStudioFor(fresh, null);
   };
 
-  const handleStudioChange = (nextId: CustomAvatarId) => {
+  const lastOpenStudioSeqRef = useRef(openStudioSeq);
+  useEffect(() => {
+    if (openStudioSeq > lastOpenStudioSeqRef.current) {
+      lastOpenStudioSeqRef.current = openStudioSeq;
+      if (isValidCustomAvatarId(value)) {
+        openStudioFor(value, value);
+      } else {
+        const starter = encodeCustomAvatar(presetToStartingRecipe(value));
+        openStudioFor(starter, null);
+      }
+    }
+  }, [openStudioSeq, value]);
+
+  const handleStudioSave = (nextId: CustomAvatarId) => {
+    upsertSaved(nextId, editingSlotId);
     onChange(nextId);
-    const nextSaved = upsertSavedCustomAvatar(savedCustoms, nextId, editingSlotId);
-    setSavedCustoms(nextSaved);
-    saveCustomAvatarsList(nextSaved);
-    setEditingSlotId(nextId);
+    setStudioActive(false);
+    useNotificationStore
+      .getState()
+      .push(
+        "info",
+        getLocale() === "ar" ? "تم حفظ شخصيتك" : "Character saved",
+        2200,
+        "avatar-saved",
+      );
+  };
+
+  const handleStudioCancel = () => {
+    setStudioActive(false);
   };
 
   const handleDeleteSavedCustom = (targetId: CustomAvatarId) => {
-    const nextSaved = removeSavedCustomAvatar(savedCustoms, targetId);
-    setSavedCustoms(nextSaved);
-    saveCustomAvatarsList(nextSaved);
-    if (value === targetId) {
+    const { removedIndex, nextSaved } = removeSaved(targetId);
+    const wasActive = value === targetId;
+    if (wasActive) {
       onChange(nextSaved[0] ?? DEFAULT_AVATAR_ID);
     }
+    if (undoTimerRef.current !== null) window.clearTimeout(undoTimerRef.current);
+    setDeletedUndo({ id: targetId, index: Math.max(0, removedIndex), wasActive });
+    undoTimerRef.current = window.setTimeout(() => {
+      setDeletedUndo(null);
+      undoTimerRef.current = null;
+    }, 6000);
   };
 
-  if (studioOpen) {
-    return (
-      <AvatarCustomizerStudio
-        initialId={studioInitialId}
-        onChange={handleStudioChange}
-        onBack={() => setStudioActive(false)}
-        compact={compact}
-      />
-    );
-  }
+  const handleUndoDelete = () => {
+    if (!deletedUndo) return;
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+    restoreSavedAt(deletedUndo.id, deletedUndo.index);
+    if (deletedUndo.wasActive) {
+      onChange(deletedUndo.id);
+    }
+    setDeletedUndo(null);
+  };
 
   const visiblePresets =
     filter === "all"
@@ -1019,26 +1106,32 @@ export function AvatarPicker({
     const selected = preset.id === value;
     const isHidden = Boolean(opts?.hidden);
     return (
-      <button
+      <GlassHoverTip
         key={preset.id}
-        type="button"
-        onClick={() => onChange(preset.id)}
-        aria-label={preset.label}
-        aria-pressed={selected}
-        aria-hidden={isHidden || undefined}
-        tabIndex={isHidden ? -1 : undefined}
-        data-revealed={
-          opts?.revealed === undefined ? undefined : opts.revealed ? "true" : "false"
-        }
-        title={preset.label}
-        className={`ep-press rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
-          selected
-            ? "bg-accent/25 ring-2 ring-accent-soft text-white shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
-            : "bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white"
-        } ${opts?.extraClass ?? ""}`}
+        disabled={isHidden}
+        delayMs={260}
+        label={getLocale() === "ar" ? PRESET_LABELS_AR[preset.id] : preset.label}
+        className="flex w-full"
       >
-        <ProfileAvatar avatarId={preset.id} size={avatarSize} />
-      </button>
+        <button
+          type="button"
+          onClick={() => onChange(preset.id)}
+          aria-label={preset.label}
+          aria-pressed={selected}
+          aria-hidden={isHidden || undefined}
+          tabIndex={isHidden ? -1 : undefined}
+          data-revealed={
+            opts?.revealed === undefined ? undefined : opts.revealed ? "true" : "false"
+          }
+          className={`ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
+            selected
+              ? "bg-accent/25 ring-2 ring-accent-soft text-white shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
+              : "bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white"
+          } ${opts?.extraClass ?? ""}`}
+        >
+          <ProfileAvatar avatarId={preset.id} size={avatarSize} />
+        </button>
+      </GlassHoverTip>
     );
   };
 
@@ -1046,49 +1139,89 @@ export function AvatarPicker({
 
   return (
     <div className="anim-tab-in space-y-3">
-      {savedCustoms.length > 0 && (
-        <div className="rounded-2xl bg-white/[0.03] p-2.5 space-y-2">
-          <div className="flex items-center justify-between px-0.5 gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-white/90">
-              <AppCustomCharsIcon size={13} className="text-accent-soft" />
-              <span>{getLocale() === "ar" ? "شخصياتي" : "My Characters"}</span>
+      {savedCustoms.length > 0 ? (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2 px-0.5">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-white/92 min-w-0">
+              <AppCustomCharsIcon size={14} className="text-accent-soft shrink-0" />
+              <span className="truncate">{isAr ? "شخصياتي" : "My Characters"}</span>
+              <GlassHoverTip
+                disabled={savedCustoms.length < MAX_SAVED_CUSTOM_AVATARS}
+                label={
+                  isAr
+                    ? "الحد الأقصى 4 شخصيات — عدّل شخصية أو احذف واحدة لإضافة جديدة"
+                    : "Max 4 saved — edit one or remove to add more"
+                }
+              >
+                <span className="text-[10.5px] font-medium text-white/40 num shrink-0">
+                  {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
+                </span>
+              </GlassHoverTip>
             </span>
-            <div className="flex items-center gap-2 shrink-0">
-              {isCustomActive && (
-                <GlassHoverTip label={getLocale() === "ar" ? "تعديل الشخصية في الاستوديو" : "Edit custom character in Studio"}>
-                  <button
-                    type="button"
-                    onClick={handleCustomizeClick}
-                    className="ep-bar-pill ep-press h-5.5 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/85 hover:text-white cursor-pointer"
-                  >
-                    <AppEditIcon size={10.5} className="shrink-0" />
-                    <span>{getLocale() === "ar" ? "تعديل" : "Edit"}</span>
-                  </button>
-                </GlassHoverTip>
-              )}
-              <span className="text-[10px] text-muted num">
-                {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
-              </span>
-            </div>
+            <GlassHoverTip
+              label={
+                isCustomActive
+                  ? isAr
+                    ? "تعديل الشخصية الحالية في الاستوديو"
+                    : "Edit current character in Studio"
+                  : isAr
+                    ? "تصميم شخصية مخصصة جديدة في الاستوديو"
+                    : "Design a new custom character in Studio"
+              }
+            >
+              <button
+                type="button"
+                onClick={handleCustomizeClick}
+                className="ep-studio-entry-pill ep-press h-7 px-2.5 rounded-xl inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer shrink-0"
+              >
+                <AppStudioIcon size={13} className="shrink-0" />
+                <span>
+                  {isCustomActive
+                    ? isAr
+                      ? "تخصيص"
+                      : "Customize"
+                    : isAr
+                      ? "صمّم شخصيتك"
+                      : "Design Yours"}
+                </span>
+              </button>
+            </GlassHoverTip>
           </div>
           <div className={`grid grid-cols-4 ${gridGapClass}`}>
             {savedCustoms.map((customId, idx) => {
               const selected = value === customId;
+              const accentRgb = resolveAvatarAccentRgb(customId);
               return (
                 <div key={customId} className="relative group">
                   <button
                     type="button"
                     onClick={() => onChange(customId)}
+                    onDoubleClick={() => openStudioFor(customId, customId)}
                     aria-label={getLocale() === "ar" ? `شخصية مخصصة ${idx + 1}` : `Custom Character ${idx + 1}`}
                     aria-pressed={selected}
-                    className={`ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
-                      selected
-                        ? "bg-accent/25 ring-2 ring-accent-soft text-white shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
-                        : "bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white"
+                    style={{ ["--ep-tile-rgb" as string]: accentRgb }}
+                    className={`ep-custom-avatar-tile ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
+                      selected ? "text-white" : "text-secondary hover:text-white"
                     }`}
                   >
                     <ProfileAvatar avatarId={customId} size={avatarSize} />
                   </button>
+                  <GlassHoverTip
+                    label={getLocale() === "ar" ? "تعديل الشخصية" : "Edit character"}
+                    className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -start-1 inline-flex"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openStudioFor(customId, customId);
+                      }}
+                      aria-label={getLocale() === "ar" ? "تعديل الشخصية" : "Edit character"}
+                      className="ep-bar-icon-btn ep-press w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                    >
+                      <AppEditIcon size={9.5} />
+                    </button>
+                  </GlassHoverTip>
                   <GlassHoverTip
                     label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
                     className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -end-1 inline-flex"
@@ -1118,11 +1251,11 @@ export function AvatarPicker({
                   type="button"
                   onClick={handleNewCustomClick}
                   aria-label={getLocale() === "ar" ? "إنشاء شخصية مخصصة جديدة" : "Create new custom character"}
-                  className="ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white cursor-pointer"
+                  className="ep-custom-avatar-add-tile ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center text-secondary hover:text-white cursor-pointer"
                 >
                   <span
                     style={{ width: avatarSize, height: avatarSize }}
-                    className="rounded-full bg-white/[0.05] border border-white/10 flex items-center justify-center"
+                    className="rounded-full bg-accent/10 border border-accent-soft/20 text-accent-soft flex items-center justify-center"
                   >
                     <AppPlusIcon size={18} />
                   </span>
@@ -1130,6 +1263,40 @@ export function AvatarPicker({
               </GlassHoverTip>
             )}
           </div>
+          <div className="h-px bg-white/[0.06] mt-1" aria-hidden="true" />
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={handleCustomizeClick}
+          className="ep-studio-entry-pill ep-press w-full h-9 px-3.5 rounded-2xl flex items-center justify-between gap-2 text-xs font-medium cursor-pointer"
+        >
+          <span className="inline-flex items-center gap-2 min-w-0">
+            <AppStudioIcon size={14} className="shrink-0 text-accent-bright" />
+            <span className="truncate">
+              {isAr ? "صمّم شخصيتك الخاصة" : "Design your own character"}
+            </span>
+          </span>
+          <AppChevronIcon
+            direction={isAr ? "left" : "right"}
+            size={12}
+            className="opacity-75 shrink-0"
+          />
+        </button>
+      )}
+
+      {deletedUndo && (
+        <div className="anim-tab-in flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-white/[0.05] text-[11px]">
+          <span className="text-secondary truncate">
+            {getLocale() === "ar" ? "تم حذف الشخصية" : "Character removed"}
+          </span>
+          <button
+            type="button"
+            onClick={handleUndoDelete}
+            className="ep-press font-semibold text-accent-soft hover:text-white cursor-pointer shrink-0"
+          >
+            {getLocale() === "ar" ? "تراجع" : "Undo"}
+          </button>
         </div>
       )}
 
@@ -1149,30 +1316,16 @@ export function AvatarPicker({
             setExpanded(false);
           }}
           trailing={
-            <div className="flex items-center gap-1.5">
-              <GlassHoverTip label={t("avatar.random")}>
-                <button
-                  type="button"
-                  onClick={handleRandomAvatar}
-                  aria-label={t("avatar.random")}
-                  className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
-                >
-                  <AppShuffleIcon size={12} />
-                </button>
-              </GlassHoverTip>
-              {savedCustoms.length === 0 && (
-                <GlassHoverTip label={t("avatar.customTip")}>
-                  <button
-                    type="button"
-                    onClick={handleCustomizeClick}
-                    className="ep-glass-pill ep-press h-6 px-2 rounded-full inline-flex items-center gap-1 text-[10.5px] font-medium text-white/90 hover:text-white whitespace-nowrap cursor-pointer"
-                  >
-                    <AppStudioIcon size={11} className="shrink-0" />
-                    <span>{t("avatar.custom")}</span>
-                  </button>
-                </GlassHoverTip>
-              )}
-            </div>
+            <GlassHoverTip label={t("avatar.random")}>
+              <button
+                type="button"
+                onClick={handleRandomAvatar}
+                aria-label={t("avatar.random")}
+                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+              >
+                <AppShuffleIcon size={12} />
+              </button>
+            </GlassHoverTip>
           }
         />
 
@@ -1190,7 +1343,13 @@ export function AvatarPicker({
                 disabled={expanded}
                 label={
                   getLocale() === "ar"
-                    ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
+                    ? formatPlural("ar", hiddenCount, {
+                        one: "عرض شخصية أخرى",
+                        two: "عرض شخصيتين أخريين",
+                        few: "عرض {count} شخصيات أخرى",
+                        many: "عرض {count} شخصية أخرى",
+                        other: "عرض {count} شخصية أخرى",
+                      })
                     : t("avatar.showMore", { count: hiddenCount })
                 }
                 className={`absolute inset-0 flex ${expanded ? "pointer-events-none" : ""}`}
@@ -1207,7 +1366,13 @@ export function AvatarPicker({
                   tabIndex={expanded ? -1 : undefined}
                   aria-label={
                     getLocale() === "ar"
-                      ? `عرض ${hiddenCount} ${hiddenCount >= 3 && hiddenCount <= 10 ? "شخصيات" : "شخصية"} أخرى`
+                      ? formatPlural("ar", hiddenCount, {
+                          one: "عرض شخصية أخرى",
+                          two: "عرض شخصيتين أخريين",
+                          few: "عرض {count} شخصيات أخرى",
+                          many: "عرض {count} شخصية أخرى",
+                          other: "عرض {count} شخصية أخرى",
+                        })
                       : t("avatar.showMore", { count: hiddenCount })
                   }
                   data-revealed={expanded ? "true" : "false"}
@@ -1251,6 +1416,18 @@ export function AvatarPicker({
           </AnimatedCollapse>
         )}
       </div>
+
+      {studioEverOpened && (
+        <Suspense fallback={null}>
+          <AvatarStudioModal
+            open={studioOpen}
+            initialId={studioInitialId}
+            onSave={handleStudioSave}
+            onCancel={handleStudioCancel}
+            willReplaceOldest={editingSlotId === null && savedCustoms.length >= MAX_SAVED_CUSTOM_AVATARS}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

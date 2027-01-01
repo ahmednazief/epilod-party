@@ -186,6 +186,7 @@ uniform vec2 u_mouse;
 uniform float u_alpha;
 uniform float u_isSheet;
 uniform float u_isPlaybar;
+uniform float u_isTooltip;
 uniform float u_playbarOpacity;
 uniform float u_sceneLuma;
 
@@ -323,8 +324,9 @@ void main() {
   vec2 chromaShiftPx = normal * (rimPower * clamp(bezelThickness * 0.22, 1.2, 3.2) * chromaScale);
 
   // Smooth C2 dual-zone blur: menus use a slightly deeper 18px frosted interior (90% glass intensity)
-  float interiorBlur = u_isPlaybar > 0.5 ? 17.5 : (u_isSheet > 0.5 ? 18.0 : 15.5);
-  float rimBlur = u_isPlaybar > 0.5 ? 3.8 : (u_isSheet > 0.5 ? 4.0 : 2.6);
+  // Tooltips pair a light 8.5px WebGL2 frost with CSS blur(9px) so DOM controls and video both frost smoothly.
+  float interiorBlur = u_isTooltip > 0.5 ? 8.5 : (u_isPlaybar > 0.5 ? 17.5 : (u_isSheet > 0.5 ? 18.0 : 13.5));
+  float rimBlur = u_isTooltip > 0.5 ? 1.8 : (u_isPlaybar > 0.5 ? 3.8 : (u_isSheet > 0.5 ? 4.0 : 2.4));
   float blurRadiusPx = mix(interiorBlur, rimBlur, lensCurve);
 
   vec3 glassRgb = sampleBlurredVideo(sampleCenterPx, blurRadiusPx, chromaShiftPx);
@@ -341,11 +343,13 @@ void main() {
   float playbarScrim = p < 0.6
     ? mix(0.12, defaultPlaybarScrim, p / 0.6)
     : mix(defaultPlaybarScrim, 0.93, (p - 0.6) / 0.4);
-  float baseScrim = u_isPlaybar > 0.5
-    ? playbarScrim
-    : (u_isSheet > 0.5
-        ? mix(0.60, 0.70, u_sceneLuma)
-        : mix(0.38, 0.50, u_sceneLuma));
+  float baseScrim = u_isTooltip > 0.5
+    ? mix(0.16, 0.26, u_sceneLuma)
+    : (u_isPlaybar > 0.5
+        ? playbarScrim
+        : (u_isSheet > 0.5
+            ? mix(0.60, 0.70, u_sceneLuma)
+            : mix(0.28, 0.40, u_sceneLuma)));
   float rimTranslucency = exp(-distInside * 0.95) * (u_isPlaybar > 0.5 ? (0.85 * (1.0 - solidDampen * 0.6)) : (u_isSheet > 0.5 ? 0.90 : 1.0));
   float effectiveScrim = baseScrim * (1.0 - rimTranslucency * 0.42);
   vec3 bodyColor = mix(toneMapped, obsidianTint, effectiveScrim);
@@ -378,7 +382,7 @@ void main() {
   float playbarAlpha = p < 0.6
     ? mix(0.38, 0.92, p / 0.6)
     : mix(0.92, 0.98, (p - 0.6) / 0.4);
-  float targetAlpha = u_isPlaybar > 0.5 ? playbarAlpha : 0.94;
+  float targetAlpha = u_isTooltip > 0.5 ? 0.88 : (u_isPlaybar > 0.5 ? playbarAlpha : 0.94);
   float finalAlpha = clamp(targetAlpha * u_alpha * edgeMask, 0.0, 1.0);
   outColor = vec4(finalRgb * finalAlpha, finalAlpha);
 }
@@ -401,6 +405,7 @@ interface WebGlGlassContext {
   uAlpha: WebGLUniformLocation | null;
   uIsSheet: WebGLUniformLocation | null;
   uIsPlaybar: WebGLUniformLocation | null;
+  uIsTooltip: WebGLUniformLocation | null;
   uPlaybarOpacity: WebGLUniformLocation | null;
   uSceneLuma: WebGLUniformLocation | null;
   uFrameBlend: WebGLUniformLocation | null;
@@ -506,6 +511,7 @@ function initWebGlGlass(canvas: HTMLCanvasElement): WebGlGlassContext | null {
     uAlpha: gl.getUniformLocation(program, "u_alpha"),
     uIsSheet: gl.getUniformLocation(program, "u_isSheet"),
     uIsPlaybar: gl.getUniformLocation(program, "u_isPlaybar"),
+    uIsTooltip: gl.getUniformLocation(program, "u_isTooltip"),
     uPlaybarOpacity: gl.getUniformLocation(program, "u_playbarOpacity"),
     uSceneLuma: gl.getUniformLocation(program, "u_sceneLuma"),
     uFrameBlend: gl.getUniformLocation(program, "u_frameBlend"),
@@ -556,6 +562,7 @@ export function VideoGlassBackdrop({
     meanLuma: 0.22,
   });
   const smoothedLumaRef = useRef(0.22);
+  const lastLumaAtRef = useRef(0);
   const prevMeanLumaRef = useRef(0.22);
   const sceneCutRef = useRef(true);
   const hasPrevTexRef = useRef(false);
@@ -756,7 +763,11 @@ export function VideoGlassBackdrop({
     const dh = vpRect && vpRect.height > 0 ? vpRect.height : h;
 
     const activeBox = activeBoxRef.current;
-    smoothedLumaRef.current += (activeBox.meanLuma - smoothedLumaRef.current) * 0.14;
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const dtMs = lastLumaAtRef.current > 0 ? Math.min(250, Math.max(0, nowMs - lastLumaAtRef.current)) : 55;
+    lastLumaAtRef.current = nowMs;
+    const lumaLerp = 1 - Math.exp(-dtMs / 360);
+    smoothedLumaRef.current += (activeBox.meanLuma - smoothedLumaRef.current) * lumaLerp;
 
     if (wgl && hasPrevTexRef.current) {
       if (typeof document !== "undefined") {
@@ -806,12 +817,22 @@ export function VideoGlassBackdrop({
         const radTr = clampRad(style.borderTopRightRadius);
         const radBr = clampRad(style.borderBottomRightRadius);
         const radBl = clampRad(style.borderBottomLeftRadius);
+        const isTooltip = el.classList.contains("ep-glass-hover-tip") ? 1.0 : 0.0;
         const isPlaybar =
-          el.dataset.capsuleBar === "true" || el.classList.contains("ep-glass-bottom-bar")
+          isTooltip < 0.5 &&
+          (el.dataset.capsuleBar === "true" || el.classList.contains("ep-glass-bottom-bar"))
             ? 1.0
             : 0.0;
+        const isCompactToast =
+          el.classList.contains("ep-social-toast-glass") ||
+          el.classList.contains("ep-notif-card") ||
+          el.classList.contains("ep-glass-warning") ||
+          el.classList.contains("ep-glass-error") ||
+          el.classList.contains("ep-glass-hover-tip");
         const isSheet =
           isPlaybar < 0.5 &&
+          isTooltip < 0.5 &&
+          !isCompactToast &&
           (el.classList.contains("ep-glass-sheet") ||
             el.classList.contains("ep-context-menu") ||
             el.classList.contains("ep-glass-reaction-sheet") ||
@@ -824,6 +845,7 @@ export function VideoGlassBackdrop({
         gl.uniform1f(wgl.uAlpha, regionAlpha);
         gl.uniform1f(wgl.uIsSheet, isSheet);
         gl.uniform1f(wgl.uIsPlaybar, isPlaybar);
+        gl.uniform1f(wgl.uIsTooltip, isTooltip);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       });
 
@@ -1039,11 +1061,13 @@ export function VideoGlassBackdrop({
     const onPointerMove = (e: PointerEvent) => {
       mousePosRef.current = { x: e.clientX, y: e.clientY };
       if (!active || !effectiveVisible || !latestFrameRef.current || pointerRaf) return;
-      const nearNow = isNearAnyGlassRegion(e.clientX, e.clientY);
-      if (!nearNow && !wasNearGlass) return;
-      wasNearGlass = nearNow;
+      const px = e.clientX;
+      const py = e.clientY;
       pointerRaf = window.requestAnimationFrame(() => {
         pointerRaf = 0;
+        const nearNow = isNearAnyGlassRegion(px, py);
+        if (!nearNow && !wasNearGlass) return;
+        wasNearGlass = nearNow;
         paintRegionsRef.current();
       });
     };
@@ -1051,9 +1075,6 @@ export function VideoGlassBackdrop({
     return () => {
       if (pointerRaf) window.cancelAnimationFrame(pointerRaf);
       window.removeEventListener("pointermove", onPointerMove);
-      if (typeof document !== "undefined") {
-        delete document.documentElement.dataset.webglGlass;
-      }
     };
   }, [active, effectiveVisible]);
 
@@ -1312,7 +1333,6 @@ export function VideoGlassBackdrop({
         "aria-checked",
         "aria-selected",
         "aria-expanded",
-        "style",
       ],
     });
 
@@ -1337,12 +1357,33 @@ export function VideoGlassBackdrop({
         requestPausedCaptureRef.current(true);
       }
     };
+    let dprMq: MediaQueryList | null = null;
+    const onDprChange = () => {
+      onResize();
+      bindDprListener();
+    };
+    const bindDprListener = () => {
+      dprMq?.removeEventListener?.("change", onDprChange);
+      if (typeof window.matchMedia !== "function") {
+        dprMq = null;
+        return;
+      }
+      const dpr = window.devicePixelRatio || 1;
+      dprMq = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      dprMq.addEventListener?.("change", onDprChange);
+    };
+    bindDprListener();
     window.addEventListener("resize", onResize);
     window.addEventListener("scroll", triggerTrack, { capture: true, passive: true });
     window.addEventListener("ep:glass-layout", triggerTrack);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
+      if (resizeCaptureTimer !== null) {
+        window.clearTimeout(resizeCaptureTimer);
+        resizeCaptureTimer = null;
+      }
+      dprMq?.removeEventListener?.("change", onDprChange);
       resizeObs?.disconnect();
       mutationObs?.disconnect();
       window.removeEventListener("resize", onResize);

@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import type { PartyFileMismatch } from "../lib/fileMismatch";
 import type { LocalMatchCandidate } from "../lib/localLibrary";
+import { maskPeerDisplayName } from "../lib/syncController";
+import { useAppStore } from "../store/useAppStore";
 import { usePresencePayload } from "../lib/useAnimatedPresence";
 import { useStreamRequestState } from "../lib/useStreamRequestState";
 import { useI18n } from "../i18n";
@@ -66,6 +68,10 @@ export function FileMismatchBanner({
 }: FileMismatchBannerProps) {
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
+  const hideParticipants = useAppStore((s) => s.hideParticipants);
+  const displayStreamHost = activeStreamHost
+    ? maskPeerDisplayName(activeStreamHost, hideParticipants, isAr)
+    : null;
   const reqState = useStreamRequestState();
   const presence = usePresencePayload(mismatch, 180);
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -127,8 +133,8 @@ export function FileMismatchBanner({
             : "pointer-events-auto anim-fade-slide-up"
         }`}
       >
-        <div className="ep-warning-badge h-7 w-7 rounded-full flex items-center justify-center text-warn shrink-0 mt-0.5">
-          <AppAlertIcon variant="warn" size={15} />
+        <div className="ep-warning-badge h-7.5 w-7.5 rounded-xl flex items-center justify-center text-amber-200 shrink-0 mt-0.5">
+          <AppAlertIcon variant="warn" size={16} />
         </div>
 
         <div className="min-w-0 flex-1 space-y-1.5">
@@ -139,12 +145,14 @@ export function FileMismatchBanner({
                   {item.title}
                 </span>
                 {item.deltaBadge && (
-                  <span className="num text-[10.5px] font-semibold px-1.5 py-0.5 rounded-full bg-warn/15 text-warn border border-warn/25">
+                  <span className="num text-[10.5px] font-semibold text-warn/90 shrink-0">
                     {item.deltaBadge}
                   </span>
                 )}
               </div>
-              <p title={item.message} className="text-[11px] text-secondary leading-snug mt-0.5 line-clamp-2">{item.message}</p>
+              <GlassHoverTip label={item.message} className="block min-w-0">
+                <p className="text-[11px] text-secondary leading-snug mt-0.5 line-clamp-2">{item.message}</p>
+              </GlassHoverTip>
             </div>
 
             <GlassHoverTip label={isAr ? "إغلاق التنبيه" : "Dismiss warning"} className="inline-flex shrink-0 -me-1 -mt-0.5">
@@ -160,7 +168,7 @@ export function FileMismatchBanner({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            {onWatchStream && activeStreamHost && (
+            {onWatchStream && displayStreamHost && (
               <button
                 type="button"
                 onClick={onWatchStream}
@@ -377,23 +385,24 @@ export function FileMismatchBanner({
           <AnimatedCollapse open={detailsOpen} innerClassName="pt-1 space-y-1.5">
             {item.localChip && item.peerChip && (
               <div className="flex items-center gap-1.5 text-[10.5px] min-w-0">
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.08] text-secondary min-w-0 max-w-[46%]">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/[0.06] text-secondary min-w-0 max-w-[46%]">
                   <span className="text-white/70 shrink-0">{isAr ? "جهازك:" : "Your PC:"}</span>
-                  <span
-                    className="truncate text-primary/90 font-medium"
-                    title={item.localChipTitle ?? undefined}
-                  >
-                    {item.localChip}
-                  </span>
+                  <GlassHoverTip label={item.localChipTitle ?? item.localChip} className="min-w-0 truncate">
+                    <span className="truncate text-primary/90 font-medium">
+                      {item.localChip}
+                    </span>
+                  </GlassHoverTip>
                 </span>
                 <span className="inline-flex items-center text-muted/75 shrink-0" aria-hidden="true">
                   <PartyMismatchIcon size={13} />
                 </span>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warn/10 border border-warn/25 text-warn min-w-0 max-w-[48%]">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-warn/[0.08] text-warn min-w-0 max-w-[48%]">
                   <span className="opacity-80 shrink-0">{item.peerChipOwner}:</span>
-                  <span className="truncate font-medium" title={item.peerChipTitle ?? undefined}>
-                    {item.peerChip}
-                  </span>
+                  <GlassHoverTip label={item.peerChipTitle ?? item.peerChip} className="min-w-0 truncate">
+                    <span className="truncate font-medium">
+                      {item.peerChip}
+                    </span>
+                  </GlassHoverTip>
                 </span>
               </div>
             )}

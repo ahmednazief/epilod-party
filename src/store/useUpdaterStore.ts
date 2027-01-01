@@ -1,7 +1,8 @@
 import { create } from "zustand";
 import { getLocale } from "../i18n";
+import { FALLBACK_APP_VERSION } from "../lib/appVersion";
 import { isDesktop } from "../lib/bridge";
-import { buildBackupEnvelopeJson } from "../lib/dataBackup";
+import { buildBackupEnvelopeJson, flushUserdataSync } from "../lib/dataBackup";
 import { storageCreateSnapshot } from "../lib/storageBridge";
 import {
   applyAndRestartUpdate,
@@ -153,7 +154,7 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
       progress: {
         stage: "downloading",
         downloadedBytes: current.progress?.downloadedBytes ?? 0,
-        totalBytes: manifest.sizeBytes,
+        totalBytes: current.status?.effectiveSizeBytes || manifest.sizeBytes,
         percent: current.progress?.percent ?? 0,
         speedBps: 0,
         message:
@@ -228,12 +229,13 @@ export const useUpdaterStore = create<UpdaterStoreState>((set, get) => ({
     set({ isApplying: true, error: null });
     try {
       try {
-        const ver = get().status?.currentVersion ?? "0.1.5";
+        const ver = get().status?.currentVersion ?? FALLBACK_APP_VERSION;
         const json = buildBackupEnvelopeJson(ver);
         await storageCreateSnapshot("pre-update", json);
       } catch {
         // Pre-update snapshot is best-effort and must not block applying an update
       }
+      await flushUserdataSync().catch(() => undefined);
       await applyAndRestartUpdate();
     } catch (err) {
       const message = toErrorMessage(err);

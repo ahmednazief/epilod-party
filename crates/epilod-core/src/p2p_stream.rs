@@ -2919,7 +2919,9 @@ impl HostUplinkCoordinator {
         let cap =
             new_global_kbps.clamp(STREAM_MIN_BITRATE_KBPS, STREAM_MAX_PEER_BITRATE_KBPS * 4.0);
         self.max_global_cap_kbps = cap;
-        self.global_cap_kbps = cap;
+        // Preserve any active correlated congestion backoff when the ceiling stays above it;
+        // only tighten global_cap_kbps downward if the new ceiling is lower.
+        self.global_cap_kbps = self.global_cap_kbps.min(cap);
     }
 }
 
@@ -4774,6 +4776,52 @@ mod tests {
         assert!(min_r < coord.peer_rate_kbps("p1").unwrap());
         coord.update_target_cap_kbps(600.0);
         assert!((coord.global_cap_kbps() - 600.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn update_target_cap_preserves_active_congestion_backoff() {
+        let mut coord = HostUplinkCoordinator::new(2_500.0);
+        // Simulate correlated congestion across two peers so global_cap_kbps backs off below 2500.
+        coord.on_peer_rtt("p1", 0, 30.0);
+        coord.on_peer_rtt("p2", 0, 30.0);
+        coord.on_peer_rtt("p1", 100, 300.0);
+        coord.on_peer_rtt("p2", 120, 320.0);
+        let backed_off = coord.global_cap_kbps();
+        assert!(
+            backed_off < 2_500.0,
+            "expected correlated backoff below 2500, got {backed_off}"
+        );
+
+        // ABR bitrate downgrade sends (target * 3).max(2500) = 2500. Repeated updates must NOT
+        // wipe out the active congestion backoff.
+        coord.update_target_cap_kbps(2_500.0);
+        assert!(
+            (coord.global_cap_kbps() - backed_off).abs() < 1e-6,
+            "global backoff reset upward after first UpdateTargetKbps: {} vs {backed_off}",
+            coord.global_cap_kbps()
+        );
+        coord.update_target_cap_kbps(2_500.0);
+        assert!(
+            (coord.global_cap_kbps() - backed_off).abs() < 1e-6,
+            "global backoff reset upward after repeated UpdateTargetKbps"
+        );
+
+        // Lowering the ceiling below the backed-off cap must tighten global_cap_kbps downward.
+        let tighter = (backed_off * 0.5).max(STREAM_MIN_BITRATE_KBPS);
+        coord.update_target_cap_kbps(tighter);
+        assert!((coord.global_cap_kbps() - tighter).abs() < 1e-6);
+
+        // Raising the ceiling again must still not jump global_cap_kbps upward instantaneously.
+        coord.update_target_cap_kbps(2_500.0);
+        assert!((coord.global_cap_kbps() - tighter).abs() < 1e-6);
+
+        // Healthy RTT samples allow natural recovery upward toward max_global_cap_kbps.
+        for step in 1..=20 {
+            let t = 5_000 + step * 1_000;
+            coord.on_peer_rtt("p1", t, 30.0);
+            coord.on_peer_rtt("p2", t, 30.0);
+        }
+        assert!(coord.global_cap_kbps() > tighter);
     }
 
     #[test]

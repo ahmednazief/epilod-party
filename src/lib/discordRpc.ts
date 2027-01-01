@@ -148,6 +148,22 @@ export async function discordRpcSetAppId(appId: string): Promise<void> {
   }
 }
 
+export function hashDiscordPartyId(roomCode: string): string {
+  const normalized = roomCode.trim().toLowerCase();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + (i << 3);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  const part1 = (h1 >>> 0).toString(16).padStart(8, "0");
+  const part2 = (h2 >>> 0).toString(16).padStart(8, "0");
+  return `ep-${part1}${part2}`;
+}
+
 export function buildDiscordPresencePayload(params: {
   enabled: boolean;
   privacy: DiscordRpcPrivacy;
@@ -177,7 +193,7 @@ export function buildDiscordPresencePayload(params: {
         : params.loaded && params.paused
           ? "Paused"
           : undefined,
-      partyId: inRoom && params.roomCode ? `ep-${params.roomCode}` : undefined,
+      partyId: inRoom && params.roomCode ? hashDiscordPartyId(params.roomCode) : undefined,
       partySize: inRoom ? Math.max(1, params.participantCount) : undefined,
       partyMax: inRoom ? params.maxParticipants ?? 16 : undefined,
       largeImage: "epilod_logo",
@@ -218,7 +234,7 @@ export function buildDiscordPresencePayload(params: {
     state,
     startTimestamp,
     endTimestamp,
-    partyId: inRoom && params.roomCode ? `ep-${params.roomCode}` : undefined,
+    partyId: inRoom && params.roomCode ? hashDiscordPartyId(params.roomCode) : undefined,
     partySize: inRoom ? Math.max(1, params.participantCount) : undefined,
     partyMax: inRoom ? params.maxParticipants ?? 16 : undefined,
     joinSecret: canJoin && params.roomCode ? `epilod-join:${params.roomCode}` : undefined,
@@ -237,7 +253,9 @@ export function scheduleDiscordRpcUpdate(
   const sig = JSON.stringify({
     details: payload?.details ?? null,
     state: payload?.state ?? null,
+    partyId: payload?.partyId ?? null,
     partySize: payload?.partySize ?? null,
+    partyMax: payload?.partyMax ?? null,
     joinSecret: payload?.joinSecret ?? null,
     smallImage: payload?.smallImage ?? null,
     // Bucket endTimestamp to 10s so tiny drift doesn't spam IPC

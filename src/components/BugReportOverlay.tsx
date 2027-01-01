@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import { isDesktop } from "../lib/bridge";
 import {
   captureDomElementTargets,
@@ -18,7 +19,10 @@ import {
 import { useAnimatedPresence } from "../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../lib/useModalFocusTrap";
 import { useI18n } from "../i18n";
+import { requestConfirm, useConfirmStore } from "../store/useConfirmStore";
+import { useAppStore } from "../store/useAppStore";
 import { AppCheckIcon, AppCloseIcon } from "./ui/AppIcons";
+import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { SegmentedTabs, type SegmentedTabItem } from "./ui/SegmentedTabs";
 
 interface CaptureResult {
@@ -145,6 +149,14 @@ export function BugReportOverlay() {
   }, []);
 
   useEffect(() => {
+    if (!open) return;
+    useAppStore.getState().incrementOverlayModal();
+    return () => {
+      useAppStore.getState().decrementOverlayModal();
+    };
+  }, [open]);
+
+  useEffect(() => {
     if (!open || cropMode) return;
     const t = window.setTimeout(() => textareaRef.current?.focus(), 20);
     return () => window.clearTimeout(t);
@@ -214,6 +226,23 @@ export function BugReportOverlay() {
     }
   }, []);
 
+  const handleRequestClose = useCallback(async () => {
+    if (submitting) return;
+    if (note.trim().length > 0 || normCrop) {
+      const ok = await requestConfirm({
+        title: isAr ? "تجاهل البلاغ؟" : "Discard bug report?",
+        message: isAr
+          ? "لديك تفاصيل أو لقطة شاشة مقصوصة لم تُرسل بعد. هل تريد الإغلاق وتجاهلها؟"
+          : "You have unsent details or a cropped screenshot. Close and discard them?",
+        confirmLabel: isAr ? "تجاهل" : "Discard",
+        cancelLabel: isAr ? "العودة" : "Keep editing",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    closeOverlay();
+  }, [submitting, note, normCrop, isAr, closeOverlay]);
+
   useEffect(() => {
     const onOpen = () => {
       if (!open) void triggerCapture();
@@ -233,6 +262,7 @@ export function BugReportOverlay() {
       }
       if (!open) return;
       if (e.key === "Escape") {
+        if (useConfirmStore.getState().pending) return;
         e.preventDefault();
         e.stopPropagation();
         if (cropMode) {
@@ -241,7 +271,7 @@ export function BugReportOverlay() {
           setDragRect(null);
           setCropMode(false);
         } else if (!submitting) {
-          closeOverlay();
+          void handleRequestClose();
         }
         return;
       }
@@ -268,7 +298,7 @@ export function BugReportOverlay() {
       window.removeEventListener(OPEN_BUG_REPORT_EVENT, onOpen);
       window.removeEventListener("keydown", onKeyDown, true);
     };
-  }, [closeOverlay, cropMode, open, submitting, triggerCapture]);
+  }, [handleRequestClose, cropMode, open, submitting, triggerCapture]);
 
   const handleCropPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     const imgEl = cropImgRef.current;
@@ -421,7 +451,7 @@ export function BugReportOverlay() {
       const trimmedNote = note.trim();
       const catLabel = CATEGORIES.find((c) => c.value === category)?.label || category;
       const title = trimmedNote
-        ? trimmedNote.slice(0, 96)
+        ? Array.from(trimmedNote).slice(0, 96).join("")
         : `${catLabel} issue report`;
 
       const res = await submitBetaReport({
@@ -468,7 +498,7 @@ export function BugReportOverlay() {
     }
   };
 
-  if (!mounted) return null;
+  if (!mounted || typeof document === "undefined") return null;
 
   const hasScreenshot = Boolean(capture?.dataUrl);
   const previewSrc = croppedPreviewUrl || capture?.dataUrl || "";
@@ -478,7 +508,7 @@ export function BugReportOverlay() {
       ? hoveredMatches[Math.min(hoverMatchIdx, hoveredMatches.length - 1)]
       : null;
 
-  return (
+  return createPortal(
     <div
       data-bug-report-overlay="true"
       className={`fixed inset-0 z-[138] flex items-center justify-center p-4 ${
@@ -494,7 +524,7 @@ export function BugReportOverlay() {
           if (cropMode) {
             setCropMode(false);
           } else if (!submitting) {
-            closeOverlay();
+            void handleRequestClose();
           }
         }}
         className={`ep-modal-backdrop fixed inset-0 ${
@@ -611,15 +641,17 @@ export function BugReportOverlay() {
             <h2 className="text-[15.5px] font-semibold tracking-tight text-white">
               {isAr ? "الإبلاغ عن مشكلة" : "Report an Issue"}
             </h2>
-            <button
-              type="button"
-              onClick={closeOverlay}
-              disabled={submitting}
-              aria-label={isAr ? "إغلاق" : "Close"}
-              className="h-7 w-7 rounded-full inline-flex items-center justify-center text-white/45 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0 disabled:opacity-40"
-            >
-              <AppCloseIcon size={13} />
-            </button>
+            <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+              <button
+                type="button"
+                onClick={() => void handleRequestClose()}
+                disabled={submitting}
+                aria-label={isAr ? "إغلاق" : "Close"}
+                className="h-7 w-7 rounded-full inline-flex items-center justify-center text-white/45 hover:text-white hover:bg-white/[0.07] transition-colors cursor-pointer shrink-0 disabled:opacity-40"
+              >
+                <AppCloseIcon size={13} />
+              </button>
+            </GlassHoverTip>
           </div>
 
           {/* Category (Underline — zero tray/pill strokes) */}
@@ -738,11 +770,14 @@ export function BugReportOverlay() {
 
           {/* Footer */}
           <div className="flex items-center justify-between gap-3 pt-1">
-            <span className="text-[11px] text-white/35">{isAr ? "السجلات مرفقة" : "Logs attached"}</span>
+            <span className="text-[11px] text-white/35 num">
+              {isAr ? "السجلات مرفقة" : "Logs attached"}
+              {note.length > 0 ? ` · ${note.length}/600` : ""}
+            </span>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={closeOverlay}
+                onClick={() => void handleRequestClose()}
                 disabled={submitting}
                 className="h-8.5 px-3.5 rounded-full text-[12px] font-medium text-white/55 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-45"
               >
@@ -767,6 +802,7 @@ export function BugReportOverlay() {
           </div>
         </div>
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }

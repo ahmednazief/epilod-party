@@ -24,7 +24,7 @@ const SHORTCUT_LABELS_AR: Record<string, string> = {
   "Mute / Unmute mic (in voice) or audio": "كتم / إلغاء كتم الميكروفون أو الصوت",
   "Mute / Unmute video audio": "كتم / إلغاء كتم صوت الفيديو",
   "Skip detected intro": "تخطي المقدمة",
-  "Playback speed ±0.1× (when un-synced)": "سرعة التشغيل (\u2066±0.1×\u2069 عند عدم المزامنة)",
+  "Playback speed ±0.1× (or Party Speed in room)": "سرعة التشغيل (\u2066±0.1×\u2069 أو سرعة الغرفة)",
   "Audio delay −50ms / +50ms": "تأخير الصوت (\u2066-50ms\u2069 / \u2066+50ms\u2069)",
   "Toggle subtitle visibility": "إظهار / إخفاء الترجمة",
   "Cycle subtitle track": "تغيير مسار الترجمة",
@@ -34,9 +34,13 @@ const SHORTCUT_LABELS_AR: Record<string, string> = {
   "Toggle Ready state in room": "تغيير حالة الجاهزية في الغرفة",
   "Toggle Party Lounge (in room)": "إظهار / إخفاء الدردشة",
   "Toggle live reaction bar (in party)": "إظهار / إخفاء شريط التفاعلات",
+  "Ping spot on video (in party)": "الإشارة لموقع على الفيديو (في الغرفة)",
   "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)": "تفاعل سريع (❤️ 😂 😮 😱 😢 🔥 👏)",
   "Rate 1–10 / Heart (in rating bar)": "تقييم \u20661–10\u2069 / إعجاب",
   "Open keyboard shortcuts": "فتح اختصارات لوحة المفاتيح",
+  "Open Quick Switcher": "فتح التبديل السريع",
+  "Open Friends drawer": "فتح قائمة الأصدقاء",
+  "Report an issue": "الإبلاغ عن مشكلة",
 };
 
 export function getShortcutCategoryLabel(
@@ -58,8 +62,8 @@ export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["M"], label: "Mute / Unmute mic (in voice) or audio", category: "Playback" },
   { keys: ["Shift", "M"], label: "Mute / Unmute video audio", category: "Playback" },
   { keys: ["I"], label: "Skip detected intro", category: "Playback" },
-  { keys: ["[", "]"], label: "Playback speed ±0.1× (when un-synced)", category: "Playback" },
-  { keys: ["Ctrl", "[", "]"], label: "Audio delay −50ms / +50ms", category: "Playback" },
+  { keys: ["[", "]"], label: "Playback speed ±0.1× (or Party Speed in room)", category: "Playback" },
+  { keys: ["Ctrl + [", "Ctrl + ]"], label: "Audio delay −50ms / +50ms", category: "Playback" },
   { keys: ["V"], label: "Toggle subtitle visibility", category: "Subtitles" },
   { keys: ["S"], label: "Cycle subtitle track", category: "Subtitles" },
   { keys: ["Z"], label: "Subtitle timing −0.1s (Shift + Z for +0.1s)", category: "Subtitles" },
@@ -68,9 +72,13 @@ export const PLAYER_SHORTCUTS: ShortcutSpec[] = [
   { keys: ["R"], label: "Toggle Ready state in room", category: "Room & Window" },
   { keys: ["C", "P"], label: "Toggle Party Lounge (in room)", category: "Room & Window" },
   { keys: ["E"], label: "Toggle live reaction bar (in party)", category: "Room & Window" },
+  { keys: ["Alt", "Click"], label: "Ping spot on video (in party)", category: "Room & Window" },
   { keys: ["1–7"], label: "Quick reaction (❤️ 😂 😮 😱 😢 🔥 👏)", category: "Room & Window" },
   { keys: ["1–9", "0", "H"], label: "Rate 1–10 / Heart (in rating bar)", category: "Room & Window" },
   { keys: ["?"], label: "Open keyboard shortcuts", category: "Room & Window" },
+  { keys: ["Ctrl", "K"], label: "Open Quick Switcher", category: "Room & Window" },
+  { keys: ["Alt", "F"], label: "Open Friends drawer", category: "Room & Window" },
+  { keys: ["Ctrl", "Shift", "B"], label: "Report an issue", category: "Room & Window" },
 ];
 
 export function isTextEntryElement(target: EventTarget | null): boolean {

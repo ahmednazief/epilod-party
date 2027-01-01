@@ -11,6 +11,7 @@ import {
   AppE2eeShieldLockIcon,
   AppVoiceNoteMicIcon,
 } from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 
 export type WebviewPermissionKind =
   | "microphone"
@@ -52,6 +53,18 @@ function saveGrantedPermission(kind: string): void {
     const prev = readGrantedPermissions();
     prev[kind] = true;
     localStorage.setItem(STORAGE_KEY, JSON.stringify(prev));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getGrantedWebviewPermissionsCount(): number {
+  return Object.values(readGrantedPermissions()).filter(Boolean).length;
+}
+
+export function clearGrantedWebviewPermissions(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
   } catch {
     // ignore storage errors
   }
@@ -231,11 +244,12 @@ export function WebviewPermissionModal() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         resolveRequest(current, false);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   }, [current, resolveRequest]);
 
   if (!presence.mounted || !presence.value) return null;
@@ -270,7 +284,7 @@ export function WebviewPermissionModal() {
       >
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-2xl bg-accent/18 border border-accent-bright/30 text-accent-bright flex items-center justify-center shrink-0">
+            <div className="h-10 w-10 rounded-2xl bg-accent/18 text-accent-bright flex items-center justify-center shrink-0">
               <PermissionIcon kind={activeItem.kind} />
             </div>
             <div className="min-w-0">
@@ -280,14 +294,16 @@ export function WebviewPermissionModal() {
               <p className="text-[11px] text-muted mt-0.5">Epilod Party</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => resolveRequest(activeItem, false)}
-            aria-label={isAr ? "رفض الصلاحية" : "Deny permission"}
-            className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
-          >
-            <AppCloseIcon size={15} />
-          </button>
+          <GlassHoverTip label={isAr ? "رفض وإغلاق" : "Block & close"}>
+            <button
+              type="button"
+              onClick={() => resolveRequest(activeItem, false)}
+              aria-label={isAr ? "رفض الصلاحية" : "Deny permission"}
+              className="ep-bar-icon-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-muted hover:text-white cursor-pointer shrink-0"
+            >
+              <AppCloseIcon size={15} />
+            </button>
+          </GlassHoverTip>
         </div>
 
         <p className="mt-3.5 text-[12.5px] leading-relaxed text-secondary">

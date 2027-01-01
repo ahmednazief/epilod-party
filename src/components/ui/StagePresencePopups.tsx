@@ -1,6 +1,7 @@
-import { memo } from "react";
+import { memo, useEffect } from "react";
 import { useAppStore } from "../../store/useAppStore";
 import { useI18n } from "../../i18n";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { ProfileAvatar, resolvePeerAvatarId, type AvatarId } from "./ProfileAvatar";
 
 export interface StagePresencePopupItem {
@@ -39,6 +40,15 @@ export const StagePresencePopups = memo(function StagePresencePopups({
   const { dir, locale } = useI18n();
   const isAr = locale === "ar";
   const hideParticipants = useAppStore((s) => s.hideParticipants);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const dispatchLayout = () => window.dispatchEvent(new CustomEvent("ep:glass-layout"));
+    dispatchLayout();
+    const settled = window.setTimeout(dispatchLayout, 300);
+    return () => window.clearTimeout(settled);
+  }, [items.length, chromeVisible]);
+
   if (items.length === 0) return null;
 
   return (
@@ -72,38 +82,44 @@ export const StagePresencePopups = memo(function StagePresencePopups({
           : item.didPause
             ? (isAr ? "انقطع اتصاله · تم الإيقاف" : "disconnected · Paused")
             : (isAr ? "غادر الغرفة" : "disconnected");
+        const tipLabel = isAr
+          ? `${displayName} ${subtitle}${isJoin ? " · افتح الغرفة" : ""}`
+          : isJoin
+            ? `${displayName} joined · Open Party`
+            : `${displayName} ${subtitle}`;
 
         return (
-          <button
-            key={item.id}
-            type="button"
-            data-glass-region="true"
-            data-tone={isJoin ? "success" : "error"}
-            onClick={() => {
-              onDismiss(item.id);
-              onOpenChat();
-            }}
-            title={
-              isAr
-                ? `${displayName} ${subtitle}${isJoin ? " · افتح الغرفة" : ""}`
-                : isJoin ? `${displayName} joined · Open Party` : `${displayName} ${subtitle}`
-            }
-            className={`pointer-events-auto ep-notif-card min-h-[38px] px-2.5 py-1.5 rounded-[14px] flex items-center gap-2 cursor-pointer ${
-              item.exiting ? "ep-presence-popup-out pointer-events-none" : "ep-presence-popup-in"
-            }`}
-          >
-            <span className="h-5 w-5 rounded-[6px] overflow-hidden shrink-0 inline-flex items-center justify-center ring-1 ring-white/15">
-              <ProfileAvatar avatarId={avatarId} size={20} />
-            </span>
-            <span className="flex items-center gap-1.5 text-[12px] leading-none whitespace-nowrap">
-              <span className="font-semibold text-white max-w-[160px] truncate">
-                {displayName}
+          <GlassHoverTip key={item.id} label={tipLabel}>
+            <button
+              type="button"
+              data-glass-region="true"
+              data-tone={isJoin ? "success" : "error"}
+              onClick={() => {
+                onDismiss(item.id);
+                onOpenChat();
+              }}
+              aria-label={tipLabel}
+              className={`pointer-events-auto ep-notif-card min-h-[38px] px-2.5 py-1.5 rounded-[14px] flex items-center gap-2 cursor-pointer ${
+                item.exiting ? "ep-presence-popup-out pointer-events-none" : "ep-presence-popup-in"
+              }`}
+            >
+              <span className="h-5 w-5 rounded-[6px] overflow-hidden shrink-0 inline-flex items-center justify-center ring-1 ring-white/15">
+                {hideParticipants ? (
+                  <span aria-hidden="true" className="h-full w-full bg-white/15" />
+                ) : (
+                  <ProfileAvatar avatarId={avatarId} size={20} />
+                )}
               </span>
-              <span className={isJoin ? "text-emerald-100/80 font-normal" : "text-rose-100/80 font-normal"}>
-                {subtitle}
+              <span className="flex items-center gap-1.5 text-[12px] leading-none whitespace-nowrap">
+                <span className="font-semibold text-white max-w-[160px] truncate">
+                  {displayName}
+                </span>
+                <span className={isJoin ? "text-emerald-100/80 font-normal" : "text-rose-100/80 font-normal"}>
+                  {subtitle}
+                </span>
               </span>
-            </span>
-          </button>
+            </button>
+          </GlassHoverTip>
         );
       })}
     </div>

@@ -222,12 +222,14 @@ test("TitleBar, SettingsModal, HomeScreen, and App expose TitleBar update pill &
     "utf8",
   );
   assert.equal(homeSrc.includes('openSettings("updates")'), true);
-  assert.equal(homeSrc.includes("checkForUpdates(true)"), true);
+  assert.equal(homeSrc.includes("checkForUpdates(true)"), false);
 
   const appSrc = fs.readFileSync(
     path.join(REPO_ROOT, "src/App.tsx"),
     "utf8",
   );
+  assert.equal(appSrc.includes("await initUpdater()"), true);
+  assert.equal(appSrc.includes("checkForUpdates(true)"), true);
   assert.equal(appSrc.includes("autoDownloadUpdates"), true);
   assert.equal(appSrc.includes("PERIODIC_UPDATE_CHECK_MS"), true);
 });

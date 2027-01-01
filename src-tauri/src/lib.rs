@@ -1711,7 +1711,12 @@ mod windows_app {
     async fn window_set_fullscreen(window: WebviewWindow, fullscreen: bool) -> Result<(), String> {
         window
             .set_fullscreen(fullscreen)
-            .map_err(|e| format!("Fullscreen update failed: {e}"))
+            .map_err(|e| format!("Fullscreen update failed: {e}"))?;
+        let _ = window.emit(
+            "window://fullscreen",
+            serde_json::json!({ "fullscreen": fullscreen }),
+        );
+        Ok(())
     }
 
     #[tauri::command]
@@ -2652,6 +2657,26 @@ mod windows_app {
     #[tauri::command]
     fn oauth_open_url(url: String) -> Result<(), String> {
         crate::oauth::open_allowed_oauth_url(&url)
+    }
+
+    #[tauri::command]
+    fn open_windows_mic_privacy_settings() -> Result<(), String> {
+        let wide_op: Vec<u16> = "open\0".encode_utf16().collect();
+        let wide_uri: Vec<u16> = "ms-settings:privacy-microphone\0".encode_utf16().collect();
+        let rc = unsafe {
+            windows_sys::Win32::UI::Shell::ShellExecuteW(
+                std::ptr::null_mut(),
+                wide_op.as_ptr(),
+                wide_uri.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        } as isize;
+        if rc <= 32 {
+            return Err("Could not open Windows Microphone Privacy Settings.".to_string());
+        }
+        Ok(())
     }
 
     #[tauri::command]
@@ -4618,6 +4643,12 @@ mod windows_app {
                             let _ = window.emit("window://restored", ());
                         }
                     }
+                    tauri::WindowEvent::ScaleFactorChanged { .. } => {
+                        if let Some(state) = window.try_state::<AppState>() {
+                            state.mpv.invalidate_last_rect();
+                        }
+                        let _ = window.emit("window://restored", ());
+                    }
                     tauri::WindowEvent::Focused(focused) => {
                         let _ = window
                             .emit("window://focus", serde_json::json!({ "focused": *focused }));
@@ -4689,9 +4720,8 @@ mod windows_app {
                         }
                         crate::error_report::ErrorReporter::global().persist_queue_bounded();
                         let sync_shutdown = Arc::clone(&sync_for_destroy);
-                        let mpv_shutdown = Arc::clone(&mpv_for_destroy);
+                        mpv_for_destroy.stop_sync_for_exit();
                         tauri::async_runtime::spawn(async move {
-                            mpv_shutdown.stop_and_clear().await;
                             sync_shutdown.disconnect().await;
                         });
                     }
@@ -4985,6 +5015,7 @@ mod windows_app {
                 set_media_keys_enabled,
                 oauth_await_loopback_callback,
                 oauth_open_url,
+                open_windows_mic_privacy_settings,
                 presence_sign_payload,
                 presence_export_encrypted_cloud_vault,
                 presence_validate_encrypted_cloud_vault,

@@ -1,6 +1,8 @@
 import { memo, useState, type CSSProperties } from "react";
 import { getOrCreateWatcherIdentity } from "../../lib/presence";
 import { useI18n } from "../../i18n";
+import { formatPlural } from "../../i18n/plural";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { playSoundCue } from "../../lib/soundEffects";
 import {
   formatWatchTogetherDuration,
@@ -163,18 +165,42 @@ function CelebrationConfetti({ replayKey }: { replayKey: number }) {
   );
 }
 
-function formatArSessions(n: number): string {
-  if (n === 1) return "سهرة واحدة";
-  if (n === 2) return "سهرتان";
-  if (n >= 3 && n <= 10) return `${n} سهرات`;
-  return `${n} سهرة`;
+function formatSessionsLabel(locale: "en" | "ar", n: number): string {
+  return formatPlural(
+    locale,
+    n,
+    locale === "ar"
+      ? {
+          one: "سهرة واحدة",
+          two: "سهرتان",
+          few: "{count} سهرات",
+          many: "{count} سهرة",
+          other: "{count} سهرة",
+        }
+      : {
+          one: "{count} night",
+          other: "{count} nights",
+        },
+  );
 }
 
-function formatArTitles(n: number): string {
-  if (n === 1) return "عمل واحد";
-  if (n === 2) return "عملان";
-  if (n >= 3 && n <= 10) return `${n} أعمال`;
-  return `${n} عمل`;
+function formatTitlesLabel(locale: "en" | "ar", n: number): string {
+  return formatPlural(
+    locale,
+    n,
+    locale === "ar"
+      ? {
+          one: "عمل واحد",
+          two: "عملان",
+          few: "{count} أعمال",
+          many: "{count} عملاً",
+          other: "{count} عمل",
+        }
+      : {
+          one: "{count} title",
+          other: "{count} titles",
+        },
+  );
 }
 
 export const WatchTogetherCard = memo(function WatchTogetherCard({
@@ -249,9 +275,7 @@ export const WatchTogetherCard = memo(function WatchTogetherCard({
             </div>
 
             <div className="mt-0.5 text-[10px] text-white/45 num truncate">
-              {isAr
-                ? `${formatArSessions(card.sessionsCount)} · ${formatArTitles(card.titlesCount)}`
-                : `${card.sessionsCount} ${card.sessionsCount === 1 ? "night" : "nights"} · ${card.titlesCount} ${card.titlesCount === 1 ? "title" : "titles"}`}
+              {`${formatSessionsLabel(locale, card.sessionsCount)} · ${formatTitlesLabel(locale, card.titlesCount)}`}
             </div>
           </div>
         </div>
@@ -276,7 +300,7 @@ function DurationDisplay({ totalSeconds }: { totalSeconds: number }) {
           return (
             <span
               key={idx}
-              className="text-[34px] font-bold tracking-[-0.03em] leading-none bg-gradient-to-b from-white via-white to-accent-soft bg-clip-text text-transparent"
+              className="text-[34px] font-bold tracking-[-0.03em] leading-none ep-stat-gradient-text"
             >
               {part}
             </span>
@@ -285,7 +309,7 @@ function DurationDisplay({ totalSeconds }: { totalSeconds: number }) {
         const [, value, unit] = match;
         return (
           <span key={idx} className="inline-flex items-baseline">
-            <span className="text-[34px] font-bold tracking-[-0.03em] leading-none bg-gradient-to-b from-white via-white to-accent-soft bg-clip-text text-transparent">
+            <span className="text-[34px] font-bold tracking-[-0.03em] leading-none ep-stat-gradient-text">
               {value}
             </span>
             <span className="text-[17px] font-semibold tracking-normal text-accent-soft/80 ml-[2px]">
@@ -361,24 +385,25 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
       </div>
 
       {/* Middle: Bare High-Five Characters */}
-      <button
-        type="button"
-        onClick={() => {
-          setReplayKey((k) => k + 1);
-          playSoundCue("duoHighFive");
-        }}
-        className="w-full mt-2 rounded-xl py-1 hover:bg-white/[0.03] transition-colors cursor-pointer"
-        title={isAr ? "اضغط للتحية!" : "Tap to high-five!"}
-      >
-        <DuoGreetingStage
-          leftAvatarId={myAvatarId}
-          rightAvatarId={peerAvatarId}
-          leftName={myName}
-          rightName={peerName}
-          replayKey={replayKey}
-          bare
-        />
-      </button>
+      <GlassHoverTip label={isAr ? "اضغط للتحية!" : "Tap to high-five!"} className="block w-full mt-2">
+        <button
+          type="button"
+          onClick={() => {
+            setReplayKey((k) => k + 1);
+            playSoundCue("duoHighFive");
+          }}
+          className="w-full rounded-xl py-1 hover:bg-white/[0.03] transition-colors cursor-pointer"
+        >
+          <DuoGreetingStage
+            leftAvatarId={myAvatarId}
+            rightAvatarId={peerAvatarId}
+            leftName={myName}
+            rightName={peerName}
+            replayKey={replayKey}
+            bare
+          />
+        </button>
+      </GlassHoverTip>
 
       {/* Bottom: Actions + Liquid Collapsible Stats */}
       <div className="text-center w-full">
@@ -427,17 +452,19 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
                 {record.sessionsCount}
               </span>
               <span className="text-[10.5px] text-white/45 mt-0.5">
-                {isAr
-                  ? record.sessionsCount === 1
-                    ? "سهرة"
-                    : record.sessionsCount === 2
-                      ? "سهرتان"
-                      : record.sessionsCount <= 10
-                        ? "سهرات"
-                        : "سهرة"
-                  : record.sessionsCount === 1
-                    ? "night"
-                    : "nights"}
+                {formatPlural(
+                  locale,
+                  record.sessionsCount,
+                  isAr
+                    ? {
+                        one: "سهرة",
+                        two: "سهرتان",
+                        few: "سهرات",
+                        many: "سهرة",
+                        other: "سهرة",
+                      }
+                    : { one: "night", other: "nights" },
+                )}
               </span>
             </div>
             <div className="flex flex-col items-center">
@@ -445,17 +472,19 @@ export const WatchTogetherStatsPopover = memo(function WatchTogetherStatsPopover
                 {record.recentTitleKeys.length}
               </span>
               <span className="text-[10.5px] text-white/45 mt-0.5">
-                {isAr
-                  ? record.recentTitleKeys.length === 1
-                    ? "عمل"
-                    : record.recentTitleKeys.length === 2
-                      ? "عملان"
-                      : record.recentTitleKeys.length <= 10
-                        ? "أعمال"
-                        : "عمل"
-                  : record.recentTitleKeys.length === 1
-                    ? "title"
-                    : "titles"}
+                {formatPlural(
+                  locale,
+                  record.recentTitleKeys.length,
+                  isAr
+                    ? {
+                        one: "عمل",
+                        two: "عملان",
+                        few: "أعمال",
+                        many: "عملاً",
+                        other: "عمل",
+                      }
+                    : { one: "title", other: "titles" },
+                )}
               </span>
             </div>
             <div className="flex flex-col items-center">

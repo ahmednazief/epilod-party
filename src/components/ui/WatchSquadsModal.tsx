@@ -5,10 +5,17 @@ import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../store/useAppStore";
+import { requestConfirm } from "../../store/useConfirmStore";
 import { useFriendsStore } from "../../store/useFriendsStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
 import { useSquadsStore } from "../../store/useSquadsStore";
-import { AppCloseIcon } from "./AppIcons";
+import {
+  AppCloseIcon,
+  AppQueuedClockIcon,
+  AppTrashIcon,
+  AppWatchlistFilmIcon,
+} from "./AppIcons";
+import { GlassHoverTip } from "./GlassHoverTip";
 import { PresenceAvatar } from "./PresenceAvatar";
 import { resolveValidAvatarId } from "./ProfileAvatar";
 import { SegmentedTabs } from "./SegmentedTabs";
@@ -35,7 +42,6 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
 
   const squadIds = useSquadsStore((s) => s.squadIds);
   const squads = useSquadsStore((s) => s.squadsById);
-  const loading = false;
   const error = useSquadsStore((s) => s.lastError);
   const clearError = useSquadsStore((s) => s.clearError);
   const fetchSquad = useSquadsStore((s) => s.fetchSquad);
@@ -51,6 +57,8 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
   const pushNote = useNotificationStore((s) => s.push);
 
   const [activeSquadId, setActiveSquadId] = useState<string | null>(squadIds[0] ?? null);
+  const [busyAction, setBusyAction] = useState<null | "create" | "join" | "leave" | "send" | "watchlist" | "schedule">(null);
+  const loading = busyAction !== null;
   const [tab, setTab] = useState<SquadTab>("lounge");
   const [newName, setNewName] = useState("");
   const [joinCode, setJoinCode] = useState("");
@@ -66,8 +74,17 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
       return {};
     }
   });
+  const [dismissedWatchlist, setDismissedWatchlist] = useState<Record<string, string[]>>(() => {
+    try {
+      const raw = localStorage.getItem("ep.squad.watchlistDismissed.v1");
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
 
   const inviteMenuRef = useRef<HTMLDivElement | null>(null);
+  const loungeFeedRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -124,19 +141,43 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
     }
   }, [localWatchlist]);
 
+  const dismissedMountedRef = useRef(false);
+  useEffect(() => {
+    if (!dismissedMountedRef.current) {
+      dismissedMountedRef.current = true;
+      return;
+    }
+    try {
+      localStorage.setItem("ep.squad.watchlistDismissed.v1", JSON.stringify(dismissedWatchlist));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [dismissedWatchlist]);
+
   const activeSquad = activeSquadId ? squads[activeSquadId] ?? null : null;
   const selfName = username.trim() || "Viewer";
 
+  useEffect(() => {
+    if (!open || tab !== "lounge" || !loungeFeedRef.current) return;
+    loungeFeedRef.current.scrollTop = loungeFeedRef.current.scrollHeight;
+  }, [open, tab, activeSquadId, activeSquad?.messages.length]);
+
   const activeWatchlist = useMemo(() => {
     if (!activeSquad) return [];
+    const dismissed = new Set(
+      (dismissedWatchlist[activeSquad.id] ?? []).map((t) => t.trim().toLowerCase()),
+    );
     const fromMessages: SquadWatchlistItem[] = activeSquad.messages
       .filter((m) => m.text.startsWith("🎬 Watchlist: "))
       .map((m) => ({
         id: m.id,
         title: m.text.replace("🎬 Watchlist: ", ""),
         addedBy: m.senderName,
-      }));
-    const localItems = localWatchlist[activeSquad.id] ?? [];
+      }))
+      .filter((item) => !dismissed.has(item.title.trim().toLowerCase()));
+    const localItems = (localWatchlist[activeSquad.id] ?? []).filter(
+      (item) => !dismissed.has(item.title.trim().toLowerCase()),
+    );
     const merged = [...fromMessages];
     for (const item of localItems) {
       if (!merged.some((x) => x.title.toLowerCase() === item.title.toLowerCase())) {
@@ -144,7 +185,13 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
       }
     }
     return merged;
-  }, [activeSquad, localWatchlist]);
+  }, [activeSquad, localWatchlist, dismissedWatchlist]);
+
+  const invitableFriends = useMemo(() => {
+    if (!activeSquad) return friends;
+    const memberIds = new Set(activeSquad.members.map((m) => m.watcherId));
+    return friends.filter((f) => !memberIds.has(f.watcherId));
+  }, [activeSquad, friends]);
 
   const nextNightLabel = useMemo(() => {
     if (!activeSquad) return null;
@@ -158,91 +205,155 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newName.trim()) return;
-    const identity = await initWatcherIdentity().catch(() => null);
-    if (!identity?.watcherId) return;
-    const createdId = await createSquad(newName.trim(), {
-      watcherId: identity.watcherId,
-      username: selfName,
-      avatarId,
-    });
-    if (createdId) {
-      setNewName("");
-      setActiveSquadId(createdId);
+    if (!newName.trim() || busyAction) return;
+    setBusyAction("create");
+    try {
+      const identity = await initWatcherIdentity().catch(() => null);
+      if (!identity?.watcherId) return;
+      const createdId = await createSquad(newName.trim(), {
+        watcherId: identity.watcherId,
+        username: selfName,
+        avatarId,
+      });
+      if (createdId) {
+        setNewName("");
+        setActiveSquadId(createdId);
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!joinCode.trim()) return;
-    const identity = await initWatcherIdentity().catch(() => null);
-    if (!identity?.watcherId) return;
-    const joinedId = await joinSquad(joinCode.trim(), {
-      watcherId: identity.watcherId,
-      username: selfName,
-      avatarId,
-    });
-    if (joinedId) {
-      setActiveSquadId(joinedId);
-      setJoinCode("");
+    if (!joinCode.trim() || busyAction) return;
+    setBusyAction("join");
+    try {
+      const identity = await initWatcherIdentity().catch(() => null);
+      if (!identity?.watcherId) return;
+      const joinedId = await joinSquad(joinCode.trim(), {
+        watcherId: identity.watcherId,
+        username: selfName,
+        avatarId,
+      });
+      if (joinedId) {
+        setActiveSquadId(joinedId);
+        setJoinCode("");
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const handleLeave = async () => {
-    if (!activeSquad) return;
-    const identity = await initWatcherIdentity().catch(() => null);
-    await leaveSquad(activeSquad.id, identity?.watcherId ?? "");
-    const nextIds = useSquadsStore.getState().squadIds;
-    setActiveSquadId(nextIds[0] ?? null);
+    if (!activeSquad || busyAction) return;
+    const ok = await requestConfirm({
+      title: isAr ? "مغادرة المجموعة" : "Leave Watch Squad",
+      message: isAr
+        ? `هل تريد مغادرة مجموعة «${activeSquad.name}»؟`
+        : `Leave Watch Squad "${activeSquad.name}"?`,
+      confirmLabel: isAr ? "مغادرة" : "Leave",
+      cancelLabel: isAr ? "إلغاء" : "Cancel",
+      tone: "danger",
+    });
+    if (!ok) return;
+    setBusyAction("leave");
+    try {
+      const identity = await initWatcherIdentity().catch(() => null);
+      await leaveSquad(activeSquad.id, identity?.watcherId ?? "");
+      const nextIds = useSquadsStore.getState().squadIds;
+      setActiveSquadId(nextIds[0] ?? null);
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSquad || !msgText.trim()) return;
-    const identity = await initWatcherIdentity().catch(() => null);
-    if (!identity?.watcherId) return;
-    const ok = await sendSquadMessage(
-      activeSquad.id,
-      { watcherId: identity.watcherId, username: selfName },
-      msgText.trim(),
-    );
-    if (ok) setMsgText("");
+    if (!activeSquad || !msgText.trim() || busyAction) return;
+    setBusyAction("send");
+    try {
+      const identity = await initWatcherIdentity().catch(() => null);
+      if (!identity?.watcherId) return;
+      const ok = await sendSquadMessage(
+        activeSquad.id,
+        { watcherId: identity.watcherId, username: selfName },
+        msgText.trim(),
+      );
+      if (ok) setMsgText("");
+    } finally {
+      setBusyAction(null);
+    }
   };
 
   const handleAddWatchlist = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSquad || !watchlistTitle.trim()) return;
+    if (!activeSquad || !watchlistTitle.trim() || busyAction) return;
     const title = watchlistTitle.trim();
-    setWatchlistTitle("");
+    const titleLow = title.toLowerCase();
+    setBusyAction("watchlist");
+    try {
+      setWatchlistTitle("");
+      setDismissedWatchlist((prev) => {
+        const cur = prev[activeSquad.id] ?? [];
+        if (!cur.some((t) => t.trim().toLowerCase() === titleLow)) return prev;
+        return {
+          ...prev,
+          [activeSquad.id]: cur.filter((t) => t.trim().toLowerCase() !== titleLow),
+        };
+      });
+      setLocalWatchlist((prev) => ({
+        ...prev,
+        [activeSquad.id]: [
+          ...(prev[activeSquad.id] ?? []),
+          { id: `wl-${Date.now()}`, title, addedBy: selfName },
+        ],
+      }));
+      const identity = await initWatcherIdentity().catch(() => null);
+      if (identity?.watcherId) {
+        await sendSquadMessage(
+          activeSquad.id,
+          { watcherId: identity.watcherId, username: selfName },
+          `🎬 Watchlist: ${title}`,
+        );
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemoveWatchlistItem = (squadId: string, item: SquadWatchlistItem) => {
+    const titleLow = item.title.trim().toLowerCase();
     setLocalWatchlist((prev) => ({
       ...prev,
-      [activeSquad.id]: [
-        ...(prev[activeSquad.id] ?? []),
-        { id: `wl-${Date.now()}`, title, addedBy: selfName },
-      ],
+      [squadId]: (prev[squadId] ?? []).filter(
+        (x) => x.id !== item.id && x.title.trim().toLowerCase() !== titleLow,
+      ),
     }));
-    const identity = await initWatcherIdentity().catch(() => null);
-    if (identity?.watcherId) {
-      await sendSquadMessage(
-        activeSquad.id,
-        { watcherId: identity.watcherId, username: selfName },
-        `🎬 Watchlist: ${title}`,
-      );
-    }
+    setDismissedWatchlist((prev) => {
+      const cur = prev[squadId] ?? [];
+      if (cur.some((t) => t.trim().toLowerCase() === titleLow)) return prev;
+      return { ...prev, [squadId]: [...cur, item.title.trim()] };
+    });
   };
 
   const handleSetNextNight = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSquad || !nextNightDraft.trim()) return;
-    const text = nextNightDraft.trim();
-    setNextNightDraft("");
-    const identity = await initWatcherIdentity().catch(() => null);
-    if (identity?.watcherId) {
-      await sendSquadMessage(
-        activeSquad.id,
-        { watcherId: identity.watcherId, username: selfName },
-        `📅 Next Night: ${text}`,
-      );
+    if (!activeSquad || !nextNightDraft.trim() || busyAction) return;
+    setBusyAction("schedule");
+    try {
+      const text = nextNightDraft.trim();
+      setNextNightDraft("");
+      const identity = await initWatcherIdentity().catch(() => null);
+      if (identity?.watcherId) {
+        await sendSquadMessage(
+          activeSquad.id,
+          { watcherId: identity.watcherId, username: selfName },
+          `📅 Next Night: ${text}`,
+        );
+      }
+    } finally {
+      setBusyAction(null);
     }
   };
 
@@ -252,16 +363,23 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
     const combinedInvite = activeSquad.inviteCode
       ? `${activeSquad.id}:${activeSquad.inviteCode}`
       : activeSquad.id;
-    await sendDirectMessage(
+    const ok = await sendDirectMessage(
       watcherId,
       isAr
         ? `انضم لمجموعة المشاهدة "${activeSquad.name}"! رمز الدعوة: ${combinedInvite}`
         : `Join my Watch Squad "${activeSquad.name}"! Invite: ${combinedInvite}`,
     );
-    pushNote(
-      "success",
-      isAr ? `تم إرسال دعوة المجموعة إلى ${friendName}` : `Sent squad invite to ${friendName}`,
-    );
+    if (ok) {
+      pushNote(
+        "success",
+        isAr ? `تم إرسال دعوة المجموعة إلى ${friendName}` : `Sent squad invite to ${friendName}`,
+      );
+    } else {
+      pushNote(
+        "warn",
+        isAr ? "تعذّر إرسال دعوة المجموعة." : "Could not send squad invite.",
+      );
+    }
   };
 
   return createPortal(
@@ -315,7 +433,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
         )}
 
         <div className="grid flex-1 min-h-0 grid-cols-1 sm:grid-cols-[256px_1fr]">
-          <div className="flex flex-col gap-3 border-b sm:border-b-0 sm:border-e border-white/10 p-3.5 overflow-y-auto overflow-x-hidden">
+          <div className="ep-menu-scroll flex flex-col gap-3 border-b sm:border-b-0 sm:border-e border-white/10 p-3.5 overflow-y-auto overflow-x-hidden">
             <form onSubmit={handleCreate} className="space-y-1.5">
               <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
                 {isAr ? "مجموعة جديدة" : "New Squad"}
@@ -379,7 +497,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       key={id}
                       type="button"
                       onClick={() => setActiveSquadId(id)}
-                      className={`ep-press w-full rounded-xl px-2.5 py-2 text-start text-xs transition cursor-pointer ${
+                      className={`ep-press w-full rounded-xl px-2.5 py-2 text-start text-xs cursor-pointer ${
                         active
                           ? "bg-accent/25 text-white border border-accent-soft/45"
                           : "bg-white/[0.04] text-white/75 hover:bg-white/[0.08]"
@@ -413,19 +531,22 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       {activeSquad.name}
                     </h3>
                     <div className="mt-1 flex items-center gap-2 flex-wrap">
-                      <div className="flex -space-x-1.5">
+                      <div className="flex -space-x-1.5 rtl:space-x-reverse">
                         {activeSquad.members.slice(0, 6).map((m) => (
-                          <span key={m.watcherId} title={m.username} className="ring-2 ring-[#0c0a14] rounded-full">
-                            <PresenceAvatar avatarId={resolveValidAvatarId(m.avatarId)} size={22} title={m.username} />
-                          </span>
+                          <GlassHoverTip key={m.watcherId} label={m.username}>
+                            <span className="inline-flex ring-2 ring-[#0c0a14] rounded-full">
+                              <PresenceAvatar avatarId={resolveValidAvatarId(m.avatarId)} size={22} />
+                            </span>
+                          </GlassHoverTip>
                         ))}
                       </div>
                       <span className="text-[11px] text-white/55">
                         {isAr ? `${activeSquad.members.length}/6 أعضاء` : `${activeSquad.members.length}/6 members`}
                       </span>
                       {nextNightLabel && (
-                        <span className="rounded-full bg-accent/20 border border-accent-soft/35 px-2 py-0.5 text-[10px] font-medium text-accent-soft">
-                          📅 {nextNightLabel}
+                        <span className="inline-flex items-center gap-1 text-[11px] font-medium text-accent-soft">
+                          <AppQueuedClockIcon size={11} className="shrink-0" />
+                          <span>{nextNightLabel}</span>
                         </span>
                       )}
                     </div>
@@ -461,7 +582,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                       {isAr ? "مغادرة" : "Leave"}
                     </button>
                     {inviteOpen && (
-                      <div className="ep-glass-submenu absolute end-0 top-9 z-20 w-56 rounded-2xl p-2 space-y-1">
+                      <div className="ep-glass-submenu ep-menu-scroll absolute end-0 top-9 z-20 w-56 max-h-[210px] overflow-y-auto rounded-2xl p-2 space-y-1">
                         <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-white/45">
                           {isAr ? "إرسال دعوة برسالة خاصة" : "Send Invite via DM"}
                         </div>
@@ -469,15 +590,21 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                           <div className="px-2 py-2 text-[11px] text-white/50">
                             {isAr ? "لا يوجد أصدقاء مضافون بعد." : "No friends added yet."}
                           </div>
+                        ) : invitableFriends.length === 0 ? (
+                          <div className="px-2 py-2 text-[11px] text-white/50">
+                            {isAr
+                              ? "جميع أصدقائك في هذه المجموعة بالفعل."
+                              : "All your friends are already in this squad."}
+                          </div>
                         ) : (
-                          friends.slice(0, 8).map((f) => (
+                          invitableFriends.map((f) => (
                             <button
                               key={f.watcherId}
                               type="button"
                               onClick={() => void handleInviteFriend(f.watcherId, f.username)}
                               className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start text-xs text-white/85 hover:text-white cursor-pointer"
                             >
-                              <PresenceAvatar avatarId={resolveValidAvatarId(f.avatarId)} size={22} status={f.online ? "ready" : "none"} title={f.username} />
+                              <PresenceAvatar avatarId={resolveValidAvatarId(f.avatarId)} size={22} status={f.online ? "ready" : "none"} />
                               <span dir="auto" className="truncate">{f.username}</span>
                             </button>
                           ))
@@ -508,7 +635,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
 
                 {tab === "lounge" ? (
                   <>
-                    <div className="flex-1 min-h-0 overflow-y-auto space-y-2 py-2.5 pe-1">
+                    <div ref={loungeFeedRef} className="ep-menu-scroll flex-1 min-h-0 overflow-y-auto space-y-2 py-2.5 pe-1">
                       {activeSquad.messages.filter(
                         (m) => !m.text.startsWith("🎬 Watchlist: ") && !m.text.startsWith("📅 Next Night: "),
                       ).length === 0 ? (
@@ -558,7 +685,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                     </form>
                   </>
                 ) : (
-                  <div className="flex-1 min-h-0 flex flex-col gap-3 py-2.5 overflow-y-auto">
+                  <div className="ep-menu-scroll flex-1 min-h-0 flex flex-col gap-3 py-2.5 overflow-y-auto">
                     <form onSubmit={handleSetNextNight} className="space-y-1.5">
                       <label className="text-[10px] font-semibold uppercase tracking-wider text-white/45">
                         {isAr ? "تحديد موعد السهرة القادمة" : "Schedule Next Movie Night"}
@@ -616,12 +743,25 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
                             key={item.id}
                             className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-2 text-xs"
                           >
-                            <span dir="auto" className="font-medium text-white truncate">
-                              🎬 {item.title}
+                            <span dir="auto" className="inline-flex items-center gap-1.5 font-medium text-white truncate min-w-0">
+                              <AppWatchlistFilmIcon size={12} className="text-accent-soft shrink-0" />
+                              <span className="truncate">{item.title}</span>
                             </span>
-                            <span className="text-[10px] text-white/45 shrink-0">
-                              {isAr ? `أضافه ${item.addedBy}` : `by ${item.addedBy}`}
-                            </span>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="text-[10px] text-white/45">
+                                {isAr ? `أضافه ${item.addedBy}` : `by ${item.addedBy}`}
+                              </span>
+                              <GlassHoverTip label={isAr ? "إزالة من القائمة" : "Remove from watchlist"}>
+                                <button
+                                  type="button"
+                                  aria-label={isAr ? `إزالة ${item.title}` : `Remove ${item.title}`}
+                                  onClick={() => handleRemoveWatchlistItem(activeSquad.id, item)}
+                                  className="ep-bar-icon-btn h-6 w-6 rounded-full inline-flex items-center justify-center text-white/45 hover:text-bad cursor-pointer"
+                                >
+                                  <AppTrashIcon size={11} />
+                                </button>
+                              </GlassHoverTip>
+                            </div>
                           </div>
                         ))
                       )}

@@ -517,6 +517,42 @@ test("Pre-Play Lounge edge-case guards stay wired in shortcuts, WatchRoom, and R
     sharedSrc.includes('matchedSourceEl.style.visibility = "hidden"'),
     "useAvatarHopRef must hide the source avatar during the flying parabolic hop to prevent double avatars",
   );
+  assert.ok(
+    sharedSrc.includes("el.offsetWidth || toRect.width"),
+    "useAvatarHopRef must compute clone base size from unscaled offsetWidth to prevent scale-snap",
+  );
+  assert.ok(
+    sharedSrc.includes("ep-voice-tile-land"),
+    "useAvatarHopRef must trigger destination card landing cushion on touchdown",
+  );
+
+  const chatSidebarSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/ChatSidebar.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
+  assert.ok(
+    chatSidebarSrc.includes("const hasActiveVoice = voiceEnabled && (voiceJoined || voiceActiveCount > 0);"),
+    "ChatSidebar must track active voice when any peer joins voice",
+  );
+  assert.ok(
+    !chatSidebarSrc.includes('localStorage.getItem("ep.voiceStripExpanded")'),
+    "ChatSidebar must not permanently suppress auto-expand via localStorage",
+  );
+  assert.ok(
+    chatSidebarSrc.includes("hasActiveVoice && effectiveVoiceExpanded"),
+    "ChatSidebar header must expose the collapse pill whenever voice cards are expanded",
+  );
+
+  const chatVoiceSrc = fs
+    .readFileSync(path.join(REPO_ROOT, "src/components/ChatVoiceStrip.tsx"), "utf8")
+    .replace(/\r\n/g, "\n");
+  assert.ok(
+    chatVoiceSrc.includes("const hasLiveVoice = voiceJoined || activeVoiceMemberCount > 0;"),
+    "ChatVoiceStrip must support expanded voice cards when peers are in voice before local join",
+  );
+  assert.ok(
+    chatVoiceSrc.includes("<VoiceHopAvatarSpan peerKey={meta.peerKey} active={effectiveExpanded && !exiting}>"),
+    "ChatVoiceStrip expanded voice cards must wrap avatars in VoiceHopAvatarSpan",
+  );
 });
 
 test("resolveFolderSeriesTitle and resolveRoomBackdropContext enrich folder-scoped episode names", () => {
@@ -678,6 +714,20 @@ test("WatchRoom and PartyVoiceStage preserve cinema exit backdrop, avoid fetch a
   assert.ok(
     stageSrc.includes("effectiveBackdropVisible\n            ? \"ep-room-cinema-out pointer-events-none\""),
     "PartyVoiceStage must latch effectiveBackdropVisible during exit so it uses ep-room-cinema-out",
+  );
+
+  const globalsCss = fs
+    .readFileSync(path.join(REPO_ROOT, "src/styles/globals.css"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const speakingBackdropMatch = globalsCss.match(
+    /\[data-has-backdrop="true"\]\s+\.ep-voice-tile\[data-speaking="true"\]\s*\{([^}]*)\}/,
+  );
+  assert.ok(
+    speakingBackdropMatch &&
+      speakingBackdropMatch[1].includes(
+        "border-color: rgba(var(--ep-tile-accent, 167, 139, 250), 0.92)",
+      ),
+    "Backdrop voice tiles must preserve the speaking accent border-color override",
   );
 });
 

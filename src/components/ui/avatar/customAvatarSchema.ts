@@ -573,6 +573,21 @@ export function upsertSavedCustomAvatar(
   nextId: CustomAvatarId,
   replaceId?: CustomAvatarId | null,
 ): CustomAvatarId[] {
+  if (replaceId) {
+    const replaceIdx = list.indexOf(replaceId);
+    if (replaceIdx >= 0) {
+      const next = [...list];
+      next[replaceIdx] = nextId;
+      const seen = new Set<string>();
+      return next
+        .filter((id) => {
+          if (seen.has(id)) return false;
+          seen.add(id);
+          return true;
+        })
+        .slice(0, MAX_SAVED_CUSTOM_AVATARS);
+    }
+  }
   const filtered = list.filter((id) => id !== nextId && id !== replaceId);
   return [nextId, ...filtered].slice(0, MAX_SAVED_CUSTOM_AVATARS);
 }

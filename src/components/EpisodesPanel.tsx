@@ -59,6 +59,7 @@ import { resolveEffectiveUsername } from "../lib/syncController";
 import { usePresencePayload } from "../lib/useAnimatedPresence";
 import { getOpenChatSidebarLeftEdge, POPOVER_SIDEBAR_GAP } from "../lib/watchRoomLayout";
 import { useAppStore } from "../store/useAppStore";
+import { requestConfirm } from "../store/useConfirmStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { usePlaylistStore } from "../store/usePlaylistStore";
 import { useResumeStore } from "../store/useResumeStore";
@@ -121,7 +122,15 @@ function formatShortAirdate(isoDate: string | null, isAr: boolean): string {
   if (diffDays === 0) return isAr ? "اليوم" : "Today";
   if (diffDays === 1) return isAr ? "غداً" : "Tomorrow";
   if (diffDays > 1 && diffDays <= 10) {
-    return isAr ? `بعد ${diffDays} أيام` : `In ${diffDays} days`;
+    return isAr
+      ? formatPlural("ar", diffDays, {
+          one: "غداً",
+          two: "بعد يومين",
+          few: "بعد {count} أيام",
+          many: "بعد {count} يوماً",
+          other: "بعد {count} يوم",
+        })
+      : `In ${diffDays} days`;
   }
   try {
     return new Intl.DateTimeFormat(isAr ? "ar-EG" : "en-US", {
@@ -213,13 +222,17 @@ export const EpisodesPanel = memo(function EpisodesPanel({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setBreakdownPopover(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setBreakdownPopover(null);
+      }
     };
     window.addEventListener("pointerdown", onPointerDown, true);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       window.removeEventListener("pointerdown", onPointerDown, true);
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [breakdownPopover]);
 
@@ -424,7 +437,15 @@ export const EpisodesPanel = memo(function EpisodesPanel({
               <>
                 <span aria-hidden="true" className="text-white/20">·</span>
                 <span className="text-white/45 normal-case tracking-normal font-medium">
-                  {watchedCount} {isAr ? "مُشاهد" : "watched"}
+                  {isAr
+                    ? formatPlural("ar", watchedCount, {
+                        one: "حلقة مُشاهدة",
+                        two: "حلقتان مُشاهدتان",
+                        few: "{count} حلقات مُشاهدة",
+                        many: "{count} حلقة مُشاهدة",
+                        other: "{count} حلقة مُشاهدة",
+                      })
+                    : `${watchedCount} watched`}
                 </span>
               </>
             )}
@@ -442,7 +463,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
               </>
             )}
           </div>
-          <div className="text-[15px] font-semibold tracking-[-0.018em] text-white truncate leading-tight mt-0.5">
+          <div dir="auto" className="text-[15px] font-semibold tracking-[-0.018em] text-white truncate leading-tight mt-0.5 rtl:text-right">
             {headerTitle}
           </div>
         </div>
@@ -575,7 +596,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         )}
                       </div>
                       <div className="min-w-0 flex-1 flex flex-col justify-center gap-1 overflow-hidden">
-                        <div className="text-[13px] leading-snug truncate text-white/70 font-medium">
+                        <div dir="auto" className="text-[13px] leading-snug truncate text-white/70 font-medium rtl:text-right">
                           {epTitle}
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] leading-none text-white/45 num truncate">
@@ -644,7 +665,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                         </span>
                       </div>
                       <div className="min-w-0 flex-1 flex flex-col justify-center gap-1 overflow-hidden">
-                        <div className="text-[13px] leading-snug truncate text-white/62 group-hover:text-white/90 font-medium">
+                        <div dir="auto" className="text-[13px] leading-snug truncate text-white/62 group-hover:text-white/90 font-medium rtl:text-right">
                           {epTitle}
                         </div>
                         <div className="flex items-center gap-1.5 text-[11px] leading-none text-white/40 num truncate">
@@ -814,7 +835,8 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     {/* Middle: Editorial Episode Title + Metadata */}
                     <div className="min-w-0 flex-1 flex flex-col justify-center gap-1 overflow-hidden">
                       <div
-                        className={`text-[13px] leading-snug truncate ${
+                        dir="auto"
+                        className={`text-[13px] leading-snug truncate rtl:text-right ${
                           active
                             ? "text-white font-semibold"
                             : isWatched
@@ -1329,7 +1351,19 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                 )}
                 <button
                   type="button"
-                  onClick={clearQueue}
+                  onClick={() => {
+                    void requestConfirm({
+                      title: isAr ? "مسح قائمة الانتظار؟" : "Clear Up Next queue?",
+                      message: isAr
+                        ? "سيتم إزالة جميع العناصر من قائمة الانتظار."
+                        : "This will remove all items from your Up Next queue.",
+                      confirmLabel: isAr ? "مسح القائمة" : "Clear queue",
+                      cancelLabel: isAr ? "إلغاء" : "Cancel",
+                      tone: "danger",
+                    }).then((ok) => {
+                      if (ok) clearQueue();
+                    });
+                  }}
                   className="h-6 px-2 rounded-md text-[11px] font-medium text-white/45 hover:text-bad hover:bg-white/[0.06] transition-colors cursor-pointer"
                 >
                   {isAr ? "مسح" : "Clear"}
@@ -1348,44 +1382,52 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                     <span className="w-6 h-6 shrink-0 flex items-center justify-center text-[11.5px] font-medium num text-white/45 group-hover:text-white/80">
                       {qNum}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => onPlayQueueItem?.(qItem.id)}
-                      title={isAr ? `تشغيل ${qItem.fileName}` : `Play ${qItem.fileName}`}
-                      className="flex-1 min-w-0 text-start truncate text-[13px] font-medium text-white/85 hover:text-white cursor-pointer"
+                    <GlassHoverTip
+                      label={isAr ? `تشغيل ${qItem.fileName}` : `Play ${qItem.fileName}`}
+                      className="min-w-0 flex-1 flex"
                     >
-                      {qTitle}
-                    </button>
+                      <button
+                        type="button"
+                        dir="auto"
+                        onClick={() => onPlayQueueItem?.(qItem.id)}
+                        className="flex-1 min-w-0 text-start rtl:text-right truncate text-[13px] font-medium text-white/85 hover:text-white cursor-pointer"
+                      >
+                        {qTitle}
+                      </button>
+                    </GlassHoverTip>
                     <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                      <button
-                        type="button"
-                        disabled={qIdx === 0}
-                        onClick={() => moveQueueItem(qItem.id, -1)}
-                        aria-label={isAr ? `تحريك ${qTitle} للأعلى` : `Move ${qTitle} up`}
-                        title={isAr ? "تحريك للأعلى" : "Move up"}
-                        className="ep-press p-1 rounded-md text-white/45 hover:text-white hover:bg-white/[0.08] disabled:opacity-25 cursor-pointer"
-                      >
-                        <AppChevronIcon direction="up" size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        disabled={qIdx === queue.length - 1}
-                        onClick={() => moveQueueItem(qItem.id, 1)}
-                        aria-label={isAr ? `تحريك ${qTitle} للأسفل` : `Move ${qTitle} down`}
-                        title={isAr ? "تحريك للأسفل" : "Move down"}
-                        className="ep-press p-1 rounded-md text-white/45 hover:text-white hover:bg-white/[0.08] disabled:opacity-25 cursor-pointer"
-                      >
-                        <AppChevronIcon direction="down" size={12} />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeFromQueue(qItem.id)}
-                        aria-label={isAr ? `إزالة ${qTitle} من قائمة الانتظار` : `Remove ${qTitle} from queue`}
-                        title={isAr ? "إزالة من قائمة الانتظار" : "Remove from queue"}
-                        className="ep-press p-1 rounded-md text-white/45 hover:text-bad hover:bg-white/[0.08] cursor-pointer"
-                      >
-                        <AppCloseIcon size={11} />
-                      </button>
+                      <GlassHoverTip label={isAr ? "تحريك للأعلى" : "Move up"} disabled={qIdx === 0}>
+                        <button
+                          type="button"
+                          disabled={qIdx === 0}
+                          onClick={() => moveQueueItem(qItem.id, -1)}
+                          aria-label={isAr ? `تحريك ${qTitle} للأعلى` : `Move ${qTitle} up`}
+                          className="ep-press p-1 rounded-md text-white/45 hover:text-white hover:bg-white/[0.08] disabled:opacity-25 cursor-pointer"
+                        >
+                          <AppChevronIcon direction="up" size={12} />
+                        </button>
+                      </GlassHoverTip>
+                      <GlassHoverTip label={isAr ? "تحريك للأسفل" : "Move down"} disabled={qIdx === queue.length - 1}>
+                        <button
+                          type="button"
+                          disabled={qIdx === queue.length - 1}
+                          onClick={() => moveQueueItem(qItem.id, 1)}
+                          aria-label={isAr ? `تحريك ${qTitle} للأسفل` : `Move ${qTitle} down`}
+                          className="ep-press p-1 rounded-md text-white/45 hover:text-white hover:bg-white/[0.08] disabled:opacity-25 cursor-pointer"
+                        >
+                          <AppChevronIcon direction="down" size={12} />
+                        </button>
+                      </GlassHoverTip>
+                      <GlassHoverTip label={isAr ? "إزالة من قائمة الانتظار" : "Remove from queue"}>
+                        <button
+                          type="button"
+                          onClick={() => removeFromQueue(qItem.id)}
+                          aria-label={isAr ? `إزالة ${qTitle} من قائمة الانتظار` : `Remove ${qTitle} from queue`}
+                          className="ep-press p-1 rounded-md text-white/45 hover:text-bad hover:bg-white/[0.08] cursor-pointer"
+                        >
+                          <AppCloseIcon size={11} />
+                        </button>
+                      </GlassHoverTip>
                     </div>
                   </div>
                 );
@@ -1398,74 +1440,81 @@ export const EpisodesPanel = memo(function EpisodesPanel({
       {/* Open Liquid Glass Footer Capsules (Zero Backing Card) */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 shrink-0 px-0.5 pt-0.5">
         <div className="flex items-center gap-1.5 min-w-0">
-          <button
-            type="button"
-            onClick={() => setAutoPlayNext(!autoPlayNext)}
-            aria-pressed={autoPlayNext}
-            data-active={autoPlayNext ? "true" : "false"}
-            title={
+          <GlassHoverTip
+            label={
               isAr
                 ? "الانتقال تلقائياً إلى الحلقة التالية عند انتهاء الحلقة الحالية"
                 : "Automatically advance to the next episode when the current one finishes"
             }
-            className={`ep-toggle-pill ep-press h-7 ps-2.5 pe-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer shrink-0 ${
-              autoPlayNext ? "text-white font-semibold" : "text-white/55 hover:text-white"
-            }`}
           >
-            <span
-              className="inline-flex items-center shrink-0"
-              style={
-                autoPlayNext
-                  ? { filter: "drop-shadow(0 0 6px rgba(167, 139, 250, 0.42))" }
-                  : undefined
-              }
-            >
-              <PlayerAutoNextIcon active={autoPlayNext} size={14.5} />
-            </span>
-            <span>{isAr ? "التالي تلقائياً" : "Auto-Next"}</span>
-          </button>
-
-          {roomCode && (
             <button
               type="button"
-              onClick={() => setFollowPartyEpisode(!followPartyEpisode)}
-              aria-pressed={followPartyEpisode}
-              data-active={followPartyEpisode ? "true" : "false"}
-              data-tone="follow"
-              title={
-                isAr
-                  ? "متابعة الحلقة تلقائياً عند تغييرها في غرفة المشاهدة"
-                  : "Automatically follow when the Watch Party switches episodes"
-              }
+              onClick={() => setAutoPlayNext(!autoPlayNext)}
+              aria-pressed={autoPlayNext}
+              data-active={autoPlayNext ? "true" : "false"}
               className={`ep-toggle-pill ep-press h-7 ps-2.5 pe-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer shrink-0 ${
-                followPartyEpisode ? "text-white font-semibold" : "text-white/55 hover:text-white"
+                autoPlayNext ? "text-white font-semibold" : "text-white/55 hover:text-white"
               }`}
             >
               <span
                 className="inline-flex items-center shrink-0"
                 style={
-                  followPartyEpisode
-                    ? { filter: "drop-shadow(0 0 6px rgba(56, 189, 248, 0.38))" }
+                  autoPlayNext
+                    ? { filter: "drop-shadow(0 0 6px rgba(167, 139, 250, 0.42))" }
                     : undefined
                 }
               >
-                <PlayerFollowIcon active={followPartyEpisode} size={14.5} />
+                <PlayerAutoNextIcon active={autoPlayNext} size={14.5} />
               </span>
-              <span>{isAr ? "متابعة الغرفة" : "Follow"}</span>
+              <span>{isAr ? "التالي تلقائياً" : "Auto-Next"}</span>
             </button>
+          </GlassHoverTip>
+
+          {roomCode && (
+            <GlassHoverTip
+              label={
+                isAr
+                  ? "متابعة الحلقة تلقائياً عند تغييرها في غرفة المشاهدة"
+                  : "Automatically follow when the Watch Party switches episodes"
+              }
+            >
+              <button
+                type="button"
+                onClick={() => setFollowPartyEpisode(!followPartyEpisode)}
+                aria-pressed={followPartyEpisode}
+                data-active={followPartyEpisode ? "true" : "false"}
+                data-tone="follow"
+                className={`ep-toggle-pill ep-press h-7 ps-2.5 pe-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer shrink-0 ${
+                  followPartyEpisode ? "text-white font-semibold" : "text-white/55 hover:text-white"
+                }`}
+              >
+                <span
+                  className="inline-flex items-center shrink-0"
+                  style={
+                    followPartyEpisode
+                      ? { filter: "drop-shadow(0 0 6px rgba(56, 189, 248, 0.38))" }
+                      : undefined
+                  }
+                >
+                  <PlayerFollowIcon active={followPartyEpisode} size={14.5} />
+                </span>
+                <span>{isAr ? "متابعة الغرفة" : "Follow"}</span>
+              </button>
+            </GlassHoverTip>
           )}
         </div>
 
         {onAddToQueue && queue.length === 0 && (
-          <button
-            type="button"
-            onClick={onAddToQueue}
-            title={isAr ? "إضافة ملف إلى قائمة الانتظار" : "Add a file to Up Next queue"}
-            className="ep-bar-pill ep-press h-7 ps-2.5 pe-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/65 hover:text-white cursor-pointer shrink-0"
-          >
-            <AppQueueAddIcon size={13.5} />
-            <span>{isAr ? "انتظار" : "Queue"}</span>
-          </button>
+          <GlassHoverTip label={isAr ? "إضافة ملف إلى قائمة الانتظار" : "Add a file to Up Next queue"}>
+            <button
+              type="button"
+              onClick={onAddToQueue}
+              className="ep-bar-pill ep-press h-7 ps-2.5 pe-3 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium text-white/65 hover:text-white cursor-pointer shrink-0"
+            >
+              <AppQueueAddIcon size={13.5} />
+              <span>{isAr ? "انتظار" : "Queue"}</span>
+            </button>
+          </GlassHoverTip>
         )}
       </div>
 
@@ -1640,7 +1689,7 @@ export const EpisodesPanel = memo(function EpisodesPanel({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <div className="text-[12px] font-semibold text-white truncate">
+                    <div dir="auto" className="text-[12px] font-semibold text-white truncate rtl:text-right">
                       {activeBreakdown.title}
                     </div>
                     <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] num">
@@ -1661,17 +1710,19 @@ export const EpisodesPanel = memo(function EpisodesPanel({
                       </span>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setBreakdownPopover(null)}
-                    aria-label={isAr ? "إغلاق تفاصيل التقييم" : "Close rating breakdown"}
-                    className="h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.08] shrink-0 cursor-pointer"
-                  >
-                    <AppCloseIcon size={11} />
-                  </button>
+                  <GlassHoverTip label={isAr ? "إغلاق" : "Close"}>
+                    <button
+                      type="button"
+                      onClick={() => setBreakdownPopover(null)}
+                      aria-label={isAr ? "إغلاق تفاصيل التقييم" : "Close rating breakdown"}
+                      className="h-5.5 w-5.5 rounded-full flex items-center justify-center text-muted hover:text-white hover:bg-white/[0.08] shrink-0 cursor-pointer"
+                    >
+                      <AppCloseIcon size={11} />
+                    </button>
+                  </GlassHoverTip>
                 </div>
 
-                <div className="ep-menu-scroll max-h-48 overflow-y-auto space-y-1 pr-0.5">
+                <div className="ep-menu-scroll max-h-48 overflow-y-auto space-y-1 pe-0.5">
                   {activeBreakdown.summary.voters.map((voter, vIdx) => {
                     const displayName = hideParticipants
                       ? isAr

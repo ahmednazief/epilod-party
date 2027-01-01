@@ -2,12 +2,9 @@ import { memo, useEffect, useMemo } from "react";
 import {
   mpvSetAspectMode,
   mpvSetAudioDelay,
-  mpvSetPause,
-  mpvSetSpeed,
   mpvSetStreamShaders,
   mpvSetVolume,
   safeMpvCall,
-  streamViewerSetAudioOnly,
   type AspectMode,
 } from "../lib/mpv";
 import {
@@ -19,19 +16,20 @@ import {
   saveAudioDelayForFile,
 } from "../lib/audioDelay";
 import {
+  PARTY_SPEED_PRESETS,
   selectAudioTrackOption,
   setMutePlayback,
+  setSharedOrSoloPlaybackSpeed,
   toggleDialogueBoost,
   toggleLoopPlayback,
   toggleMutePlayback,
+  togglePartyBrb,
+  toggleStreamAudioOnlyEmergency,
 } from "../lib/playerActions";
-import { canChangePlaybackSpeed } from "../lib/syncSpeedGuard";
 import { resolveEffectiveUsername } from "../lib/syncController";
-import { syncSendPartyBrb, syncSetPartySpeed, syncUserPause } from "../lib/syncplay";
 import { createLeadingTrailingThrottle } from "../lib/throttle";
 import { buildAudioTrackOptions } from "../lib/tracks";
 import { useAppStore } from "../store/useAppStore";
-import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { useStreamStore } from "../store/useStreamStore";
 import { useSyncStore } from "../store/useSyncStore";
@@ -51,7 +49,7 @@ import { PlayerVolumeIcon } from "./ui/PlayerIcons";
 import { Scrubber } from "./ui/Scrubber";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 
-const SPEED_PRESETS = [0.75, 1.0, 1.25, 1.5, 2.0] as const;
+const SPEED_PRESETS = PARTY_SPEED_PRESETS;
 
 const FRAME_PILLS: ReadonlyArray<{ value: AspectMode; label: string }> = [
   { value: "auto", label: "Auto" },
@@ -71,7 +69,6 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const audioOnlyEmergency = useStreamStore((s) => s.audioOnlyEmergency);
   const setShaderCasFsr = useStreamStore((s) => s.setShaderCasFsr);
   const setShaderAnime4k = useStreamStore((s) => s.setShaderAnime4k);
-  const setAudioOnlyEmergency = useStreamStore((s) => s.setAudioOnlyEmergency);
   const muted = usePlayerStore((s) => s.muted);
   const volume = usePlayerStore((s) => s.volume);
   const dialogueBoost = usePlayerStore((s) => s.dialogueBoost);
@@ -85,12 +82,10 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const setAudioDelaySecs = usePlayerStore((s) => s.setAudioDelaySecs);
-  const setSpeed = usePlayerStore((s) => s.setSpeed);
   const setAspectMode = usePlayerStore((s) => s.setAspectMode);
   const syncStatus = useSyncStore((s) => s.status);
   const syncConnected = syncStatus.state === "connected";
-  const timelineScale = useSyncStore((s) => s.timelineScale);
-  const pushNote = useNotificationStore((s) => s.push);
+  const effectiveUsername = resolveEffectiveUsername(syncStatus, useAppStore.getState().username);
 
   const throttledVol = useMemo(
     () =>
@@ -129,8 +124,6 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
   const audioCount = audioOptions.filter((o) => o.track !== null).length;
   const selectedAudio = tracks.find((t) => t.type === "audio" && t.selected);
   const currentAudioVal = selectedAudio ? String(selectedAudio.id) : "none";
-  const syncedSpeedLabel =
-    Math.abs(timelineScale - 1.0) > 0.001 ? `${timelineScale.toFixed(3)}×` : "1.0×";
   const partySpeed = useSyncStore((s) => s.partySpeed);
   const partyBrb = useSyncStore((s) => s.partyBrb);
   const roomControl = useSyncStore((s) => s.roomControl);
@@ -141,34 +134,16 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
     roomControl.localIsAdmin;
 
   const handleSpeedClick = (nextSpeed: number) => {
-    if (syncConnected) {
-      if (!canControlPartySpeed) {
-        pushNote(
-          "info",
-          isAr
-            ? `المضيف أو المشرف فقط يمكنه تغيير سرعة الغرفة (${partySpeed.toFixed(2)}×).`
-            : `Only the host or an admin can change Party Speed (${partySpeed.toFixed(2)}×).`,
-        );
-        return;
-      }
-      useSyncStore.getState().setPartySpeed(nextSpeed);
-      setSpeed(nextSpeed);
-      safeMpvCall(mpvSetSpeed(nextSpeed * timelineScale), "mpvSetSpeed");
-      void syncSetPartySpeed(nextSpeed).catch(() => {});
-      return;
-    }
-    if (!canChangePlaybackSpeed(syncConnected, nextSpeed, timelineScale)) {
-      pushNote(
-        "info",
-        isAr
-          ? `تبقى سرعة التشغيل متزامنة على ${syncedSpeedLabel} أثناء المشاهدة مع الآخرين.`
-          : `Playback speed stays synced at ${syncedSpeedLabel} while watching with peers.`,
-      );
-      return;
-    }
-    setSpeed(nextSpeed);
-    safeMpvCall(mpvSetSpeed(nextSpeed), "mpvSetSpeed");
+    setSharedOrSoloPlaybackSpeed(nextSpeed, { source: "playbackPanel:mpvSetSpeed" });
   };
+  const activeSpeedPreset = loaded
+    ? SPEED_PRESETS.find((p) => Math.abs((syncConnected ? partySpeed : speed) - p) < 0.01)
+    : undefined;
+  const canToggleBrb =
+    !syncConnected ||
+    canControlPartySpeed ||
+    (Boolean(partyBrb?.active) &&
+      partyBrb!.by.trim().toLowerCase() === effectiveUsername.trim().toLowerCase());
 
   return (
     <div dir={dir} role="menu" aria-label={isAr ? "خيارات الصوت والتشغيل" : "Audio and playback options"} className="flex flex-col gap-4">
@@ -262,7 +237,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             {isAr ? "افتح فيديو لتبديل مسار الصوت" : "Open a video to switch audio tracks"}
           </div>
         ) : (
-          <div className="ep-menu-scroll max-h-40 overflow-y-auto overflow-x-hidden pr-1 space-y-1.5">
+          <div className="ep-menu-scroll max-h-40 overflow-y-auto overflow-x-hidden pe-1 space-y-1.5">
             {audioOptions.map((opt) => {
               const active = opt.value === currentAudioVal;
               const t = opt.track;
@@ -363,11 +338,16 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
             </GlassHoverTip>
           )}
         </div>
+        {!syncConnected && loaded && activeSpeedPreset === undefined && (
+          <div className="px-0.5 text-[10.5px] text-accent-soft num">
+            {isAr ? `السرعة الحالية: ${speed.toFixed(1)}×` : `Current speed: ${speed.toFixed(1)}×`}
+          </div>
+        )}
         <SegmentedTabs
           ariaLabel={isAr ? "سرعة التشغيل" : "Playback speed"}
           size="sm"
           fullWidth
-          value={loaded ? String(SPEED_PRESETS.find((p) => Math.abs((syncConnected ? partySpeed : speed) - p) < 0.01) ?? 1) : null}
+          value={activeSpeedPreset !== undefined ? String(activeSpeedPreset) : null}
           items={SPEED_PRESETS.map((preset) => ({
             value: String(preset),
             label: preset === 1 ? "1×" : `${preset}×`,
@@ -376,43 +356,25 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
           onChange={(val) => handleSpeedClick(Number(val))}
         />
         {syncConnected && loaded && (
-          <button
-            type="button"
-            onClick={() => {
-              const cur = useSyncStore.getState().partyBrb;
-              const nextActive = !cur?.active;
-              useSyncStore.getState().setPartyBrb(
-                nextActive
-                  ? {
-                      active: true,
-                      by: resolveEffectiveUsername(useSyncStore.getState().status, useAppStore.getState().username),
-                      durationSecs: 300,
-                      countdownSecs: 3,
-                      endsAtMs: Date.now() + 300_000,
-                    }
-                  : null,
-              );
-              if (nextActive) {
-                const p = usePlayerStore.getState();
-                if (p.loaded && !p.paused) {
-                  p.setPaused(true);
-                  safeMpvCall(mpvSetPause(true), "brb:pause");
-                  void syncUserPause(p.positionSecs).catch(() => {});
-                }
-              } else {
-                window.dispatchEvent(new CustomEvent("epilod:brb-resume-self"));
-              }
-              void syncSendPartyBrb({
-                active: nextActive,
-                durationSecs: nextActive ? 300 : 0,
-                countdownSecs: 3,
-              }).catch(() => {});
-            }}
-            className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs text-primary/90 hover:text-white cursor-pointer"
+          <GlassHoverTip
+            disabled={canToggleBrb}
+            label={
+              isAr
+                ? "المضيف أو المشرف فقط يمكنه بدء أو إنهاء الاستراحة"
+                : "Only the host or an admin can start or end intermission"
+            }
+            className="block w-full"
           >
-            <span>{isAr ? "استراحة الغرفة (5 دقائق)" : "Party Intermission (BRB 5m)"}</span>
-            <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
-          </button>
+            <button
+              type="button"
+              disabled={!canToggleBrb}
+              onClick={() => void togglePartyBrb()}
+              className="ep-menu-row ep-press w-full px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs text-primary/90 hover:text-white cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+            >
+              <span>{isAr ? "استراحة الغرفة (5 دقائق)" : "Party Intermission (BRB 5m)"}</span>
+              <GlassSwitchTrack checked={Boolean(partyBrb?.active)} size="sm" />
+            </button>
+          </GlassHoverTip>
         )}
       </div>
 
@@ -588,11 +550,7 @@ export const PlaybackPanel = memo(function PlaybackPanel() {
               role="menuitemcheckbox"
               aria-checked={audioOnlyEmergency}
               disabled={!loaded}
-              onClick={() => {
-                const next = !audioOnlyEmergency;
-                setAudioOnlyEmergency(next);
-                void streamViewerSetAudioOnly(next).catch(() => undefined);
-              }}
+              onClick={() => toggleStreamAudioOnlyEmergency(!audioOnlyEmergency)}
               className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-3 py-2 text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-35 disabled:pointer-events-none"
             >
               <span className="flex items-center gap-3 min-w-0">

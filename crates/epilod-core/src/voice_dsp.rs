@@ -294,6 +294,8 @@ pub struct WebRtcAec3Canceller {
     dec_aec: Option<Box<DecIcassp2022Onnx>>,
     neural_res_active: bool,
     headphone_mode: bool,
+    delay_ms: i32,
+    dec_far_ring: VecDeque<[f32; VOICE_FRAME_10MS]>,
 }
 
 impl Default for WebRtcAec3Canceller {
@@ -337,6 +339,8 @@ impl WebRtcAec3Canceller {
             dec_aec: None,
             neural_res_active: false,
             headphone_mode: false,
+            delay_ms: 0,
+            dec_far_ring: VecDeque::with_capacity(64),
         }
     }
 
@@ -348,6 +352,8 @@ impl WebRtcAec3Canceller {
             dec_aec: DecIcassp2022Onnx::new().ok().map(Box::new),
             neural_res_active: true,
             headphone_mode: false,
+            delay_ms: 0,
+            dec_far_ring: VecDeque::with_capacity(64),
         }
     }
 
@@ -367,7 +373,9 @@ impl WebRtcAec3Canceller {
 
     /// Supplies estimated render-to-capture delay in milliseconds (`[0, 500]`).
     pub fn set_delay_ms(&mut self, delay_ms: i32) {
-        let _ = self.apm.set_stream_delay_ms(delay_ms.clamp(0, 500));
+        let clamped = delay_ms.clamp(0, 500);
+        self.delay_ms = clamped;
+        let _ = self.apm.set_stream_delay_ms(clamped);
     }
 }
 
@@ -388,24 +396,40 @@ impl EchoCanceller for WebRtcAec3Canceller {
             .process_capture_f32(&[mic_48k.as_slice()], &mut [&mut self.aec_scratch[..]])
             .is_ok();
 
+        while self.dec_far_ring.len() >= 56 {
+            self.dec_far_ring.pop_front();
+        }
+        self.dec_far_ring.push_back(*far);
+
+        let aec_in: &[f32; VOICE_FRAME_10MS] = if apm_ok { &self.aec_scratch } else { mic_48k };
+
         if self.neural_res_active {
             if let Some(ref mut dec) = self.dec_aec {
-                dec.process_10ms(mic_48k, ref_48k, out_48k);
+                let delay_frames = (self.delay_ms.max(0) as usize) / 10;
+                let aligned_far_opt: Option<[f32; VOICE_FRAME_10MS]> = if ref_48k.is_none() {
+                    None
+                } else if delay_frames == 0 {
+                    ref_48k.copied()
+                } else {
+                    self.dec_far_ring
+                        .len()
+                        .checked_sub(1 + delay_frames)
+                        .map(|idx| self.dec_far_ring[idx])
+                        .or(Some(ZERO_FRAME))
+                };
+                dec.process_10ms(aec_in, aligned_far_opt.as_ref(), out_48k);
                 return;
             }
         }
 
-        if apm_ok {
-            out_48k.copy_from_slice(&self.aec_scratch);
-        } else {
-            out_48k.copy_from_slice(mic_48k);
-        }
+        out_48k.copy_from_slice(aec_in);
     }
 
     fn reset(&mut self) {
         self.apm = Self::build_apm(self.headphone_mode);
         self.render_scratch.fill(0.0);
         self.aec_scratch.fill(0.0);
+        self.dec_far_ring.clear();
         if let Some(ref mut dec) = self.dec_aec {
             dec.reset();
         }
@@ -2035,6 +2059,7 @@ impl PeerRxLeveler {
 /// 10 ms resolution, then ducks only those moments. Independent of the peer's app version / AEC.
 pub struct RxEchoSuppressor {
     peer_env: VecDeque<f32>,
+    timeline_tick: Option<u64>,
     lag: usize,
     hold: u32,
     ratio: f32,
@@ -2050,16 +2075,19 @@ impl Default for RxEchoSuppressor {
 }
 
 impl RxEchoSuppressor {
-    const WIN: usize = 100; // 1 s correlation window
+    const WIN: usize = 100; // 1.0 s correlation window spans multiple bursts
     const LAG_MIN: usize = 8; // 80 ms
     const LAG_MAX: usize = 90; // 900 ms
     const CORR_MIN: f32 = 0.90;
-    const CONFIRM_TICKS: u32 = 14; // 280 ms of consistent lag
-    const HOLD_TICKS: u32 = 125; // 2.5 s of 20 ms ticks
+    const TRACK_CORR_MIN: f32 = 0.86; // refresh/track while already locked
+    const CONFIRM_TICKS: u32 = 14; // 280 ms of consistent lag +/-1
+    const MIN_OVERLAP_FRAMES: usize = 14; // 140 ms where both own & peer active
+    const HOLD_TICKS: u32 = 125; // 2.5 s of active ticks; preserved across quiet pauses
 
     pub fn new() -> Self {
         Self {
             peer_env: VecDeque::with_capacity(256),
+            timeline_tick: None,
             lag: 0,
             hold: 0,
             ratio: 0.0,
@@ -2077,29 +2105,91 @@ impl RxEchoSuppressor {
         (x.iter().map(|s| s * s).sum::<f32>() / x.len().max(1) as f32).sqrt()
     }
 
+    fn push_peer_env(&mut self, val: f32) {
+        if self.peer_env.len() >= 256 {
+            self.peer_env.pop_front();
+        }
+        self.peer_env.push_back(val);
+    }
+
+    /// Advances the echo suppressor's timeline during VAD-gated silence gaps so `peer_env`
+    /// stays aligned with `own_tx_env` across talkspurts without decaying lock during quiet pauses.
+    pub fn on_silence_at_tick(&mut self, own_env: &[f32], own_tx_tick: u64) {
+        if let Some(prev) = self.timeline_tick {
+            if own_tx_tick + 8 < prev {
+                self.peer_env.clear();
+                self.timeline_tick = Some(own_tx_tick);
+            } else if own_tx_tick > prev {
+                let gap = (own_tx_tick - prev).min(256) as usize;
+                for _ in 0..gap {
+                    self.push_peer_env(0.0);
+                }
+                self.timeline_tick = Some(own_tx_tick);
+
+                let n = own_env.len();
+                if self.hold > 0 && n > self.lag + 4 {
+                    let idx = (n as isize) - 1 - self.lag as isize;
+                    let lo = (idx - 2).max(0) as usize;
+                    let hi = ((idx + 2) as usize).min(n - 1);
+                    let own_v = own_env[lo..=hi].iter().cloned().fold(0.0f32, f32::max);
+                    if own_v > 0.004 {
+                        self.hold = self.hold.saturating_sub((gap as u32 / 2).max(1));
+                    }
+                }
+            }
+        } else {
+            self.timeline_tick = Some(own_tx_tick);
+        }
+        self.gain += (1.0 - self.gain) * 0.25;
+    }
+
     /// `own_env`: oldest -> newest 10 ms RMS of what we transmitted (newest ~= now).
     /// `pcm`: one decoded 20 ms peer frame (modified in place).
     pub fn process_20ms(&mut self, own_env: &[f32], pcm: &mut [f32]) {
+        let tick = self.timeline_tick.map_or(own_env.len() as u64, |t| t + 2);
+        self.process_20ms_at_tick(own_env, tick, pcm);
+    }
+
+    /// Timeline-synchronized variant of `process_20ms` that aligns `peer_env` against
+    /// the monotonic 10 ms `own_tx_tick` counter across remote VAD silence gaps.
+    pub fn process_20ms_at_tick(&mut self, own_env: &[f32], own_tx_tick: u64, pcm: &mut [f32]) {
         let half = pcm.len() / 2;
         if half == 0 {
             return;
         }
         let pe = [Self::rms(&pcm[..half]), Self::rms(&pcm[half..])];
-        for v in pe {
-            if self.peer_env.len() >= 256 {
-                self.peer_env.pop_front();
+
+        let mut prev_after_gap = match self.timeline_tick {
+            Some(prev) => {
+                if own_tx_tick + 8 < prev {
+                    self.peer_env.clear();
+                    own_tx_tick.saturating_sub(2)
+                } else if own_tx_tick > prev + 2 {
+                    let gap = (own_tx_tick - prev - 2).min(256) as usize;
+                    for _ in 0..gap {
+                        self.push_peer_env(0.0);
+                    }
+                    own_tx_tick.saturating_sub(2)
+                } else {
+                    prev
+                }
             }
-            self.peer_env.push_back(v);
+            None => own_tx_tick.saturating_sub(2),
+        };
+
+        for v in pe {
+            self.push_peer_env(v);
         }
+        prev_after_gap = prev_after_gap.saturating_add(2);
+        if prev_after_gap > own_tx_tick.saturating_add(4) {
+            prev_after_gap = own_tx_tick;
+        }
+        self.timeline_tick = Some(prev_after_gap);
 
         let n = own_env.len();
         let pl = self.peer_env.len();
+        let mut refreshed = false;
         if pl >= Self::WIN && n >= Self::WIN + Self::LAG_MIN {
-            let own_max = own_env[n - Self::WIN.min(n)..]
-                .iter()
-                .cloned()
-                .fold(0.0f32, f32::max);
-            let _ = own_max;
             let p: Vec<f32> = self.peer_env.iter().skip(pl - Self::WIN).copied().collect();
             let pmean = p.iter().sum::<f32>() / Self::WIN as f32;
             let pvar: f32 = p.iter().map(|x| (x - pmean) * (x - pmean)).sum();
@@ -2117,11 +2207,15 @@ impl RxEchoSuppressor {
                     if omax < 0.004 {
                         continue;
                     }
+                    let mut overlap = 0usize;
                     let mut cov = 0.0f32;
                     let mut ovar = 0.0f32;
                     let mut po = 0.0f32;
                     let mut oo = 0.0f32;
                     for j in 0..Self::WIN {
+                        if o[j] > 0.004 && p[j] > 0.002 {
+                            overlap += 1;
+                        }
                         let dp = p[j] - pmean;
                         let dop = o[j] - omean;
                         cov += dp * dop;
@@ -2129,7 +2223,7 @@ impl RxEchoSuppressor {
                         po += p[j] * o[j];
                         oo += o[j] * o[j];
                     }
-                    if ovar < 1e-9 {
+                    if overlap < Self::MIN_OVERLAP_FRAMES || ovar < 1e-9 {
                         continue;
                     }
                     let corr = cov / (pvar.sqrt() * ovar.sqrt() + 1e-12);
@@ -2150,7 +2244,18 @@ impl RxEchoSuppressor {
                         self.lag = best_lag;
                         self.ratio = best_ratio;
                         self.hold = Self::HOLD_TICKS;
+                        refreshed = true;
                     }
+                } else if self.hold > 0
+                    && best_corr >= Self::TRACK_CORR_MIN
+                    && best_lag.abs_diff(self.lag) <= 2
+                    && best_ratio > 0.01
+                    && best_ratio < 12.0
+                {
+                    self.hold = Self::HOLD_TICKS;
+                    self.lag = best_lag;
+                    self.ratio = self.ratio * 0.7 + best_ratio * 0.3;
+                    refreshed = true;
                 } else {
                     self.confirm = self.confirm.saturating_sub(2);
                 }
@@ -2158,8 +2263,8 @@ impl RxEchoSuppressor {
         }
 
         let active = self.hold > 0;
-        if active {
-            self.hold -= 1;
+        if active && !refreshed {
+            self.hold = self.hold.saturating_sub(1);
         }
         let prev_gain = self.gain;
         let mut gains = [1.0f32; 2];
@@ -2173,13 +2278,16 @@ impl RxEchoSuppressor {
                 if own_v > 0.004 {
                     let predicted = self.ratio * own_v;
                     target = if pe[h] > 2.5 * predicted + 0.01 {
-                        0.7
+                        if !refreshed {
+                            self.hold = self.hold.saturating_sub(2);
+                        }
+                        0.75
                     } else {
-                        0.06
+                        0.03
                     };
                 }
             }
-            let coef = if target < self.gain { 0.6 } else { 0.12 };
+            let coef = if target < self.gain { 0.75 } else { 0.14 };
             self.gain += (target - self.gain) * coef;
             gains[h] = self.gain;
         }
@@ -4731,5 +4839,176 @@ mod tests {
             &mut stereo,
         );
         assert!(stereo.iter().all(|s| s.is_finite()));
+    }
+
+    #[test]
+    fn webrtc_aec3_with_neural_res_cancels_80ms_delayed_speaker_echo() {
+        let mut aec = WebRtcAec3Canceller::new_with_neural_res();
+        aec.set_neural_res_active(true);
+        aec.set_headphone_mode(false);
+        aec.set_delay_ms(80);
+
+        let delay_samples = 8 * VOICE_FRAME_10MS; // 80 ms speaker + WASAPI delay
+        let mut delay_ring = vec![0.0f32; delay_samples];
+        let mut ring_idx = 0usize;
+        let mut rng = 0x55AA_9911u32;
+        let mut far = [0.0f32; VOICE_FRAME_10MS];
+        let mut mic = [0.0f32; VOICE_FRAME_10MS];
+        let mut out = [0.0f32; VOICE_FRAME_10MS];
+
+        let mut echo_pow = 0.0f64;
+        let mut resid_pow = 0.0f64;
+        for f_idx in 0..400usize {
+            let active = (f_idx % 80) < 60;
+            for (i, s) in far.iter_mut().enumerate() {
+                if !active {
+                    *s = 0.0;
+                    continue;
+                }
+                rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (((rng >> 16) as f32 / 32768.0) - 1.0) * 0.14;
+                let t = ((f_idx * VOICE_FRAME_10MS + i) as f32) / (VOICE_SAMPLE_RATE as f32);
+                let env = 0.4 + 0.6 * (2.0 * std::f32::consts::PI * 3.5 * t).sin().abs();
+                let tone = 0.20 * (2.0 * std::f32::consts::PI * 200.0 * t).sin()
+                    + 0.12 * (2.0 * std::f32::consts::PI * 480.0 * t).sin();
+                *s = (noise + tone) * env;
+            }
+            for i in 0..VOICE_FRAME_10MS {
+                let delayed = delay_ring[ring_idx];
+                delay_ring[ring_idx] = far[i];
+                ring_idx = (ring_idx + 1) % delay_samples;
+                mic[i] = delayed * 0.35;
+            }
+            aec.process_10ms(&mic, Some(&far), &mut out);
+            if f_idx >= 260 && active {
+                for (&m, &o) in mic.iter().zip(out.iter()) {
+                    echo_pow += (m as f64) * (m as f64);
+                    resid_pow += (o as f64) * (o as f64);
+                }
+            }
+        }
+        let erle_db = 10.0 * (echo_pow / resid_pow.max(1e-12)).log10();
+        assert!(
+            erle_db >= 14.0,
+            "Cascaded AEC3 + delay-aligned DEC must achieve >= 14.0 dB ERLE on 80 ms echo; got {erle_db:.2} dB"
+        );
+    }
+
+    #[test]
+    fn rx_echo_suppressor_stays_locked_across_vad_silence_gaps() {
+        // 3 talkspurts separated by 1.5 s (150 ticks) and 2.5 s (250 ticks) of VAD silence.
+        let lag = 30usize; // 300 ms round trip
+        let spurt_1 = 0..150usize; // 1.5 s (20 ms steps = 3.0 s total? No, 10 ms env steps!)
+        let spurt_2 = 300..450usize;
+        let spurt_3 = 700..850usize;
+        let total_halves = 920usize;
+
+        let base_burst = burst_env(total_halves, 42);
+        let mut own = vec![0.0f32; total_halves];
+        for (k, slot) in own.iter_mut().enumerate() {
+            if spurt_1.contains(&k) || spurt_2.contains(&k) || spurt_3.contains(&k) {
+                *slot = base_burst[k];
+            }
+        }
+
+        let mut sup = RxEchoSuppressor::new();
+        let mut rng = 777u32;
+        let mut in_e = [0.0f32; 3];
+        let mut out_e = [0.0f32; 3];
+        let mut own_ring: VecDeque<f32> = VecDeque::with_capacity(256);
+
+        for t in 0..(total_halves / 2) {
+            let k0 = t * 2;
+            let k1 = k0 + 1;
+            for k in [k0, k1] {
+                if own_ring.len() >= 256 {
+                    own_ring.pop_front();
+                }
+                own_ring.push_back(own[k]);
+            }
+            let own_slice: Vec<f32> = own_ring.iter().copied().collect();
+            let own_tx_tick = (k1 + 1) as u64;
+
+            let e0 = if k0 >= lag { 0.35 * own[k0 - lag] } else { 0.0 };
+            let e1 = if k1 >= lag { 0.35 * own[k1 - lag] } else { 0.0 };
+            let peer_active = e0 > 0.002 || e1 > 0.002;
+
+            if peer_active {
+                let mut pcm = Vec::with_capacity(VOICE_FRAME_20MS);
+                pcm.extend(noise_frame(&mut rng, e0, 480));
+                pcm.extend(noise_frame(&mut rng, e1, 480));
+                let before = pcm.iter().map(|s| s * s).sum::<f32>();
+                sup.process_20ms_at_tick(&own_slice, own_tx_tick, &mut pcm);
+                let after = pcm.iter().map(|s| s * s).sum::<f32>();
+                let sp_idx = if k0 < 300 {
+                    0
+                } else if k0 < 700 {
+                    1
+                } else {
+                    2
+                };
+                in_e[sp_idx] += before;
+                out_e[sp_idx] += after;
+            } else {
+                sup.on_silence_at_tick(&own_slice, own_tx_tick);
+            }
+        }
+
+        let atten_2 = 10.0 * (in_e[1] / (out_e[1] + 1e-12)).log10();
+        let atten_3 = 10.0 * (in_e[2] / (out_e[2] + 1e-12)).log10();
+        assert!(
+            atten_2 >= 14.0,
+            "talkspurt 2 echo attenuation after 1.5s VAD silence gap too weak: {atten_2:.2} dB"
+        );
+        assert!(
+            atten_3 >= 14.0,
+            "talkspurt 3 echo attenuation after 2.5s VAD silence gap too weak: {atten_3:.2} dB"
+        );
+    }
+
+    #[test]
+    fn rx_echo_suppressor_independent_speech_with_vad_gaps_untouched() {
+        let total_halves = 920usize;
+        let own = burst_env(total_halves, 7);
+        let peer_base = burst_env(total_halves, 12345);
+        let mut sup = RxEchoSuppressor::new();
+        let mut rng = 5u32;
+        let mut own_ring: VecDeque<f32> = VecDeque::with_capacity(256);
+        let (mut in_e, mut out_e) = (0.0f32, 0.0f32);
+
+        for t in 0..(total_halves / 2) {
+            let k0 = t * 2;
+            let k1 = k0 + 1;
+            for k in [k0, k1] {
+                if own_ring.len() >= 256 {
+                    own_ring.pop_front();
+                }
+                own_ring.push_back(own[k]);
+            }
+            let own_slice: Vec<f32> = own_ring.iter().copied().collect();
+            let own_tx_tick = (k1 + 1) as u64;
+
+            let peer_in_gap = (200..360).contains(&k0) || (560..700).contains(&k0);
+            let e0 = if peer_in_gap { 0.0 } else { peer_base[k0] };
+            let e1 = if peer_in_gap { 0.0 } else { peer_base[k1] };
+
+            if e0 > 0.002 || e1 > 0.002 {
+                let mut pcm = Vec::with_capacity(VOICE_FRAME_20MS);
+                pcm.extend(noise_frame(&mut rng, e0, 480));
+                pcm.extend(noise_frame(&mut rng, e1, 480));
+                let before = pcm.iter().map(|s| s * s).sum::<f32>();
+                sup.process_20ms_at_tick(&own_slice, own_tx_tick, &mut pcm);
+                let after = pcm.iter().map(|s| s * s).sum::<f32>();
+                in_e += before;
+                out_e += after;
+            } else {
+                sup.on_silence_at_tick(&own_slice, own_tx_tick);
+            }
+        }
+        let loss_db = 10.0 * (in_e / (out_e + 1e-12)).log10();
+        assert!(
+            loss_db < 1.5,
+            "independent peer speech with VAD gaps must not be ducked: {loss_db:.2} dB"
+        );
     }
 }

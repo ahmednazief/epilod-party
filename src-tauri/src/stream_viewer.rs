@@ -600,6 +600,25 @@ struct ViewerSwarmCounters {
     relayed_peers: u32,
 }
 
+pub(crate) fn build_epoch_reload_payload(
+    session_id: &str,
+    epoch: u16,
+    start_secs: f64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "sessionId": session_id,
+        "epoch": epoch,
+        "startSecs": start_secs,
+    })
+}
+
+pub(crate) fn select_epoch_reload_target_seg(pend_start_seg: u32, done_idx: Option<u32>) -> u32 {
+    match done_idx {
+        Some(idx) => pend_start_seg.min(idx),
+        None => pend_start_seg,
+    }
+}
+
 pub struct StreamViewerController {
     inner: Mutex<Option<ActiveViewerServer>>,
     transport: std::sync::RwLock<Option<Arc<crate::p2p::StreamTransportHandle>>>,
@@ -918,6 +937,17 @@ impl StreamViewerController {
         match buf {
             Some(b) => b.read().await.init_mp4.is_some(),
             None => false,
+        }
+    }
+
+    pub async fn seg_start_secs(&self, idx: u32) -> f64 {
+        let buf = {
+            let guard = self.inner.lock().await;
+            guard.as_ref().map(|s| Arc::clone(&s.buffer))
+        };
+        match buf {
+            Some(b) => b.read().await.seg_start_secs(idx),
+            None => 0.0,
         }
     }
 
@@ -1450,14 +1480,11 @@ impl StreamViewerController {
                                     pending_epoch_reload = None;
                                     if let Some(ref app) = app_handle {
                                         use tauri::Emitter;
-                                        let start_secs = pend_start_seg as f64 * seg_dur;
+                                        let target_seg = select_epoch_reload_target_seg(pend_start_seg, None);
+                                        let start_secs = me.seg_start_secs(target_seg).await;
                                         let _ = app.emit(
                                             "stream://epoch-reload",
-                                            serde_json::json!({
-                                                "sessionId": sid_str,
-                                                "epoch": pend_ep,
-                                                "startSecs": start_secs,
-                                            }),
+                                            build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                         );
                                     }
                                 }
@@ -2177,14 +2204,11 @@ impl StreamViewerController {
                                                         pending_epoch_reload = None;
                                                         if let Some(ref app) = app_handle {
                                                             use tauri::Emitter;
-                                                            let start_secs = pend_start_seg as f64 * seg_dur;
+                                                            let target_seg = select_epoch_reload_target_seg(pend_start_seg, None);
+                                                            let start_secs = me.seg_start_secs(target_seg).await;
                                                             let _ = app.emit(
                                                                 "stream://epoch-reload",
-                                                                serde_json::json!({
-                                                                    "sessionId": sid_str,
-                                                                    "epoch": pend_ep,
-                                                                    "startSecs": start_secs,
-                                                                }),
+                                                                build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                                             );
                                                         }
                                                     }
@@ -2382,14 +2406,11 @@ impl StreamViewerController {
                                                                 pending_epoch_reload = None;
                                                                 if let Some(ref app) = app_handle {
                                                                     use tauri::Emitter;
-                                                                    let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                                    let target_seg = select_epoch_reload_target_seg(pend_start_seg, Some(done_idx));
+                                                                    let start_secs = me.seg_start_secs(target_seg).await;
                                                                     let _ = app.emit(
                                                                         "stream://epoch-reload",
-                                                                        serde_json::json!({
-                                                                            "sessionId": sid_str,
-                                                                            "epoch": pend_ep,
-                                                                            "startSecs": start_secs,
-                                                                        }),
+                                                                        build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                                                     );
                                                                 }
                                                             }
@@ -2577,14 +2598,11 @@ impl StreamViewerController {
                                                         pending_epoch_reload = None;
                                                         if let Some(ref app) = app_handle {
                                                             use tauri::Emitter;
-                                                            let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                            let target_seg = select_epoch_reload_target_seg(pend_start_seg, Some(done_idx));
+                                                            let start_secs = me.seg_start_secs(target_seg).await;
                                                             let _ = app.emit(
                                                                 "stream://epoch-reload",
-                                                                serde_json::json!({
-                                                                    "sessionId": sid_str,
-                                                                    "epoch": pend_ep,
-                                                                    "startSecs": start_secs,
-                                                                }),
+                                                                build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                                             );
                                                         }
                                                     }
@@ -2753,14 +2771,11 @@ impl StreamViewerController {
                                                         pending_epoch_reload = None;
                                                         if let Some(ref app) = app_handle {
                                                             use tauri::Emitter;
-                                                            let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                            let target_seg = select_epoch_reload_target_seg(pend_start_seg, Some(done_idx));
+                                                            let start_secs = me.seg_start_secs(target_seg).await;
                                                             let _ = app.emit(
                                                                 "stream://epoch-reload",
-                                                                serde_json::json!({
-                                                                    "sessionId": sid_str,
-                                                                    "epoch": pend_ep,
-                                                                    "startSecs": start_secs,
-                                                                }),
+                                                                build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                                             );
                                                         }
                                                     }
@@ -2803,14 +2818,11 @@ impl StreamViewerController {
                                                     pending_epoch_reload = None;
                                                     if let Some(ref app) = app_handle {
                                                         use tauri::Emitter;
-                                                        let start_secs = pend_start_seg as f64 * seg_dur;
+                                                        let target_seg = select_epoch_reload_target_seg(pend_start_seg, None);
+                                                        let start_secs = me.seg_start_secs(target_seg).await;
                                                         let _ = app.emit(
                                                             "stream://epoch-reload",
-                                                            serde_json::json!({
-                                                                "sessionId": sid_str,
-                                                                "epoch": pend_ep,
-                                                                "startSecs": start_secs,
-                                                            }),
+                                                            build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                                         );
                                                     }
                                                 }
@@ -2910,14 +2922,11 @@ impl StreamViewerController {
                                                     pending_epoch_reload = None;
                                                     if let Some(ref app) = app_handle {
                                                         use tauri::Emitter;
-                                                        let start_secs = pend_start_seg.min(done_idx) as f64 * seg_dur;
+                                                        let target_seg = select_epoch_reload_target_seg(pend_start_seg, Some(done_idx));
+                                                        let start_secs = me.seg_start_secs(target_seg).await;
                                                         let _ = app.emit(
                                                             "stream://epoch-reload",
-                                                            serde_json::json!({
-                                                                "sessionId": sid_str,
-                                                                "epoch": pend_ep,
-                                                                "startSecs": start_secs,
-                                                            }),
+                                                            build_epoch_reload_payload(&sid_str, pend_ep, start_secs),
                                                         );
                                                     }
                                                 }
@@ -5293,5 +5302,77 @@ mod tests {
             .await;
         assert_eq!(ctrl.buffered_segment_count().await, 1);
         ctrl.stop().await;
+    }
+
+    #[tokio::test]
+    async fn epoch_reload_seg_start_secs_respects_variable_gop_durations() {
+        let ctrl = Arc::new(StreamViewerController::new());
+        // Uniform seg_dur is 3.0s, but real variable-GOP durations are [2.0, 4.0, 6.0].
+        // Uniform multiplication would give 2 * 3.0 = 6.0 (wrong for seg 1: 1 * 3.0 = 3.0 vs 2.0).
+        let (_port, _token, _url, _ep, _start) = ctrl
+            .start_p2p_viewer_aligned(
+                "var-gop-reload".into(),
+                "host".into(),
+                Some(12.0),
+                Some(3_000),
+                None,
+                Some(0.0),
+                None,
+            )
+            .await
+            .unwrap();
+        ctrl.push_segment_with_duration("var-gop-reload", 1, 0, vec![0; 16], Some(2_000))
+            .await;
+        ctrl.push_segment_with_duration("var-gop-reload", 1, 1, vec![1; 16], Some(4_000))
+            .await;
+        ctrl.push_segment_with_duration("var-gop-reload", 1, 2, vec![2; 16], Some(6_000))
+            .await;
+        assert!((ctrl.seg_start_secs(0).await - 0.0).abs() < 1e-6);
+        assert!((ctrl.seg_start_secs(1).await - 2.0).abs() < 1e-6);
+        assert!((ctrl.seg_start_secs(2).await - 6.0).abs() < 1e-6);
+        assert!((ctrl.seg_start_secs(3).await - 12.0).abs() < 1e-6);
+        ctrl.stop().await;
+    }
+
+    #[tokio::test]
+    async fn epoch_reload_payload_handles_variable_gop_offset_and_clamping() {
+        let mut buf = StreamViewerBuffer::new(ViewerSessionMeta {
+            session_id: "sid-vargop".into(),
+            epoch: 3,
+            epoch_start_seg: 0,
+            seg_duration_secs: 3.0,
+            seg_durations_override: None,
+            total_segments: 0,
+            is_vod: false,
+        });
+        // Non-zero epoch_tfdt_offset_secs (e.g., after seek/ABR handoff) + variable durations.
+        buf.epoch_tfdt_offset_secs = 1.25;
+        buf.dynamic_dur_floor_seg = 0;
+        buf.dynamic_seg_durations.insert(0, 2.0);
+        buf.dynamic_seg_durations.insert(1, 4.5);
+        buf.dynamic_seg_durations.insert(2, 6.0);
+
+        // Unclamped pending start segment (1464/2191/2819 semantics).
+        let pending_target = select_epoch_reload_target_seg(2, None);
+        assert_eq!(pending_target, 2);
+        let pending_payload =
+            build_epoch_reload_payload("sid-vargop", 3, buf.seg_start_secs(pending_target));
+        assert_eq!(pending_payload["sessionId"], "sid-vargop");
+        assert_eq!(pending_payload["epoch"], 3);
+        assert!((pending_payload["startSecs"].as_f64().unwrap() - (1.25 + 2.0 + 4.5)).abs() < 1e-6);
+
+        // Clamped completed boundary (2396/2592/2769/2926 semantics): done_idx < pend_start_seg.
+        let clamped_target = select_epoch_reload_target_seg(2, Some(1));
+        assert_eq!(clamped_target, 1);
+        let clamped_payload =
+            build_epoch_reload_payload("sid-vargop", 3, buf.seg_start_secs(clamped_target));
+        assert!((clamped_payload["startSecs"].as_f64().unwrap() - (1.25 + 2.0)).abs() < 1e-6);
+
+        // Completed segment ahead of pending start keeps pend_start_seg.
+        let ahead_target = select_epoch_reload_target_seg(1, Some(2));
+        assert_eq!(ahead_target, 1);
+        let ahead_payload =
+            build_epoch_reload_payload("sid-vargop", 3, buf.seg_start_secs(ahead_target));
+        assert!((ahead_payload["startSecs"].as_f64().unwrap() - (1.25 + 2.0)).abs() < 1e-6);
     }
 }

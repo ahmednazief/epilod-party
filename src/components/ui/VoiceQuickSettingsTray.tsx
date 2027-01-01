@@ -23,6 +23,7 @@ import {
   AppSpeakerVolumeIcon,
   AppVoiceWaveIcon,
 } from "./AppIcons";
+import { AnimatedCollapse } from "./AnimatedCollapse";
 import { GlassHoverTip } from "./GlassHoverTip";
 import { GlassSwitchTrack } from "./GlassSwitch";
 import { Scrubber } from "./Scrubber";
@@ -62,6 +63,7 @@ export function VoiceQuickSettingsTray({
   const pttVk = useVoiceStore((s) => s.pttVk);
   const pttMod = useVoiceStore((s) => s.pttMod);
   const sensitivityDb = useVoiceStore((s) => s.sensitivityDb);
+  const autoSensitivity = useVoiceStore((s) => s.autoSensitivity);
   const masterVolume = useVoiceStore((s) => s.masterVolume);
   const noiseMode = useVoiceStore((s) => s.noiseMode);
   const duckingMode = useVoiceStore((s) => s.duckingMode);
@@ -278,7 +280,7 @@ export function VoiceQuickSettingsTray({
           </GlassHoverTip>
         </div>
 
-        <div className="ep-menu-scroll max-h-[196px] overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 pr-0.5">
+        <div className="ep-menu-scroll max-h-[196px] overflow-y-auto overflow-x-hidden flex flex-col gap-0.5 pe-0.5">
           {list.map((opt) => {
             const active = opt.value === selected;
             return (
@@ -355,31 +357,71 @@ export function VoiceQuickSettingsTray({
           </GlassHoverTip>
         </div>
 
-        <div className="px-1 space-y-1.5">
-          <div className="flex items-center justify-between gap-2 text-[10.5px]">
-            <span className="text-secondary font-medium">
-              {isAr ? "حساسية الميكروفون" : "Mic Sensitivity"}
-            </span>
-            <span dir="ltr" className="num text-muted">{sensitivityDb} dB</span>
+        {joined && micTestActive && (
+          <div className="px-1.5 text-[10.5px] text-warn leading-snug">
+            {isAr
+              ? "اختبار الميكروفون المحلي نشط — لن يسمعك أصدقاؤك حتى توقف الاختبار."
+              : "Local mic test active — friends won't hear you until you stop testing."}
           </div>
-          <div dir="ltr" className="h-[3px] rounded-full bg-white/10 overflow-hidden mb-1">
+        )}
+
+        <div className="px-1 space-y-1.5">
+          <div dir="ltr" className="relative h-[4px] rounded-full bg-white/10 overflow-hidden">
             <div
               className={`h-full transition-[width] duration-75 ${
                 localGateOpen ? "bg-[#38BDF8]" : "bg-white/35"
               }`}
               style={{ width: `${levelPct}%` }}
             />
+            {inputMode === "vad" && !autoSensitivity && (
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-accent-soft"
+                style={{ left: `${Math.max(0, Math.min(100, ((sensitivityDb + 75) / 75) * 100))}%` }}
+              />
+            )}
           </div>
-          <Scrubber
-            ariaLabel={isAr ? "حساسية الميكروفون" : "Quick mic sensitivity"}
-            min={-75}
-            max={0}
-            step={1}
-            value={sensitivityDb}
-            alwaysShowThumb
-            formatTooltip={(v) => `${Math.round(v)} dB`}
-            onChange={(v) => updateConfig({ sensitivityDb: Math.round(v), autoSensitivity: false })}
-          />
+
+          {inputMode === "vad" ? (
+            <div className="space-y-1">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoSensitivity}
+                onClick={() => updateConfig({ autoSensitivity: !autoSensitivity })}
+                className="ep-menu-row ep-press w-full px-1.5 py-1 rounded-xl flex items-center justify-between gap-2 text-start text-[10.5px] text-secondary hover:text-white cursor-pointer"
+              >
+                <span className="truncate font-medium">
+                  {isAr ? "حساسية تلقائية" : "Auto-Sensitivity"}
+                </span>
+                <GlassSwitchTrack checked={autoSensitivity} size="sm" />
+              </button>
+              <AnimatedCollapse open={!autoSensitivity} innerClassName="pt-1 space-y-1">
+                <div className="flex items-center justify-between gap-2 text-[10.5px] px-0.5">
+                  <span className="text-secondary font-medium">
+                    {isAr ? "حساسية يدوية" : "Mic Sensitivity"}
+                  </span>
+                  <span dir="ltr" className="num text-muted">{sensitivityDb} dB</span>
+                </div>
+                <Scrubber
+                  ariaLabel={isAr ? "حساسية الميكروفون" : "Quick mic sensitivity"}
+                  min={-75}
+                  max={0}
+                  step={1}
+                  value={sensitivityDb}
+                  alwaysShowThumb
+                  formatTooltip={(v) => `${Math.round(v)} dB`}
+                  onChange={(v) => updateConfig({ sensitivityDb: Math.round(v), autoSensitivity: false })}
+                />
+              </AnimatedCollapse>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 text-[10.5px] text-muted px-0.5">
+              <span>{isAr ? "اضغط باستمرار للتحدث" : "Hold key to speak"}</span>
+              <span dir="ltr" className="num text-accent-soft font-medium [unicode-bidi:isolate]">
+                {formatVoiceHotkey(pttVk, pttMod)}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="px-1 space-y-1">

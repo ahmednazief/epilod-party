@@ -34,11 +34,12 @@ export function SelectMenu<T extends string = string>({
   variant = "field",
   triggerIcon,
   disabled = false,
-  placeholder = "Select…",
+  placeholder,
   placement = "bottom",
   className = "",
 }: SelectMenuProps<T>) {
-  const { dir } = useI18n();
+  const { dir, locale } = useI18n();
+  const resolvedPlaceholder = placeholder ?? (locale === "ar" ? "اختر…" : "Select…");
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -227,7 +228,7 @@ export function SelectMenu<T extends string = string>({
                       {opt.icon}
                     </span>
                   )}
-                  <span className="truncate">{opt.label}</span>
+                  <span dir="auto" className="truncate rtl:text-right">{opt.label}</span>
                 </span>
                 {active && <AppCheckIcon size={14} className="text-accent-soft shrink-0" />}
               </button>
@@ -237,7 +238,7 @@ export function SelectMenu<T extends string = string>({
       </div>
     ) : null;
 
-  const selectedLabel = selectedOption ? selectedOption.label : placeholder;
+  const selectedLabel = selectedOption ? selectedOption.label : resolvedPlaceholder;
   const leadingIcon = selectedOption?.icon ?? triggerIcon ?? <MenuInterfaceIcon size={13} />;
 
   return (
@@ -269,7 +270,7 @@ export function SelectMenu<T extends string = string>({
             <span className="truncate">{label ?? ariaLabel}</span>
           </span>
           <span className="flex items-center gap-1.5 min-w-0 max-w-[54%] shrink-0">
-            <span className="truncate text-[11px] font-medium text-white/75">
+            <span dir="auto" className="truncate text-[11px] font-medium text-white/75 rtl:text-right">
               {selectedLabel}
             </span>
             <AppChevronIcon
@@ -303,7 +304,7 @@ export function SelectMenu<T extends string = string>({
             <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 text-accent-soft/85">
               {leadingIcon}
             </span>
-            <span className="truncate">{selectedLabel}</span>
+            <span dir="auto" className="truncate rtl:text-right">{selectedLabel}</span>
           </span>
           <AppChevronIcon
             direction="down"

@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from "react";
 import { HomeScreen } from "./components/HomeScreen";
 import { FriendsHomeDock } from "./components/FriendsDrawer";
+import { ConfirmDialogModal } from "./components/ui/ConfirmDialogModal";
 import { NotificationStrip } from "./components/ui/NotificationStrip";
 import { SocialToastStack } from "./components/ui/SocialToastStack";
 import { WebviewPermissionModal } from "./components/ui/WebviewPermissionModal";
@@ -37,6 +38,11 @@ const QuickSwitcherModal = lazyWithRetry(() =>
 const MyRatingsModal = lazyWithRetry(() =>
   import("./components/ui/MyRatingsModal").then((m) => ({ default: m.MyRatingsModal })),
 );
+const DevRatingOverlay = import.meta.env.DEV
+  ? lazyWithRetry(() =>
+      import("./components/RatingOverlay").then((m) => ({ default: m.RatingOverlay })),
+    )
+  : null;
 import { isDesktop, safeInvoke } from "./lib/bridge";
 import {
   bootstrapUserdataStorage,
@@ -63,10 +69,11 @@ import {
   resolvePresenceEndpoint,
 } from "./lib/presence";
 import { createNetworkWakeRecovery } from "./lib/networkRecovery";
+import { isBlockingModalOpen } from "./lib/modalGuard";
 import { isTextEntryElement } from "./lib/shortcuts";
-import { applyFriendsShowcaseIfRequested } from "./lib/showcaseMode";
 import { CLOUD_ENDPOINT } from "./lib/syncStatusDisplay";
 import { useAppStore } from "./store/useAppStore";
+import { useConfirmStore } from "./store/useConfirmStore";
 import { getLocale, syncDocumentLocale } from "./i18n";
 import { useFriendsStore } from "./store/useFriendsStore";
 import { useNotificationPrefsStore } from "./store/useNotificationPrefsStore";
@@ -81,7 +88,7 @@ import { useSubtitleStore } from "./store/useSubtitleStore";
 import { useVoiceStore } from "./store/useVoiceStore";
 import { useWatchTogetherStore } from "./store/useWatchTogetherStore";
 import { useUpdaterStore } from "./store/useUpdaterStore";
-import { isNetworkMetered } from "./lib/updater";
+import { isNetworkMetered, isUpdateMandatory } from "./lib/updater";
 import { startTelemetry } from "./lib/telemetry";
 import { startErrorCapture } from "./lib/errorCapture";
 import { BugReportOverlay } from "./components/BugReportOverlay";
@@ -218,7 +225,7 @@ export function App() {
 
   useEffect(() => {
     if (import.meta.env.DEV) {
-      applyFriendsShowcaseIfRequested();
+      void import("./lib/showcaseMode").then((m) => m.applyFriendsShowcaseIfRequested());
       if (!isDesktop() && typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search);
         const devToasts = params.get("devToasts");
@@ -427,7 +434,7 @@ export function App() {
   useEffect(() => {
     const inActiveSession = screen === "room" || voiceJoined;
     if (inActiveSession) {
-      if (isDownloadingUpdate) {
+      if (isDownloadingUpdate && !isUpdateMandatory(updateStatus)) {
         void pauseUpdateForSession();
       }
       return;
@@ -484,6 +491,9 @@ export function App() {
 
       const appState = useAppStore.getState();
       if (e.key === "?" || (e.code === "Slash" && e.shiftKey)) {
+        if (!appState.shortcutsOpen && isBlockingModalOpen()) {
+          return;
+        }
         e.preventDefault();
         if (appState.shortcutsOpen) {
           appState.closeShortcuts();
@@ -494,6 +504,9 @@ export function App() {
       }
 
       if (appState.screen === "home" && e.code === "Escape") {
+        if (e.defaultPrevented || useConfirmStore.getState().pending !== null) {
+          return;
+        }
         if (appState.settingsOpen) {
           e.preventDefault();
           appState.closeSettings();
@@ -631,9 +644,18 @@ export function App() {
   const presencePrivacy = useFriendsStore((s) => s.presencePrivacy);
   const toggleFriendsDrawer = useFriendsStore((s) => s.toggleDrawer);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const quickSwitcherOpenRef = useRef(false);
+  quickSwitcherOpenRef.current = quickSwitcherOpen;
   const [quickSwitcherEverOpened, setQuickSwitcherEverOpened] = useState(false);
   useEffect(() => {
     if (quickSwitcherOpen) setQuickSwitcherEverOpened(true);
+  }, [quickSwitcherOpen]);
+  useEffect(() => {
+    if (!quickSwitcherOpen) return;
+    useAppStore.getState().incrementOverlayModal();
+    return () => {
+      useAppStore.getState().decrementOverlayModal();
+    };
   }, [quickSwitcherOpen]);
   const myRatingsOpen = useAppStore((s) => s.myRatingsOpen);
   const closeMyRatings = useAppStore((s) => s.closeMyRatings);
@@ -672,11 +694,13 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && !e.ctrlKey && !e.metaKey && e.code === "KeyF") {
+        if (!useFriendsStore.getState().drawerOpen && isBlockingModalOpen()) return;
         e.preventDefault();
         toggleFriendsDrawer();
         return;
       }
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.code === "KeyK") {
+        if (!quickSwitcherOpenRef.current && isBlockingModalOpen()) return;
         e.preventDefault();
         setQuickSwitcherOpen((v) => !v);
         return;
@@ -694,8 +718,7 @@ export function App() {
     window.addEventListener("keydown", onKeyDown);
     const onOpenSettings = () => useAppStore.getState().openSettings();
     const onOpenSquads = () => {
-      const fStore = useFriendsStore.getState();
-      if (!fStore.drawerOpen) fStore.openDrawer(null);
+      useFriendsStore.getState().requestOpenSquads();
     };
     const onOpenRatings = () => useAppStore.getState().openMyRatings();
     window.addEventListener("epilod:open-settings", onOpenSettings);
@@ -843,6 +866,7 @@ export function App() {
         )}
         <WebviewPermissionModal />
         <BugReportOverlay />
+        <ConfirmDialogModal />
         <MandatoryUpdateModal />
       </div>
     );
@@ -861,6 +885,13 @@ export function App() {
       </div>
       <FriendsHomeDock />
       <NotificationStrip belowTitleBar />
+      {DevRatingOverlay &&
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("previewRatingBar") === "1" && (
+          <Suspense fallback={null}>
+            <DevRatingOverlay belowTitleBar />
+          </Suspense>
+        )}
       <SocialToastStack />
       {(quickSwitcherOpen || quickSwitcherEverOpened) && (
         <Suspense fallback={null}>
@@ -875,6 +906,7 @@ export function App() {
       <WebviewPermissionModal />
       <BugReportOverlay />
       <OgBetaWelcomeModal />
+      <ConfirmDialogModal />
       <MandatoryUpdateModal />
       {(settingsOpen || settingsEverOpened) && (
         <Suspense fallback={null}>

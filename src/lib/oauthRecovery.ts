@@ -17,6 +17,8 @@ import { resetSquadsSessionState } from "../store/useSquadsStore";
 import { useRecentWatchersStore } from "../store/useRecentWatchersStore";
 import { useSyncStore } from "../store/useSyncStore";
 import { leaveVoiceSession } from "./voiceActions";
+import { mpvStop, streamHostStop, streamViewerLeave } from "./mpv";
+import { useStreamStore } from "../store/useStreamStore";
 
 export type OAuthProvider = "google" | "discord";
 
@@ -308,7 +310,15 @@ async function applyVerifiedRestorePayload(params: {
     buildBackupEnvelopeJson(params.appVersion),
   ).catch(() => undefined);
 
-  // Cleanly tear down active room/voice sessions before identity switch.
+  // Cleanly tear down active stream/playback/room/voice sessions before identity switch.
+  const streamState = useStreamStore.getState();
+  if (streamState.role === "host") {
+    await streamHostStop().catch(() => undefined);
+  } else if (streamState.role === "viewer") {
+    await streamViewerLeave().catch(() => undefined);
+  }
+  useStreamStore.getState().reset();
+  await mpvStop().catch(() => undefined);
   await leaveVoiceSession().catch(() => undefined);
   await safeInvoke("sync_disconnect").catch(() => undefined);
   useSyncStore.getState().reset();
