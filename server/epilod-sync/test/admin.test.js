@@ -1,4 +1,4 @@
-import { SELF, env } from "cloudflare:test";
+import { SELF, env, runInDurableObject } from "cloudflare:test";
 import { describe, it, expect, beforeEach } from "vitest";
 import { ensureOwnerSeeded, OWNER_EMAIL } from "../src/adminAuth.js";
 import {
@@ -1287,5 +1287,126 @@ describe("Telemetry Ingestion & Edge Cases", () => {
       })
     ).json();
     expect(bcListAfter.active).toBeNull();
+  });
+
+  it("unifies built-in Beta Verified (og_beta) badges in the dashboard and allows explicit override/removal", async () => {
+    await ensureOwnerSeeded(env.ANALYTICS_DB, { ADMIN_INITIAL_PASSWORD: TEST_OWNER_PW });
+    const loginRes = await SELF.fetch("https://epilod.anvum.com/admin/api/login", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        "CF-Connecting-IP": "198.51.100.98",
+      },
+      body: JSON.stringify({ email: OWNER_EMAIL, password: TEST_OWNER_PW }),
+    });
+    const cookie = extractCookieValue(loginRes);
+    const nowMs = Date.now();
+    const haneenId = "w_314b0999751943e317ee1d94";
+    const mahmoudId = "w_89479710ab2f6e1a941d90d6";
+    const otherId = "w_1234567890abcdef12345678";
+
+    for (const [wid, username, handle] of [
+      [haneenId, "Haneen", "Haneen#3194"],
+      [mahmoudId, "MAHMOUD", "MAHMOUD#2514"],
+      [otherId, "FreshUser", "FreshUser#1001"],
+    ]) {
+      await recordPresenceLifecycle(env.ANALYTICS_DB, {
+        watcherId: wid,
+        event: "connect",
+        inRoom: false,
+        country: "EG",
+        onlineSinceMs: nowMs,
+        username,
+        avatarId: "luna",
+        handle,
+        availability: "online",
+        nowMs,
+      });
+    }
+
+    // Dashboard JS includes og_beta option & label
+    const appJsRes = await SELF.fetch("https://epilod.anvum.com/admin/app.js", {
+      headers: { Cookie: cookie },
+    });
+    expect(appJsRes.status).toBe(200);
+    const appJs = await appJsRes.text();
+    expect(appJs).toContain("og_beta");
+    expect(appJs).toContain("Beta Verified");
+
+    // Without any watcher_controls rows, Haneen & MAHMOUD automatically have og_beta
+    const wRes = await SELF.fetch("https://epilod.anvum.com/admin/api/watchers", {
+      headers: { Cookie: cookie },
+    });
+    const wData = await wRes.json();
+    expect(wData.summary.verifiedCount).toBe(2);
+    expect(wData.watchers.find((u) => u.watcherId === haneenId)?.badgeTier).toBe("og_beta");
+    expect(wData.watchers.find((u) => u.watcherId === mahmoudId)?.badgeTier).toBe("og_beta");
+    expect(wData.watchers.find((u) => u.watcherId === otherId)?.badgeTier).toBe("none");
+
+    // Drawer /history endpoint also returns og_beta before any D1 row exists
+    const histRes = await SELF.fetch(`https://epilod.anvum.com/admin/api/watchers/${haneenId}/history`, {
+      headers: { Cookie: cookie },
+    });
+    const histData = await histRes.json();
+    expect(histData.ok).toBe(true);
+    expect(histData.controls.badgeTier).toBe("og_beta");
+
+    // Admin can grant og_beta to another watcher
+    const grantRes = await SELF.fetch(`https://epilod.anvum.com/admin/api/watchers/${otherId}/action`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ action: "set_badge", badgeTier: "og_beta", badgeLabel: "" }),
+    });
+    const grantData = await grantRes.json();
+    expect(grantRes.status).toBe(200);
+    expect(grantData.controls.badgeTier).toBe("og_beta");
+
+    // Explicit removal ("none") overrides built-in og_beta default in D1 & PresenceDO
+    const removeRes = await SELF.fetch(`https://epilod.anvum.com/admin/api/watchers/${haneenId}/action`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "https://epilod.anvum.com",
+        Cookie: cookie,
+      },
+      body: JSON.stringify({ action: "set_badge", badgeTier: "none", badgeLabel: "" }),
+    });
+    expect(removeRes.status).toBe(200);
+
+    const wAfter = await (
+      await SELF.fetch("https://epilod.anvum.com/admin/api/watchers", {
+        headers: { Cookie: cookie },
+      })
+    ).json();
+    expect(wAfter.watchers.find((u) => u.watcherId === haneenId)?.badgeTier).toBe("none");
+    expect(wAfter.watchers.find((u) => u.watcherId === mahmoudId)?.badgeTier).toBe("og_beta");
+    expect(wAfter.watchers.find((u) => u.watcherId === otherId)?.badgeTier).toBe("og_beta");
+    expect(wAfter.summary.verifiedCount).toBe(2);
+
+    const hStub = env.PRESENCE.get(env.PRESENCE.idFromName(haneenId));
+    const hCtrl = await hStub.readAdminControls();
+    expect(hCtrl.badgeTier).toBe("none");
+
+    // Simulate cold DO hibernation wake: drop in-memory cache and reload from DO storage.
+    const coldReload = await runInDurableObject(hStub, async (instance) => {
+      instance.adminControlsCache = undefined;
+      const reloaded = await instance.readAdminControls();
+      const cached = instance.getCachedBadgeControls(Date.now(), haneenId);
+      const snap = instance.buildLiveSnapshot();
+      return { reloaded, cached, snap };
+    });
+    expect(coldReload.reloaded?.badgeTier).toBe("none");
+    expect(coldReload.cached).toEqual({
+      badgeTier: "none",
+      badgeLabel: "",
+      badgeExplicit: true,
+    });
+    expect(coldReload.snap.badgeTier).toBe("none");
+    expect(coldReload.snap.badgeExplicit).toBe(true);
   });
 });

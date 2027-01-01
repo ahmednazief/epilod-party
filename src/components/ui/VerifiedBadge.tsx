@@ -25,6 +25,7 @@ interface VerifiedBadgeProps {
 
 const DYNAMIC_BADGE_LABELS: Record<Exclude<WatcherBadgeTier, "none">, string> = {
   verified: "Verified",
+  og_beta: "Verified OG Beta Tester",
   founder: "Founder",
   vip: "VIP",
   early_supporter: "Early Supporter",
@@ -33,14 +34,97 @@ const DYNAMIC_BADGE_LABELS: Record<Exclude<WatcherBadgeTier, "none">, string> = 
 
 const DYNAMIC_BADGE_LABELS_AR: Record<Exclude<WatcherBadgeTier, "none">, string> = {
   verified: "موثّق",
+  og_beta: "مُجرّب مبكر موثّق (OG)",
   founder: "مؤسّس",
   vip: "VIP",
   early_supporter: "داعم مبكر",
   staff: "فريق العمل",
 };
 
-function DynamicBadgeSvg({ tier, size }: { tier: Exclude<WatcherBadgeTier, "none">; size: number }) {
-  return <AppDynamicBadgeIcon tier={tier} size={size} />;
+const DYNAMIC_BADGE_GLOW: Record<Exclude<WatcherBadgeTier, "none">, string> = {
+  verified: "drop-shadow-[0_0_6px_rgba(139,92,246,0.45)]",
+  og_beta: "drop-shadow-[0_0_6px_rgba(245,158,11,0.42)]",
+  founder: "drop-shadow-[0_0_6px_rgba(249,115,22,0.44)]",
+  vip: "drop-shadow-[0_0_6px_rgba(232,121,249,0.44)]",
+  early_supporter: "drop-shadow-[0_0_6px_rgba(16,185,129,0.42)]",
+  staff: "drop-shadow-[0_0_6px_rgba(14,165,233,0.44)]",
+};
+
+export type SupportedDynamicBadgeTier = Exclude<WatcherBadgeTier, "none">;
+
+export interface DynamicBadgeResolution {
+  dynamicTier: SupportedDynamicBadgeTier | null;
+  dynamicLabel: string;
+  explicitlyRemoved: boolean;
+}
+
+export function isSupportedDynamicBadgeTier(tier: unknown): tier is SupportedDynamicBadgeTier {
+  return typeof tier === "string" && Object.hasOwn(DYNAMIC_BADGE_LABELS, tier);
+}
+
+/**
+ * Pure badge resolver shared by VerifiedBadge and unit tests.
+ * - Explicit `tier: "none"` with `explicit`/`badgeExplicit: true` suppresses legacy static fallback.
+ * - Only tiers present in the static allow-list (`DYNAMIC_BADGE_LABELS`) are accepted as dynamic badges.
+ * - Unknown / unsupported tier strings safely return null so they never render arbitrary icons or empty wrappers.
+ */
+export function resolveDynamicBadge(params: {
+  resolvedWid: string;
+  localWatcherId: string;
+  selfBadge?: { tier?: string | null; label?: string | null; explicit?: boolean } | null;
+  friends?: ReadonlyArray<{
+    watcherId: string;
+    badgeTier?: string | null;
+    badgeLabel?: string | null;
+    badgeExplicit?: boolean;
+  }>;
+  isAr: boolean;
+}): DynamicBadgeResolution {
+  const { resolvedWid, localWatcherId, selfBadge, friends = [], isAr } = params;
+  if (!resolvedWid) {
+    return { dynamicTier: null, dynamicLabel: "", explicitlyRemoved: false };
+  }
+
+  const labelMap = isAr ? DYNAMIC_BADGE_LABELS_AR : DYNAMIC_BADGE_LABELS;
+
+  if (resolvedWid === localWatcherId.toLowerCase()) {
+    if (selfBadge?.tier === "none" && selfBadge.explicit) {
+      return { dynamicTier: null, dynamicLabel: "", explicitlyRemoved: true };
+    }
+    if (isSupportedDynamicBadgeTier(selfBadge?.tier)) {
+      return {
+        dynamicTier: selfBadge.tier,
+        dynamicLabel: selfBadge.label?.trim() || labelMap[selfBadge.tier],
+        explicitlyRemoved: false,
+      };
+    }
+    return { dynamicTier: null, dynamicLabel: "", explicitlyRemoved: false };
+  }
+
+  const matchedFriend = friends.find((f) => f.watcherId === resolvedWid);
+  if (matchedFriend?.badgeTier === "none" && matchedFriend.badgeExplicit) {
+    return { dynamicTier: null, dynamicLabel: "", explicitlyRemoved: true };
+  }
+  if (isSupportedDynamicBadgeTier(matchedFriend?.badgeTier)) {
+    return {
+      dynamicTier: matchedFriend.badgeTier,
+      dynamicLabel: matchedFriend.badgeLabel?.trim() || labelMap[matchedFriend.badgeTier],
+      explicitlyRemoved: false,
+    };
+  }
+  return { dynamicTier: null, dynamicLabel: "", explicitlyRemoved: false };
+}
+
+function DynamicBadgeSvg({
+  tier,
+  size,
+  gradId,
+}: {
+  tier: SupportedDynamicBadgeTier;
+  size: number;
+  gradId: string;
+}) {
+  return <AppDynamicBadgeIcon tier={tier} size={size} gradId={gradId} className={DYNAMIC_BADGE_GLOW[tier]} />;
 }
 
 /**
@@ -74,24 +158,15 @@ export function VerifiedBadge({
         ? (peerWatcherIds?.[cleanUser] ?? "").trim().toLowerCase()
         : "");
 
-  let dynamicTier: Exclude<WatcherBadgeTier, "none"> | null = null;
-  let dynamicLabel = "";
-  if (resolvedWid && resolvedWid === localWatcherId.toLowerCase() && selfBadge?.tier && selfBadge.tier !== "none") {
-    dynamicTier = selfBadge.tier;
-    dynamicLabel =
-      selfBadge.label?.trim() ||
-      (isAr ? DYNAMIC_BADGE_LABELS_AR[selfBadge.tier] : DYNAMIC_BADGE_LABELS[selfBadge.tier]);
-  } else if (resolvedWid) {
-    const matchedFriend = friends.find((f) => f.watcherId === resolvedWid);
-    if (matchedFriend?.badgeTier && matchedFriend.badgeTier !== "none") {
-      dynamicTier = matchedFriend.badgeTier;
-      dynamicLabel =
-        matchedFriend.badgeLabel?.trim() ||
-        (isAr
-          ? DYNAMIC_BADGE_LABELS_AR[matchedFriend.badgeTier]
-          : DYNAMIC_BADGE_LABELS[matchedFriend.badgeTier]);
-    }
-  }
+  const { dynamicTier, dynamicLabel, explicitlyRemoved } = resolveDynamicBadge({
+    resolvedWid,
+    localWatcherId,
+    selfBadge,
+    friends,
+    isAr,
+  });
+
+  if (explicitlyRemoved) return null;
 
   const px = SIZE_PX[size];
 
@@ -103,7 +178,7 @@ export function VerifiedBadge({
         tabIndex={-1}
       >
         <span className="inline-flex transition-transform duration-150 group-hover/verified:scale-110">
-          <DynamicBadgeSvg tier={dynamicTier} size={px} />
+          <DynamicBadgeSvg tier={dynamicTier} size={px} gradId={gradId} />
         </span>
       </span>
     );
