@@ -1584,7 +1584,7 @@ fn decode_std_base64(input: &str) -> Option<Vec<u8>> {
         }
     };
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+    for (idx, chunk) in clean.as_chunks::<4>().0.iter().enumerate() {
         let is_last = (idx + 1) * 4 == clean.len();
         let a = val(chunk[0])?;
         let b = val(chunk[1])?;
@@ -17824,11 +17824,10 @@ mod tests {
             let mut delay_sum = 0u64;
             let mut delayed_pkts = 0u64;
             for i in 0..self.n {
-                for j in 0..self.n {
+                for (j, s) in self.stats[i].iter().enumerate().take(self.n) {
                     if i == j {
                         continue;
                     }
-                    let s = &self.stats[i][j];
                     snap.forwarded += s.forwarded.load(Ordering::Relaxed);
                     snap.loss_dropped += s.loss_dropped.load(Ordering::Relaxed);
                     snap.burst_dropped += s.burst_dropped.load(Ordering::Relaxed);

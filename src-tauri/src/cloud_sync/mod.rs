@@ -4976,6 +4976,73 @@ pub async fn probe_cloud_rooms(
         .collect()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedWatcherCard {
+    watcher_id: String,
+    invite_cap: String,
+    avatar_id: String,
+    pubkey_hex: String,
+    pubkey_verified: bool,
+}
+
+fn verify_signed_watcher_card(
+    rest: &str,
+    wire_room: &str,
+    sender: &str,
+    now_ms: i64,
+    trusted_friends: Option<&crate::presence::TrustedFriendsMap>,
+    self_watcher_id: Option<&str>,
+) -> Option<VerifiedWatcherCard> {
+    const WATCHER_CARD_MAX_SKEW_MS: i64 = 5 * 60 * 1000;
+    let mut parts = rest.splitn(6, ':');
+    let wid = parts.next()?.trim().to_ascii_lowercase();
+    let cap = parts.next()?.trim().to_ascii_lowercase();
+    let raw_av = parts.next()?.trim();
+    let ts_str = parts.next()?.trim();
+    let pubkey_hex = parts.next()?.trim().to_ascii_lowercase();
+    let sig_hex = parts.next()?.trim().to_ascii_lowercase();
+
+    let valid_wid =
+        wid.len() == 26 && wid.starts_with("w_") && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
+    let valid_cap = cap.len() == 32 && cap.bytes().all(|b| b.is_ascii_hexdigit());
+    if !valid_wid || !valid_cap || pubkey_hex.len() != 64 || sig_hex.len() != 128 {
+        return None;
+    }
+    if let Some(self_wid) = self_watcher_id {
+        if wid.eq_ignore_ascii_case(self_wid) {
+            return None;
+        }
+    }
+    let ts_ms: i64 = ts_str.parse().ok()?;
+    if (now_ms - ts_ms).abs() > WATCHER_CARD_MAX_SKEW_MS {
+        return None;
+    }
+    let pk = epilod_core::ed25519::decode_hex_fixed::<32>(&pubkey_hex).ok()?;
+    let sig = epilod_core::ed25519::decode_hex_fixed::<64>(&sig_hex).ok()?;
+    let canonical = format!("epilod-room-wc-v1:{wire_room}:{sender}:{wid}:{ts_ms}");
+    epilod_core::ed25519::ed25519_verify(&pk, canonical.as_bytes(), &sig).ok()?;
+
+    let mut pubkey_verified = false;
+    if let Some(tf_map) = trusted_friends {
+        if let Ok(guard) = tf_map.read() {
+            if let Some(pinned) = guard.by_watcher_id.get(&wid).and_then(|f| f.ed25519_pubkey) {
+                if pinned != pk {
+                    return None;
+                }
+                pubkey_verified = true;
+            }
+        }
+    }
+
+    Some(VerifiedWatcherCard {
+        watcher_id: wid,
+        invite_cap: cap,
+        avatar_id: epilod_core::p2p::sanitize_avatar_id(raw_av),
+        pubkey_hex,
+        pubkey_verified,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5499,71 +5566,4 @@ mod tests {
             true, false, -6.0
         ));
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct VerifiedWatcherCard {
-    watcher_id: String,
-    invite_cap: String,
-    avatar_id: String,
-    pubkey_hex: String,
-    pubkey_verified: bool,
-}
-
-fn verify_signed_watcher_card(
-    rest: &str,
-    wire_room: &str,
-    sender: &str,
-    now_ms: i64,
-    trusted_friends: Option<&crate::presence::TrustedFriendsMap>,
-    self_watcher_id: Option<&str>,
-) -> Option<VerifiedWatcherCard> {
-    const WATCHER_CARD_MAX_SKEW_MS: i64 = 5 * 60 * 1000;
-    let mut parts = rest.splitn(6, ':');
-    let wid = parts.next()?.trim().to_ascii_lowercase();
-    let cap = parts.next()?.trim().to_ascii_lowercase();
-    let raw_av = parts.next()?.trim();
-    let ts_str = parts.next()?.trim();
-    let pubkey_hex = parts.next()?.trim().to_ascii_lowercase();
-    let sig_hex = parts.next()?.trim().to_ascii_lowercase();
-
-    let valid_wid =
-        wid.len() == 26 && wid.starts_with("w_") && wid[2..].bytes().all(|b| b.is_ascii_hexdigit());
-    let valid_cap = cap.len() == 32 && cap.bytes().all(|b| b.is_ascii_hexdigit());
-    if !valid_wid || !valid_cap || pubkey_hex.len() != 64 || sig_hex.len() != 128 {
-        return None;
-    }
-    if let Some(self_wid) = self_watcher_id {
-        if wid.eq_ignore_ascii_case(self_wid) {
-            return None;
-        }
-    }
-    let ts_ms: i64 = ts_str.parse().ok()?;
-    if (now_ms - ts_ms).abs() > WATCHER_CARD_MAX_SKEW_MS {
-        return None;
-    }
-    let pk = epilod_core::ed25519::decode_hex_fixed::<32>(&pubkey_hex).ok()?;
-    let sig = epilod_core::ed25519::decode_hex_fixed::<64>(&sig_hex).ok()?;
-    let canonical = format!("epilod-room-wc-v1:{wire_room}:{sender}:{wid}:{ts_ms}");
-    epilod_core::ed25519::ed25519_verify(&pk, canonical.as_bytes(), &sig).ok()?;
-
-    let mut pubkey_verified = false;
-    if let Some(tf_map) = trusted_friends {
-        if let Ok(guard) = tf_map.read() {
-            if let Some(pinned) = guard.by_watcher_id.get(&wid).and_then(|f| f.ed25519_pubkey) {
-                if pinned != pk {
-                    return None;
-                }
-                pubkey_verified = true;
-            }
-        }
-    }
-
-    Some(VerifiedWatcherCard {
-        watcher_id: wid,
-        invite_cap: cap,
-        avatar_id: epilod_core::p2p::sanitize_avatar_id(raw_av),
-        pubkey_hex,
-        pubkey_verified,
-    })
 }

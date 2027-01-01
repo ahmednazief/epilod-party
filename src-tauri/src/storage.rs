@@ -674,6 +674,87 @@ pub fn open_userdata_folder() -> Result<String, String> {
     Ok(root.to_string_lossy().into_owned())
 }
 
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowBounds {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
+}
+
+pub fn clamp_window_bounds(
+    mut b: WindowBounds,
+    work_x: i32,
+    work_y: i32,
+    work_w: u32,
+    work_h: u32,
+) -> WindowBounds {
+    let max_w = work_w.max(1024);
+    let max_h = work_h.max(640);
+    b.width = b.width.clamp(1024, max_w);
+    b.height = b.height.clamp(640, max_h);
+    if let (Some(x), Some(y)) = (b.x, b.y) {
+        let max_x = work_x + (work_w as i32 - b.width as i32).max(0);
+        let max_y = work_y + (work_h as i32 - b.height as i32).max(0);
+        b.x = Some(x.clamp(work_x, max_x));
+        b.y = Some(y.clamp(work_y, max_y));
+    }
+    b
+}
+
+pub fn merge_window_bounds_on_close(
+    prev: Option<WindowBounds>,
+    current: WindowBounds,
+    is_minimized: bool,
+) -> Option<WindowBounds> {
+    if is_minimized {
+        return None;
+    }
+    if current.maximized {
+        let base = prev.unwrap_or(WindowBounds {
+            width: 1360,
+            height: 820,
+            x: None,
+            y: None,
+            maximized: true,
+        });
+        return Some(WindowBounds {
+            width: base.width.max(1024),
+            height: base.height.max(640),
+            x: base.x,
+            y: base.y,
+            maximized: true,
+        });
+    }
+    Some(WindowBounds {
+        width: current.width.max(1024),
+        height: current.height.max(640),
+        x: current.x,
+        y: current.y,
+        maximized: false,
+    })
+}
+
+pub fn load_window_bounds() -> Option<WindowBounds> {
+    let dir = userdata_root_dir()?;
+    let path = dir.join("window_bounds.json");
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<WindowBounds>(&raw).ok()
+}
+
+pub fn save_window_bounds(bounds: WindowBounds) -> Result<(), String> {
+    let Some(dir) = userdata_root_dir() else {
+        return Ok(());
+    };
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating userdata dir: {e}"))?;
+    let path = dir.join("window_bounds.json");
+    let json = serde_json::to_string(&bounds)
+        .map_err(|e| format!("Failed serializing window bounds: {e}"))?;
+    write_atomic(&path, json.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -998,85 +1079,4 @@ mod tests {
         assert_eq!(merged.y, Some(80));
         assert!(merged.maximized);
     }
-}
-
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct WindowBounds {
-    pub width: u32,
-    pub height: u32,
-    pub x: Option<i32>,
-    pub y: Option<i32>,
-    pub maximized: bool,
-}
-
-pub fn clamp_window_bounds(
-    mut b: WindowBounds,
-    work_x: i32,
-    work_y: i32,
-    work_w: u32,
-    work_h: u32,
-) -> WindowBounds {
-    let max_w = work_w.max(1024);
-    let max_h = work_h.max(640);
-    b.width = b.width.clamp(1024, max_w);
-    b.height = b.height.clamp(640, max_h);
-    if let (Some(x), Some(y)) = (b.x, b.y) {
-        let max_x = work_x + (work_w as i32 - b.width as i32).max(0);
-        let max_y = work_y + (work_h as i32 - b.height as i32).max(0);
-        b.x = Some(x.clamp(work_x, max_x));
-        b.y = Some(y.clamp(work_y, max_y));
-    }
-    b
-}
-
-pub fn merge_window_bounds_on_close(
-    prev: Option<WindowBounds>,
-    current: WindowBounds,
-    is_minimized: bool,
-) -> Option<WindowBounds> {
-    if is_minimized {
-        return None;
-    }
-    if current.maximized {
-        let base = prev.unwrap_or(WindowBounds {
-            width: 1360,
-            height: 820,
-            x: None,
-            y: None,
-            maximized: true,
-        });
-        return Some(WindowBounds {
-            width: base.width.max(1024),
-            height: base.height.max(640),
-            x: base.x,
-            y: base.y,
-            maximized: true,
-        });
-    }
-    Some(WindowBounds {
-        width: current.width.max(1024),
-        height: current.height.max(640),
-        x: current.x,
-        y: current.y,
-        maximized: false,
-    })
-}
-
-pub fn load_window_bounds() -> Option<WindowBounds> {
-    let dir = userdata_root_dir()?;
-    let path = dir.join("window_bounds.json");
-    let raw = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<WindowBounds>(&raw).ok()
-}
-
-pub fn save_window_bounds(bounds: WindowBounds) -> Result<(), String> {
-    let Some(dir) = userdata_root_dir() else {
-        return Ok(());
-    };
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed creating userdata dir: {e}"))?;
-    let path = dir.join("window_bounds.json");
-    let json = serde_json::to_string(&bounds)
-        .map_err(|e| format!("Failed serializing window bounds: {e}"))?;
-    write_atomic(&path, json.as_bytes())
 }

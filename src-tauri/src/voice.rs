@@ -2254,9 +2254,8 @@ fn setup_and_run_wasapi_comm_capture(
                         }
                     } else {
                         let byte_len = (frames_read as usize * 4).min(byte_buf.len());
-                        for chunk in byte_buf[..byte_len].chunks_exact(4) {
-                            let sample =
-                                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        for &chunk in byte_buf[..byte_len].as_chunks::<4>().0 {
+                            let sample = f32::from_le_bytes(chunk);
                             let _ = prod.try_push(sample);
                         }
                     }
@@ -4629,7 +4628,7 @@ fn run_mix_rx_thread(
             let mut f1 = [0.0f32; VOICE_FRAME_10MS];
             for (dst, ch) in f0
                 .iter_mut()
-                .zip(stereo_48k[..VOICE_FRAME_10MS * 2].chunks_exact(2))
+                .zip(stereo_48k[..VOICE_FRAME_10MS * 2].as_chunks::<2>().0)
             {
                 let m = (ch[0] + ch[1]) * 0.5;
                 *dst = m;
@@ -4637,7 +4636,7 @@ fn run_mix_rx_thread(
             }
             for (dst, ch) in f1
                 .iter_mut()
-                .zip(stereo_48k[VOICE_FRAME_10MS * 2..].chunks_exact(2))
+                .zip(stereo_48k[VOICE_FRAME_10MS * 2..].as_chunks::<2>().0)
             {
                 let m = (ch[0] + ch[1]) * 0.5;
                 *dst = m;

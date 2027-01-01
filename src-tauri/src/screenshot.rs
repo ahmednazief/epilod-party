@@ -201,7 +201,9 @@ pub fn capture_hwnd_png_data_url(hwnd_raw: isize) -> Result<CapturedWindowScreen
 
         let has_non_black_sample = lines > 0
             && bgra
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .step_by(64)
                 .any(|px| px[0] != 0 || px[1] != 0 || px[2] != 0);
 
@@ -235,7 +237,7 @@ pub fn capture_hwnd_png_data_url(hwnd_raw: isize) -> Result<CapturedWindowScreen
         }
 
         // Convert BGRA -> opaque RGBA
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
             px[3] = 255;
         }
