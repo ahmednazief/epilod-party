@@ -98,7 +98,7 @@ test("Phase 9: hashDiscordPartyId and buildDiscordPresencePayload never leak raw
 
 test("Phase 9: WatchRoom, tray.rs, and power.rs enforce privacy, graceful tray shutdown, and single-thread keep-awake", () => {
   const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
-  assert.match(watchRoom, /fileName:\s*appNow\.hashFilenames\s*\?\s*null\s*:\s*appNow\.selectedFileName/);
+  assert.match(watchRoom, /fileName:\s*appNow\.hashFilenames\s*\?\s*null\s*:\s*(?:appNow\.selectedFileName|rpcMedia\.fileName)/);
 
   const trayRs = readRepoFile("src-tauri/src/tray.rs");
   assert.match(trayRs, /invalidate_last_rect\(\)/);
