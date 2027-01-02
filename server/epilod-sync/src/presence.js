@@ -24,6 +24,46 @@ const MAX_DM_MEDIA_B64_LEN = 180_000;
 const MEDIA_MIN_RATE_LIMIT = { max: 5, windowMs: 60_000 };
 const MEDIA_HOUR_RATE_LIMIT = { max: 20, windowMs: 3_600_000 };
 const CLOSE_FRIEND_RATE_LIMIT = { max: 15, windowMs: 60_000 };
+const WATCHLIST_RATE_LIMIT = { max: 30, windowMs: 60_000 };
+const MAX_SHARED_WATCHLIST = 15;
+
+function parseSharedWatchlistJson(raw) {
+  if (typeof raw !== "string" || !raw) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of parsed) {
+    if (typeof item !== "string") continue;
+    const clean = clampString(item, 48).trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= MAX_SHARED_WATCHLIST) break;
+  }
+  return out;
+}
+
+function applySharedWatchlistOp(items, action, title) {
+  const cleanTitle = clampString(title || "", 48).trim();
+  if (!cleanTitle) return items;
+  const key = cleanTitle.toLowerCase();
+  if (action === "add") {
+    if (items.some((t) => t.toLowerCase() === key)) return items;
+    return [cleanTitle, ...items].slice(0, MAX_SHARED_WATCHLIST);
+  }
+  if (action === "remove") {
+    return items.filter((t) => t.toLowerCase() !== key);
+  }
+  return items;
+}
 const MAX_WATCHER_CONNECTIONS = 8;
 const MAX_FRIENDS = 60;
 const MAX_BLOCKED = 500;
@@ -391,7 +431,7 @@ export class PresenceDO extends DurableObject {
     const verRow = this.ctx.storage.sql
       .exec("SELECT version FROM schema_meta WHERE id = 1")
       .toArray()[0];
-    if (Number(verRow?.version || 0) >= 1) {
+    if (Number(verRow?.version || 0) >= 2) {
       this.userSchemaReady = true;
       this.rateLimitSchemaReady = true;
       this.handleDirSchemaReady = true;
@@ -573,6 +613,9 @@ export class PresenceDO extends DurableObject {
     if (!friendCols.has("dm_ecdh_key_json")) {
       this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN dm_ecdh_key_json TEXT NOT NULL DEFAULT ''");
     }
+    if (!friendCols.has("shared_watchlist_json")) {
+      this.ctx.storage.sql.exec("ALTER TABLE friends ADD COLUMN shared_watchlist_json TEXT NOT NULL DEFAULT '[]'");
+    }
     const cursorCols = new Set(
       this.ctx.storage.sql
         .exec("PRAGMA table_info(device_cursors)")
@@ -586,7 +629,7 @@ export class PresenceDO extends DurableObject {
       this.ctx.storage.sql.exec("ALTER TABLE friend_requests ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0");
     }
     this.ctx.storage.sql.exec(
-      "INSERT OR REPLACE INTO schema_meta (id, version) VALUES (1, 1)",
+      "INSERT OR REPLACE INTO schema_meta (id, version) VALUES (1, 2)",
     );
     this.userSchemaReady = true;
     this.rateLimitSchemaReady = true;
@@ -1661,7 +1704,7 @@ export class PresenceDO extends DurableObject {
 
       const friendRows = this.ctx.storage.sql
         .exec(
-          "SELECT peer_id, username, avatar_id, pubkey, updated_at, is_close_friend, peer_marked_close_friend, dm_ecdh_key_json FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
+          "SELECT peer_id, username, avatar_id, pubkey, updated_at, is_close_friend, peer_marked_close_friend, dm_ecdh_key_json, shared_watchlist_json FROM friends WHERE status = 'friend' ORDER BY updated_at DESC LIMIT ?",
           MAX_FRIENDS,
         )
         .toArray();
@@ -1798,6 +1841,7 @@ export class PresenceDO extends DurableObject {
             dmEcdhKey,
             isCloseFriend: Boolean(row.is_close_friend),
             peerMarkedCloseFriend: Boolean(row.peer_marked_close_friend),
+            sharedWatchlist: parseSharedWatchlistJson(row.shared_watchlist_json),
           };
           }),
         );
@@ -1817,6 +1861,7 @@ export class PresenceDO extends DurableObject {
           lastSeenAt: Number(row.updated_at || 0),
           isCloseFriend: Boolean(row.is_close_friend),
           peerMarkedCloseFriend: Boolean(row.peer_marked_close_friend),
+          sharedWatchlist: parseSharedWatchlistJson(row.shared_watchlist_json),
         };
       });
 
@@ -3034,6 +3079,87 @@ export class PresenceDO extends DurableObject {
           targetId,
           ok: true,
           enabled,
+        });
+      }
+      return;
+    }
+
+    if (msg.type === "updateSharedWatchlist") {
+      const reqId = clampString(msg.reqId || "", 36);
+      const targetId = typeof msg.targetId === "string" ? msg.targetId.trim().toLowerCase() : "";
+      const action = msg.action === "add" || msg.action === "remove" ? msg.action : "";
+      const title = clampString(typeof msg.title === "string" ? msg.title : "", 48).trim();
+      if (!WATCHER_ID_RE.test(selfId) || !WATCHER_ID_RE.test(targetId) || targetId === selfId || !action || !title) {
+        if (reqId) {
+          this.sendJson(ws, {
+            type: "updateSharedWatchlistResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "invalid",
+          });
+        }
+        return;
+      }
+      const friendRow = this.getFriendRow(targetId);
+      if (!friendRow || friendRow.status !== "friend") {
+        if (reqId) {
+          this.sendJson(ws, {
+            type: "updateSharedWatchlistResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "notFriends",
+          });
+        }
+        return;
+      }
+      if (!this.checkPersistentRateLimit(`watchlist:${selfId}`, WATCHLIST_RATE_LIMIT, nowMs)) {
+        if (reqId) {
+          this.sendJson(ws, {
+            type: "updateSharedWatchlistResult",
+            reqId,
+            targetId,
+            ok: false,
+            reason: "rateLimited",
+          });
+        }
+        return;
+      }
+      const curRow = this.ctx.storage.sql
+        .exec("SELECT shared_watchlist_json FROM friends WHERE peer_id = ? AND status = 'friend'", targetId)
+        .toArray()[0];
+      const curItems = parseSharedWatchlistJson(curRow?.shared_watchlist_json);
+      const nextItems = applySharedWatchlistOp(curItems, action, title);
+      this.ctx.storage.sql.exec(
+        "UPDATE friends SET shared_watchlist_json = ? WHERE peer_id = ? AND status = 'friend'",
+        JSON.stringify(nextItems),
+        targetId,
+      );
+      try {
+        await withTimeout(
+          this.env.PRESENCE.getByName(targetId).syncPeerSharedWatchlist(selfId, action, title),
+          HELLO_PEEK_TIMEOUT_MS,
+        );
+      } catch {}
+      this.broadcastToAuthed(
+        {
+          type: "sharedWatchlistUpdated",
+          watcherId: targetId,
+          items: nextItems,
+          actor: "self",
+          action,
+          title,
+        },
+        ws,
+      );
+      if (reqId) {
+        this.sendJson(ws, {
+          type: "updateSharedWatchlistResult",
+          reqId,
+          targetId,
+          ok: true,
+          items: nextItems,
         });
       }
       return;
@@ -4356,6 +4482,35 @@ export class PresenceDO extends DurableObject {
       peerMarkedCloseFriend: nextVal,
     });
     return { ok: true };
+  }
+
+  async syncPeerSharedWatchlist(peerId, action, title) {
+    this.ensureUserSchema();
+    const cleanId = typeof peerId === "string" ? peerId.trim().toLowerCase() : "";
+    const cleanAction = action === "add" || action === "remove" ? action : "";
+    const cleanTitle = clampString(typeof title === "string" ? title : "", 48).trim();
+    if (!WATCHER_ID_RE.test(cleanId) || !cleanAction || !cleanTitle) return { ok: false };
+    const friendRow = this.getFriendRow(cleanId);
+    if (!friendRow || friendRow.status !== "friend") return { ok: false };
+    const curRow = this.ctx.storage.sql
+      .exec("SELECT shared_watchlist_json FROM friends WHERE peer_id = ? AND status = 'friend'", cleanId)
+      .toArray()[0];
+    const curItems = parseSharedWatchlistJson(curRow?.shared_watchlist_json);
+    const nextItems = applySharedWatchlistOp(curItems, cleanAction, cleanTitle);
+    this.ctx.storage.sql.exec(
+      "UPDATE friends SET shared_watchlist_json = ? WHERE peer_id = ? AND status = 'friend'",
+      JSON.stringify(nextItems),
+      cleanId,
+    );
+    this.broadcastToAuthed({
+      type: "sharedWatchlistUpdated",
+      watcherId: cleanId,
+      items: nextItems,
+      actor: "peer",
+      action: cleanAction,
+      title: cleanTitle,
+    });
+    return { ok: true, items: nextItems };
   }
 
   async deliverDirectMessage(dm) {

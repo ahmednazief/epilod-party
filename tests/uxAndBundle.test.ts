@@ -1218,9 +1218,13 @@ test("Default play bar is full-width and TransportBar merges avatars into the Pa
     path.join(REPO_ROOT, "src/components/TransportBar.tsx"),
     "utf8",
   );
-  const chatIdx = transportSrc.indexOf('data-capsule-anchor="chat"');
+  const streamIdx = transportSrc.indexOf('data-capsule-anchor="stream"');
   const reactionsIdx = transportSrc.indexOf('data-capsule-anchor="reactions"');
-  assert.ok(chatIdx !== -1 && reactionsIdx > chatIdx, "Reactions circular pill should follow unified Party Lounge pill");
+  const chatIdx = transportSrc.indexOf('data-capsule-anchor="chat"');
+  assert.ok(
+    streamIdx !== -1 && reactionsIdx > streamIdx && chatIdx > reactionsIdx,
+    "Reactions circular pill should sit between the Stream/Live button and Party Lounge pill",
+  );
   assert.equal(transportSrc.includes("ep-party-social-pill"), false);
 });
 

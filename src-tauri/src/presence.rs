@@ -975,6 +975,36 @@ pub async fn peek_presence_peers(
         .collect()
 }
 
+fn is_forwarded_presence_event(msg_type: &str) -> bool {
+    matches!(
+        msg_type,
+        "friendPresence"
+            | "friendAccepted"
+            | "friendRemoved"
+            | "friendCloseFriend"
+            | "selfCloseFriendSync"
+            | "sharedWatchlistUpdated"
+            | "dmEcdhKey"
+            | "dmTyping"
+            | "dmRead"
+            | "dmReaction"
+            | "dmEdit"
+            | "dmDelete"
+            | "handleUpdated"
+            | "friendRequestCancelled"
+            | "outboundRequestCancelled"
+            | "selfDirectMessageEcho"
+            | "selfDmMutationEcho"
+            | "directMedia"
+            | "selfDirectMediaEcho"
+            | "adminNotice"
+            | "adminStatus"
+            | "adminRestriction"
+            | "adminKick"
+            | "adminProfileReset"
+    )
+}
+
 fn handle_incoming_presence_message(
     app: &AppHandle,
     val: &serde_json::Value,
@@ -1081,26 +1111,7 @@ fn handle_incoming_presence_message(
                 }
             }
         }
-        "friendPresence"
-        | "friendAccepted"
-        | "friendRemoved"
-        | "dmTyping"
-        | "dmRead"
-        | "dmReaction"
-        | "dmEdit"
-        | "dmDelete"
-        | "handleUpdated"
-        | "friendRequestCancelled"
-        | "outboundRequestCancelled"
-        | "selfDirectMessageEcho"
-        | "selfDmMutationEcho"
-        | "directMedia"
-        | "selfDirectMediaEcho"
-        | "adminNotice"
-        | "adminStatus"
-        | "adminRestriction"
-        | "adminKick"
-        | "adminProfileReset" => {
+        t if is_forwarded_presence_event(t) => {
             if msg_type == "friendPresence" {
                 if let Some(tf) = parse_trusted_friend_entry(val) {
                     let wid = tf.watcher_id.clone();
@@ -2424,5 +2435,16 @@ mod tests {
             validate_encrypted_cloud_vault(&exported.encrypted_vault_json, "secret-pass-2026")
                 .expect("validate read-only");
         assert_eq!(pub_dto.watcher_id, vault.watcher_id);
+    }
+
+    #[test]
+    fn forwarded_presence_events_include_close_friend_and_ecdh_sync() {
+        assert!(is_forwarded_presence_event("friendCloseFriend"));
+        assert!(is_forwarded_presence_event("selfCloseFriendSync"));
+        assert!(is_forwarded_presence_event("sharedWatchlistUpdated"));
+        assert!(is_forwarded_presence_event("dmEcdhKey"));
+        assert!(is_forwarded_presence_event("friendPresence"));
+        assert!(!is_forwarded_presence_event("pong"));
+        assert!(!is_forwarded_presence_event("unknown"));
     }
 }

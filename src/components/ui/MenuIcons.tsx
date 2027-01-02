@@ -222,6 +222,34 @@ export function MenuSubtitlesOffIcon({ size = 14, className = "" }: MenuIconProp
 }
 
 /**
+ * Custom crystal cinema frame with a crisp rose close cross for Close Video / Close Series actions.
+ */
+export function MenuCloseVideoIcon({ size = 14, className = "" }: MenuIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <rect
+        x="2.8"
+        y="4.8"
+        width="18.4"
+        height="14.4"
+        rx="3"
+        fill="#FB7185"
+        fillOpacity="0.10"
+        stroke="currentColor"
+        strokeOpacity="0.82"
+        strokeWidth="1.65"
+      />
+      <path
+        d="M9.4 9.4L14.6 14.6M14.6 9.4L9.4 14.6"
+        stroke="#FB7185"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/**
  * Custom document with amethyst plus badge for adding external files/subtitles.
  */
 export function MenuAddFileIcon({ size = 14, className = "" }: MenuIconProps) {

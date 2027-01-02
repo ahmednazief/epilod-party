@@ -26,6 +26,7 @@ async function cleanTables() {
     env.ANALYTICS_DB.prepare("DELETE FROM daily_install_activity"),
     env.ANALYTICS_DB.prepare("DELETE FROM beta_issues"),
     env.ANALYTICS_DB.prepare("DELETE FROM cf_usage_hourly"),
+    env.ANALYTICS_DB.prepare("DELETE FROM session_network_usage"),
   ]);
 }
 
@@ -296,5 +297,125 @@ describe("Beta Observability, Bug Capture & Quota Lab", () => {
     const apiJson = await apiRes.json();
     expect(apiJson.ok).toBe(true);
     expect(apiJson.limits.doRequestsPerDay).toBe(100000);
+  });
+
+  it("records, summarizes, filters, and deletes admin session network usage reports", async () => {
+    // Rejects missing X-Epilod-App header
+    const unauthPost = await SELF.fetch("https://epilod.anvum.com/telemetry/network-session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ durationSecs: 60, streamRxBytes: 500_000 }),
+    });
+    expect(unauthPost.status).toBe(401);
+
+    // Rejects empty/tiny session
+    const tinyPost = await SELF.fetch("https://epilod.anvum.com/telemetry/network-session", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Epilod-App": "EpilodParty/0.6.4",
+      },
+      body: JSON.stringify({ durationSecs: 1, streamRxBytes: 512 }),
+    });
+    expect(tinyPost.status).toBe(400);
+
+    // Valid viewer session with TURN voice traffic
+    const viewerRes = await SELF.fetch("https://epilod.anvum.com/telemetry/network-session", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Epilod-App": "EpilodParty/0.6.4",
+      },
+      body: JSON.stringify({
+        watcherId: "w_0123456789abcdef01234567",
+        handle: "ahmed#1001",
+        appVersion: "0.6.4",
+        role: "viewer",
+        roomPeers: 3,
+        durationSecs: 1800,
+        streamTxBytes: 500_000,
+        streamRxBytes: 225_000_000,
+        voiceDirectTxBytes: 2_000_000,
+        voiceDirectRxBytes: 2_500_000,
+        voiceTurnTxBytes: 500_000,
+        voiceTurnRxBytes: 500_000,
+        streamMode: "SmartRemux",
+        encoder: "hevc_nvenc",
+        codec: "hevc",
+      }),
+    });
+    expect(viewerRes.status).toBe(200);
+    const viewerJson = await viewerRes.json();
+    expect(viewerJson.ok).toBe(true);
+    expect(viewerJson.usedTurn).toBe(true);
+    expect(viewerJson.totalBytes).toBe(231_000_000);
+
+    // Valid host session (no TURN)
+    const hostRes = await SELF.fetch("https://epilod.anvum.com/telemetry/network-session", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Epilod-App": "EpilodParty/0.6.4",
+      },
+      body: JSON.stringify({
+        watcherId: "w_fedcba9876543210fedcba98",
+        handle: "host#2002",
+        appVersion: "0.6.4",
+        role: "host",
+        roomPeers: 3,
+        durationSecs: 1800,
+        streamTxBytes: 450_000_000,
+        streamRxBytes: 1_000_000,
+        voiceDirectTxBytes: 3_000_000,
+        voiceDirectRxBytes: 3_000_000,
+        voiceTurnTxBytes: 0,
+        voiceTurnRxBytes: 0,
+        streamMode: "Transcode",
+        encoder: "hevc_nvenc",
+        codec: "hevc",
+      }),
+    });
+    expect(hostRes.status).toBe(200);
+
+    // Admin API requires auth
+    const unauthGet = await SELF.fetch("https://epilod.anvum.com/admin/api/network-usage");
+    expect(unauthGet.status).toBe(401);
+
+    const cookie = await loginAsOwner();
+    const listRes = await SELF.fetch("https://epilod.anvum.com/admin/api/network-usage?days=14", {
+      headers: { Cookie: cookie },
+    });
+    expect(listRes.status).toBe(200);
+    const listJson = await listRes.json();
+    expect(listJson.ok).toBe(true);
+    expect(listJson.summary.sessionCount).toBe(2);
+    expect(listJson.summary.totalBytes).toBe(688_000_000);
+    expect(listJson.summary.est2hMovieBytes).toBe(Math.round((688_000_000 / 3600) * 7200));
+    expect(listJson.summary.turnSharePct).toBe(9);
+
+    // Role filter
+    const viewerOnly = await (
+      await SELF.fetch("https://epilod.anvum.com/admin/api/network-usage?days=14&role=viewer", {
+        headers: { Cookie: cookie },
+      })
+    ).json();
+    expect(viewerOnly.sessions.length).toBe(1);
+    expect(viewerOnly.sessions[0].role).toBe("viewer");
+
+    // Delete single session
+    const delRes = await SELF.fetch(
+      `https://epilod.anvum.com/admin/api/network-usage/${encodeURIComponent(viewerJson.id)}`,
+      {
+        method: "DELETE",
+        headers: { Cookie: cookie, Origin: "https://epilod.anvum.com" },
+      },
+    );
+    expect(delRes.status).toBe(200);
+    const afterDel = await (
+      await SELF.fetch("https://epilod.anvum.com/admin/api/network-usage?days=14", {
+        headers: { Cookie: cookie },
+      })
+    ).json();
+    expect(afterDel.summary.sessionCount).toBe(1);
   });
 });

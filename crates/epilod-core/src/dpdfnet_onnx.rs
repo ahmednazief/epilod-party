@@ -409,6 +409,15 @@ impl DpdfNetOnnxEngine {
             ));
         }
 
+        if !state_out_slice.iter().all(|v| v.is_finite())
+            || !spec_e_slice.iter().all(|v| v.is_finite())
+        {
+            drop(outputs);
+            self.reset();
+            output.copy_from_slice(input);
+            return Err("DPDFNet produced non-finite output; reset state".to_string());
+        }
+
         self.state.copy_from_slice(state_out_slice);
 
         for i in 0..DPDF_N_BINS {

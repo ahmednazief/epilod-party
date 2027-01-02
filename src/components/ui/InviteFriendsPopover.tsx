@@ -12,7 +12,7 @@ import { formatInviteLink } from "../../lib/inviteLinks";
 import { usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
 import { useI18n } from "../../i18n";
-import { useFriendsStore } from "../../store/useFriendsStore";
+import { compareFriendNames, useFriendsStore } from "../../store/useFriendsStore";
 import { useRecentWatchersStore } from "../../store/useRecentWatchersStore";
 import { useSyncStore } from "../../store/useSyncStore";
 import {
@@ -80,6 +80,7 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
   const removeWatcher = useRecentWatchersStore((s) => s.removeWatcher);
 
   const confirmedFriends = useFriendsStore((s) => s.friends);
+  const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const outgoingPendingIds = useFriendsStore((s) => s.outgoingPendingIds);
   const sendFriendRequest = useFriendsStore((s) => s.sendFriendRequest);
 
@@ -252,9 +253,13 @@ export const InviteFriendsPopover = memo(function InviteFriendsPopover({
       const aOnline = a.online ? 1 : 0;
       const bOnline = b.online ? 1 : 0;
       if (aOnline !== bOnline) return bOnline - aOnline;
-      return b.lastSeenAt - a.lastSeenAt;
+      const aName = friendPrefsByPeer[a.watcherId]?.nickname?.trim() || a.username;
+      const bName = friendPrefsByPeer[b.watcherId]?.nickname?.trim() || b.username;
+      const nameCmp = compareFriendNames(aName, bName, locale);
+      if (nameCmp !== 0) return nameCmp;
+      return a.watcherId.localeCompare(b.watcherId);
     });
-  }, [confirmedFriends, watchers, onlineMap, presentNames]);
+  }, [confirmedFriends, friendPrefsByPeer, locale, watchers, onlineMap, presentNames]);
 
   const filteredWatchers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();

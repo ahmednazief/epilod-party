@@ -61,6 +61,89 @@ export function isChromaticHex(hex: string): boolean {
   return s >= 0.16;
 }
 
+export interface AvatarPosterPalette {
+  deepRgb: string;
+  primaryRgb: string;
+  secondaryRgb: string;
+  highlightRgb: string;
+}
+
+export function rawHexToRgbTriplet(hex: string, fallback = "28, 22, 52"): string {
+  const parsed = parseHexRgb(hex);
+  if (!parsed) return fallback;
+  const [r, g, b] = parsed;
+  const [h, s, l] = rgbToHsl(r, g, b);
+  if (l > 0.34) {
+    const [dr, dg, db] = hslToRgb(h, Math.min(0.85, s), 0.24);
+    return `${dr}, ${dg}, ${db}`;
+  }
+  return `${r}, ${g}, ${b}`;
+}
+
+export function shiftHexHueToRgbTriplet(
+  hex: string,
+  degShift: number,
+  satFloor = 0.58,
+  lightTarget = 0.68,
+): string {
+  const baseHex = isChromaticHex(hex) ? hex : "#8B5CF6";
+  const parsed = parseHexRgb(baseHex) ?? [139, 92, 246];
+  const [h, s] = rgbToHsl(parsed[0], parsed[1], parsed[2]);
+  const shiftedH = (((h + degShift / 360) % 1) + 1) % 1;
+  const normS = Math.min(0.9, Math.max(satFloor, s));
+  const [nr, ng, nb] = hslToRgb(shiftedH, normS, lightTarget);
+  return `${nr}, ${ng}, ${nb}`;
+}
+
+function rgbDistance(hexA: string, hexB: string): number {
+  const a = parseHexRgb(hexA);
+  const b = parseHexRgb(hexB);
+  if (!a || !b) return 999;
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+export function buildPosterPaletteFromHexes(
+  deepHex: string,
+  primaryHex: string,
+  secondaryHex?: string,
+  highlightHex?: string,
+): AvatarPosterPalette {
+  const deepRgb = rawHexToRgbTriplet(deepHex, "26, 20, 48");
+  const primaryRgb = hexToRgbTriplet(primaryHex);
+  const useSecondary =
+    Boolean(secondaryHex) &&
+    isChromaticHex(secondaryHex!) &&
+    rgbDistance(primaryHex, secondaryHex!) > 42;
+  const secondaryRgb = useSecondary
+    ? hexToRgbTriplet(secondaryHex!)
+    : shiftHexHueToRgbTriplet(primaryHex, 42, 0.62, 0.62);
+  const useHighlight = Boolean(highlightHex) && isChromaticHex(highlightHex!);
+  const highlightRgb = useHighlight
+    ? hexToRgbTriplet(highlightHex!)
+    : shiftHexHueToRgbTriplet(
+        secondaryHex && isChromaticHex(secondaryHex) ? secondaryHex : primaryHex,
+        26,
+        0.72,
+        0.76,
+      );
+  return {
+    deepRgb,
+    primaryRgb,
+    secondaryRgb,
+    highlightRgb,
+  };
+}
+
+export function avatarPosterCssVars(palette: AvatarPosterPalette): Record<string, string> {
+  return {
+    "--poster-deep-rgb": palette.deepRgb,
+    "--poster-primary-rgb": palette.primaryRgb,
+    "--poster-secondary-rgb": palette.secondaryRgb,
+    "--poster-highlight-rgb": palette.highlightRgb,
+    "--profile-accent-rgb": palette.primaryRgb,
+  };
+}
+
 /**
  * Normalizes any hex color (black, dark, gray, white, cream, pastel, neon) into a
  * luminous, high-contrast "r, g, b" accent triplet suitable for dark glass cards.

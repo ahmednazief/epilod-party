@@ -140,7 +140,7 @@ import {
   streamSetDataMode,
   streamViewerLeave,
 } from "../lib/mpv";
-import { syncShareSubtitle } from "../lib/syncplay";
+import { shareExtractedStreamSubtitles } from "../lib/streamActions";
 
 interface RoomPanelProps {
   onClose?: () => void;
@@ -2857,7 +2857,7 @@ export const RoomPanel = memo(function RoomPanel({
           {(() => {
             const peerHasMediaNow = participants.some(
               (p) =>
-                p.username.trim().toLowerCase() !== username.trim().toLowerCase() &&
+                p.username.trim().toLowerCase() !== effectiveUsername.trim().toLowerCase() &&
                 Boolean(p.fileName),
             );
             const showStreamBlock =
@@ -2930,19 +2930,7 @@ export const RoomPanel = memo(function RoomPanel({
                           const hostFilePath = selectedFilePath;
                           void streamExtractEmbeddedSubtitles(hostFilePath)
                             .then(async (subs) => {
-                              let sharedCount = 0;
-                              for (const sub of subs) {
-                                try {
-                                  await syncShareSubtitle({
-                                    path: sub.path,
-                                    displayName: sub.title || sub.fileName,
-                                    lang: sub.lang ?? null,
-                                  });
-                                  sharedCount += 1;
-                                } catch {
-                                  // Decoupled subtitle sharing never disrupts active stream.
-                                }
-                              }
+                              const sharedCount = await shareExtractedStreamSubtitles(subs);
                               if (sharedCount > 0) {
                                 pushNote("info", t("stream.subtitlesExtractedToast"));
                               }
@@ -3186,7 +3174,7 @@ export const RoomPanel = memo(function RoomPanel({
                             onLeaveStream
                               ? onLeaveStream()
                               : streamViewerLeave().then(() => {
-                                  resetStreamStore();
+                                  useStreamStore.getState().leaveViewer();
                                 }),
                           )
                             .then(() => {

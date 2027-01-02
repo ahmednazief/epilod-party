@@ -45,12 +45,15 @@ import {
 } from "./adminUi.js";
 import {
   deleteBetaIssue,
+  deleteNetworkUsageSession,
   exportBetaIssuesMarkdown,
   flushCfUsageCounters,
   getBetaIssueScreenshotKey,
   getCfQuotaSummary,
   listBetaIssues,
+  queryNetworkUsageSessions,
   recordBetaIssue,
+  recordNetworkUsageSession,
   recordServerError,
   updateBetaIssueStatus,
 } from "./betaObservability.js";
@@ -374,7 +377,8 @@ export default {
         url.pathname === "/squad" ||
         url.pathname === "/beta/report" ||
         url.pathname === "/telemetry/heartbeat" ||
-        url.pathname === "/telemetry/session-end")
+        url.pathname === "/telemetry/session-end" ||
+        url.pathname === "/telemetry/network-session")
     ) {
       if (request.headers.get("Origin") && !corsOrigin) {
         return jsonResponse({ ok: false, error: "Forbidden origin" }, 403);
@@ -401,6 +405,7 @@ export default {
           url.pathname === "/beta/report" ||
           url.pathname === "/telemetry/heartbeat" ||
           url.pathname === "/telemetry/session-end" ||
+          url.pathname === "/telemetry/network-session" ||
           url.pathname === "/admin/api/login" ||
           url.pathname === "/admin/api/logout" ||
           url.pathname === "/admin/api/logout-all" ||
@@ -417,6 +422,7 @@ export default {
           url.pathname === "/diag/admin/prune" ||
           url.pathname === "/admin/api/users" ||
           url.pathname.startsWith("/admin/api/bugs/") ||
+          url.pathname.startsWith("/admin/api/network-usage/") ||
           url.pathname.startsWith("/admin/api/broadcasts/") ||
           url.pathname.startsWith("/admin/api/ip-bans/")));
     if (request.method !== "GET" && !isAllowedWrite) {
@@ -1172,6 +1178,31 @@ export default {
       return jsonResponse(out, out.status || (out.ok ? 200 : 400), {}, corsOrigin);
     }
 
+    if (url.pathname === "/telemetry/network-session" && request.method === "POST") {
+      const appHeader = request.headers.get("X-Epilod-App") || "";
+      if (!appHeader.startsWith("EpilodParty/")) {
+        return jsonResponse({ ok: false, error: "Unauthorized application identity" }, 401, {}, corsOrigin);
+      }
+      if (await isRateLimited(request, env, "peek")) {
+        return jsonResponse({ ok: false, error: "Rate limited" }, 429, { "Retry-After": "30" }, corsOrigin);
+      }
+      if (!env?.ANALYTICS_DB) {
+        return jsonResponse({ ok: false, error: "Analytics storage not configured" }, 503, {}, corsOrigin);
+      }
+      const rawText = await request.text();
+      if (TEXT_ENCODER.encode(rawText).length > 4096) {
+        return jsonResponse({ ok: false, error: "Payload too large" }, 413, {}, corsOrigin);
+      }
+      let body;
+      try {
+        body = JSON.parse(rawText);
+      } catch {
+        return jsonResponse({ ok: false, error: "Invalid JSON" }, 400, {}, corsOrigin);
+      }
+      const out = await recordNetworkUsageSession(env.ANALYTICS_DB, body);
+      return jsonResponse(out, out.ok ? 200 : 400, {}, corsOrigin);
+    }
+
     if ((url.pathname === "/admin" || url.pathname === "/admin/") && request.method === "GET") {
       return new Response(renderAdminDashboardHtml(), {
         status: 200,
@@ -1467,6 +1498,21 @@ export default {
         const days = url.searchParams.get("days") || "7";
         const out = await getCfQuotaSummary(env.ANALYTICS_DB, { days });
         return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname === "/admin/api/network-usage" && request.method === "GET") {
+        const days = url.searchParams.get("days") || "14";
+        const limit = url.searchParams.get("limit") || "80";
+        const role = url.searchParams.get("role") || "all";
+        const out = await queryNetworkUsageSessions(env.ANALYTICS_DB, { days, limit, role });
+        return sendAdmin({ status: 200, body: out }, auth.refreshedCookie);
+      }
+      if (url.pathname.startsWith("/admin/api/network-usage/") && request.method === "DELETE") {
+        const id = url.pathname.slice("/admin/api/network-usage/".length).replace(/[^a-zA-Z0-9_-]/g, "");
+        if (!id) {
+          return jsonResponse({ ok: false, error: "Invalid session ID" }, 400);
+        }
+        const ok = await deleteNetworkUsageSession(env.ANALYTICS_DB, id);
+        return sendAdmin({ status: ok ? 200 : 404, body: { ok } }, auth.refreshedCookie);
       }
       if (url.pathname === "/admin/api/users" && request.method === "GET") {
         const out = await handleListAdminUsers(env.ANALYTICS_DB);

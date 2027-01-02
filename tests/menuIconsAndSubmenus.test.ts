@@ -282,7 +282,7 @@ test("Rounded floating menus clip corners with overflow-hidden shells and scroll
 
   const homeScreen = readRepoFile("src/components/HomeScreen.tsx");
   assert.doesNotMatch(homeScreen, /max-h-\[calc\(100vh-4rem\)\] overflow-y-auto/);
-  assert.match(homeScreen, /max-h-\[calc\(100vh-4rem\)\] overflow-hidden rounded-\[24px\] py-4 flex flex-col/);
+  assert.match(homeScreen, /max-h-\[calc\(100vh-4rem\)\] overflow-hidden rounded-\[26px\] flex flex-col/);
 });
 
 function listSourceFiles(dir: string): string[] {
@@ -421,4 +421,54 @@ test("Phase 8 (8.1-8.3): GlassHoverTip placement/edge-clamp runtime math, peer m
   assert.ok(dayPillMatch, ".ep-chat-day-pill rule must exist in src/styles/globals.css");
   assert.equal(dayPillMatch[0].includes("rgba(16, 16, 28, 0.56)"), true);
   assert.equal(dayPillMatch[0].includes("backdrop-filter: blur(18px) saturate(185%)"), true);
+});
+
+test("Pre-play poster, play bar, and context menu expose change and close video controls cleanly", () => {
+  const stage = readRepoFile("src/components/PartyVoiceStage.tsx");
+  assert.equal(stage.includes("onCloseMedia?: () => void;"), true);
+  assert.equal(stage.includes("renderPrePlayPrimaryAction(false)"), true);
+  assert.equal(stage.includes("renderPrePlayPrimaryAction(true)"), true);
+  assert.equal(stage.includes("ep-popover-bloom"), true);
+  assert.equal(stage.includes("ep-popover-bloom-out"), true);
+  assert.equal(stage.includes("dockMediaBoxRef"), true);
+  assert.equal(stage.includes("Change Movie"), true);
+  assert.equal(stage.includes("تغيير الفيلم"), true);
+  assert.equal(stage.includes("Close Video"), true);
+  assert.equal(stage.includes("إغلاق الفيديو"), true);
+
+  const watchRoom = readRepoFile("src/components/WatchRoom.tsx");
+  assert.equal(watchRoom.includes("onCloseMedia={() => void handleCloseMedia()}"), true);
+
+  const closeMediaStart = watchRoom.indexOf("const handleCloseMedia = useCallback");
+  assert.ok(closeMediaStart > 0, "handleCloseMedia must exist in WatchRoom.tsx");
+  const closeMediaSlice = watchRoom.slice(closeMediaStart, closeMediaStart + 2200);
+  assert.equal(closeMediaSlice.includes("setPrePlayDismissed(false)"), true);
+  assert.equal(closeMediaSlice.includes("setRoomEntryPrePlayEligible(false)"), true);
+  assert.equal(closeMediaSlice.includes("streamHostStop()"), true);
+  assert.equal(closeMediaSlice.includes("streamViewerLeave()"), true);
+  assert.equal(closeMediaSlice.includes("useStreamStore.getState().reset()"), true);
+
+  const subPrefsIdx = watchRoom.indexOf('id: "sub-prefs-help"');
+  const closeMediaEntryIdx = watchRoom.indexOf('id: "close-media"');
+  const leaveRoomIdx = watchRoom.indexOf('id: "leave-room"');
+  assert.ok(subPrefsIdx > 0 && closeMediaEntryIdx > subPrefsIdx && leaveRoomIdx > closeMediaEntryIdx,
+    "id: \"close-media\" must live at top level after id: \"sub-prefs-help\" and immediately before id: \"leave-room\"");
+
+  const menuIcons = readRepoFile("src/components/ui/MenuIcons.tsx");
+  assert.equal(menuIcons.includes("export function MenuCloseVideoIcon"), true);
+  assert.equal(watchRoom.includes("MenuCloseVideoIcon"), true);
+  const partyVoiceStage = readRepoFile("src/components/PartyVoiceStage.tsx");
+  assert.equal(partyVoiceStage.includes("MenuCloseVideoIcon"), true);
+
+  const transportBar = readRepoFile("src/components/TransportBar.tsx");
+  const fitStart = transportBar.indexOf("function applyPlayBarFitLevel");
+  const fitEnd = transportBar.indexOf("function getPlayBarLayoutKey");
+  assert.ok(fitStart > 0 && fitEnd > fitStart);
+  const fitBody = transportBar.slice(fitStart, fitEnd);
+  const step1 = fitBody.slice(fitBody.indexOf("if (fitLevel >= 1)"), fitBody.indexOf("if (fitLevel >= 2)"));
+  const step4 = fitBody.slice(fitBody.indexOf("if (fitLevel >= 4)"), fitBody.indexOf("if (fitLevel >= 5)"));
+  assert.equal(step1.includes("showOpenFileButton = false"), false, "fitLevel 1 must not hide Open/Change video button");
+  assert.equal(step4.includes("showOpenFileButton = false"), true, "fitLevel 4 should hide Open/Change video button as last resort");
+  assert.equal(transportBar.includes("Change video"), true);
+  assert.equal(transportBar.includes("تغيير الفيديو"), true);
 });

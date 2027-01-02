@@ -1,6 +1,7 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { FALLBACK_APP_VERSION } from "./appVersion";
 import { isDesktop } from "./bridge";
+import { buildNetworkUsageReport, fetchSessionNetworkUsage } from "./networkUsage";
 import { CLOUD_ENDPOINT } from "./syncStatusDisplay";
 import { useAppStore } from "../store/useAppStore";
 import { usePlayerStore } from "../store/usePlayerStore";
@@ -148,6 +149,37 @@ export async function submitBetaReport(
     const version = payload.appVersion || (await resolveAppVersion());
     const meta = readWatcherMeta();
     const base = resolveApiBaseUrl();
+    const baseContext = payload.context ? { ...payload.context } : getAppDiagnosticContext();
+    if (isDesktop() && baseContext.networkUsage === undefined) {
+      try {
+        const rawUsage = await Promise.race([
+          fetchSessionNetworkUsage(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 350)),
+        ]);
+        const role =
+          baseContext.voiceJoined && !baseContext.movieLoaded ? "voice_only" : "viewer";
+        const report = buildNetworkUsageReport(rawUsage, {
+          role,
+          roomPeers: Number(baseContext.peerCount || 1),
+        });
+        if (report && report.totalBytes > 0) {
+          baseContext.networkUsage = {
+            streamTxBytes: report.streamTxBytes,
+            streamRxBytes: report.streamRxBytes,
+            voiceDirectBytes: report.voiceDirectBytes,
+            voiceTurnBytes: report.voiceTurnBytes,
+            totalBytes: report.totalBytes,
+            durationSecs: report.durationSecs,
+            avgKbps: report.avgKbps,
+            est2hMovieBytes: report.est2hMovieBytes,
+            usedTurn: report.usedTurn,
+            role: report.role,
+          };
+        }
+      } catch {
+        // Never block bug reporting on telemetry lookup
+      }
+    }
     const res = await fetch(`${base}/beta/report`, {
       method: "POST",
       headers: {
@@ -160,7 +192,7 @@ export async function submitBetaReport(
         osLabel: payload.osLabel || (isDesktop() ? "Windows" : "Web"),
         watcherId: payload.watcherId || meta.watcherId,
         handle: payload.handle || meta.handle,
-        context: payload.context || getAppDiagnosticContext(),
+        context: baseContext,
       }),
     });
     const data = (await res.json().catch(() => ({}))) as { ok?: boolean; id?: string; error?: string };

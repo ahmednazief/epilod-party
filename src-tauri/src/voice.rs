@@ -1111,6 +1111,28 @@ impl VoiceController {
         &self.shared.duck
     }
 
+    pub fn network_usage_snapshot(&self) -> crate::p2p::NetworkUsageSnapshotDto {
+        self.shared
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|t| t.network_usage_snapshot())
+            .unwrap_or_default()
+    }
+
+    pub fn reset_network_usage(&self) {
+        if let Some(t) = self
+            .shared
+            .transport
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            t.reset_network_usage();
+        }
+    }
+
     pub fn attach_p2p(&self, transport: Arc<VoiceTransportHandle>) {
         let cfg = self
             .shared
@@ -4551,6 +4573,11 @@ fn run_mix_rx_thread(
                     }
                 } else if !is_plc_only {
                     state.last_audio_at = Some(Instant::now());
+                }
+                for s in &mut decoded_buf {
+                    if !s.is_finite() {
+                        *s = 0.0;
+                    }
                 }
                 state
                     .leveler

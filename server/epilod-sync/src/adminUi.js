@@ -2396,6 +2396,121 @@ html, body {
   overflow-x: auto;
   max-height: 240px;
 }
+.ep-net-subtab-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.ep-net-dist-card {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  margin-bottom: 14px;
+}
+.ep-net-dist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: rgba(244, 244, 246, 0.8);
+}
+.ep-net-dist-track {
+  display: flex;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+  gap: 2px;
+}
+.ep-net-dist-seg {
+  height: 100%;
+  min-width: 2px;
+  transition: width 260ms var(--ease-glass);
+}
+.ep-net-dist-seg.is-stream-rx { background: #8B5CF6; }
+.ep-net-dist-seg.is-stream-tx { background: #60A5FA; }
+.ep-net-dist-seg.is-voice-dir { background: #34D399; }
+.ep-net-dist-seg.is-voice-turn { background: #FBBF24; }
+.ep-net-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: rgba(244, 244, 246, 0.7);
+}
+.ep-net-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.ep-net-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.ep-net-filters {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.ep-net-breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.ep-net-breakdown-cell {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+.ep-net-breakdown-label {
+  font-size: 10.5px;
+  color: rgba(244, 244, 246, 0.56);
+  margin-bottom: 4px;
+}
+.ep-net-breakdown-val {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #F4F4F6;
+}
+.ep-bug-net-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(139, 92, 246, 0.06);
+  border: 1px solid rgba(196, 181, 253, 0.18);
+  margin-bottom: 10px;
+}
+.ep-bug-net-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: #DDD6FE;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.ep-bug-net-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  font-size: 11.5px;
+  color: rgba(244, 244, 246, 0.85);
+}
 .ep-quota-bar-track {
   height: 5px;
   border-radius: 999px;
@@ -3881,9 +3996,15 @@ export function renderAdminDashboardJs() {
     backfillDoneSession: false,
     diagnostics: null,
     bugsData: null,
+    bugsSubTab: "issues",
     bugsStatusFilter: "open",
     bugsExpandedId: null,
     bugConfirmDeleteId: null,
+    networkUsageData: null,
+    networkRoleFilter: "all",
+    networkDays: 14,
+    networkExpandedId: null,
+    networkConfirmDeleteId: null,
     quotaData: null,
     quotaDailyHours: 2,
     team: null,
@@ -5275,12 +5396,13 @@ export function renderAdminDashboardJs() {
         body: JSON.stringify({ mode: "live" }),
       });
     }
-    const [statsRes, diagRes, teamRes, watchersRes, bugsRes, quotaRes, bcRes, ipRes] = await Promise.all([
+    const [statsRes, diagRes, teamRes, watchersRes, bugsRes, netRes, quotaRes, bcRes, ipRes] = await Promise.all([
       apiFetch("/admin/api/stats?range=" + state.rangeDays + (forceGithub ? "&refreshGithub=1" : ""), { method: "GET" }),
       apiFetch("/admin/api/diagnostics", { method: "GET" }),
       apiFetch("/admin/api/users", { method: "GET" }),
       apiFetch("/admin/api/watchers", { method: "GET" }),
       apiFetch("/admin/api/bugs?status=all&limit=100", { method: "GET" }),
+      apiFetch("/admin/api/network-usage?days=" + state.networkDays + "&limit=80" + (state.networkRoleFilter !== "all" ? "&role=" + encodeURIComponent(state.networkRoleFilter) : ""), { method: "GET" }),
       apiFetch("/admin/api/quota?days=7", { method: "GET" }),
       apiFetch("/admin/api/broadcasts", { method: "GET" }),
       apiFetch("/admin/api/ip-bans", { method: "GET" }),
@@ -5296,6 +5418,7 @@ export function renderAdminDashboardJs() {
     if (teamRes.data?.ok) state.team = teamRes.data;
     if (watchersRes.data?.ok) state.watchersData = watchersRes.data;
     if (bugsRes.data?.ok) state.bugsData = bugsRes.data;
+    if (netRes.data?.ok) state.networkUsageData = netRes.data;
     if (quotaRes.data?.ok) state.quotaData = quotaRes.data;
     if (bcRes.data?.ok) state.broadcastsData = bcRes.data;
     if (ipRes.data?.ok) state.ipBansList = ipRes.data.bans || [];
@@ -5303,6 +5426,17 @@ export function renderAdminDashboardJs() {
     render();
     if (state.watchersData && !state.watchersData.sync?.done && !state.backfillRunning && !state.backfillDoneSession) {
       runWatchersBackfillLoop();
+    }
+  }
+
+  async function reloadNetworkUsage() {
+    const res = await apiFetch(
+      "/admin/api/network-usage?days=" + state.networkDays + "&limit=80" + (state.networkRoleFilter !== "all" ? "&role=" + encodeURIComponent(state.networkRoleFilter) : ""),
+      { method: "GET" },
+    );
+    if (res.data?.ok) {
+      state.networkUsageData = res.data;
+      render();
     }
   }
 
@@ -6564,10 +6698,246 @@ export function renderAdminDashboardJs() {
     }
   }
 
+  function fmtNetBytes(bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    if (b >= 1024 * 1024 * 1024) return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " MB";
+    if (b >= 1024) return (b / 1024).toFixed(0) + " KB";
+    return Math.round(b) + " B";
+  }
+
+  function fmtNetDur(secs) {
+    const s = Math.max(0, Math.round(Number(secs) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const rem = s % 60;
+    if (h > 0) return h + "h " + m + "m";
+    if (m > 0) return m + "m " + rem + "s";
+    return rem + "s";
+  }
+
+  function renderBandwidthSubTab() {
+    const net = state.networkUsageData;
+    if (!net) {
+      return el("div", { className: "ep-glass-well ep-panel" }, el("div", { className: "ep-empty-note", text: "Loading session bandwidth telemetry..." }));
+    }
+    const summary = net.summary || {};
+    const sessions = Array.isArray(net.sessions) ? net.sessions : [];
+    const total = Number(summary.totalBytes || 0);
+    const sRx = Number(summary.totalStreamRxBytes || 0);
+    const sTx = Number(summary.totalStreamTxBytes || 0);
+    const vDir = Number(summary.totalVoiceDirectBytes || 0);
+    const vTurn = Number(summary.totalVoiceTurnBytes || 0);
+    const pct = (v) => (total > 0 ? Math.max(0, Math.min(100, (v / total) * 100)) : 0);
+
+    const kpiRow = el("div", { className: "ep-metrics-grid ep-metrics-4", style: { marginBottom: "14px" } }, [
+      metricCell("Total Usage", fmtNetBytes(total), String(summary.sessionCount || 0) + " sessions", "amethyst"),
+      metricCell("Est. 2h Movie", fmtNetBytes(summary.est2hMovieBytes || 0), String(summary.avgKbps || 0) + " kbps avg", "emerald"),
+      metricCell("Stream Share", String(summary.streamSharePct || 0) + "%", "Voice " + String(summary.voiceSharePct || 0) + "%", "amethyst"),
+      metricCell("TURN Share", String(summary.turnSharePct || 0) + "%", "Of voice bytes", (summary.turnSharePct || 0) > 25 ? "amber" : "emerald"),
+    ]);
+
+    const distCard = el("div", { className: "ep-net-dist-card" },
+      el("div", { className: "ep-net-dist-head" },
+        el("span", { text: "Traffic Breakdown (" + String(net.days || state.networkDays) + "d)" }),
+        el("span", { className: "num", text: "Avg duration " + fmtNetDur(summary.avgDurationSecs || 0) }),
+      ),
+      el("div", { className: "ep-net-dist-track" },
+        sRx > 0 ? el("div", { className: "ep-net-dist-seg is-stream-rx", style: { width: pct(sRx).toFixed(2) + "%" } }) : null,
+        sTx > 0 ? el("div", { className: "ep-net-dist-seg is-stream-tx", style: { width: pct(sTx).toFixed(2) + "%" } }) : null,
+        vDir > 0 ? el("div", { className: "ep-net-dist-seg is-voice-dir", style: { width: pct(vDir).toFixed(2) + "%" } }) : null,
+        vTurn > 0 ? el("div", { className: "ep-net-dist-seg is-voice-turn", style: { width: pct(vTurn).toFixed(2) + "%" } }) : null,
+      ),
+      el("div", { className: "ep-net-legend" },
+        el("span", { className: "ep-net-legend-item num" }, el("span", { className: "ep-net-dot", style: { background: "#8B5CF6" } }), "Stream ↓ " + fmtNetBytes(sRx)),
+        el("span", { className: "ep-net-legend-item num" }, el("span", { className: "ep-net-dot", style: { background: "#60A5FA" } }), "Stream ↑ " + fmtNetBytes(sTx)),
+        el("span", { className: "ep-net-legend-item num" }, el("span", { className: "ep-net-dot", style: { background: "#34D399" } }), "Voice Direct " + fmtNetBytes(vDir)),
+        el("span", { className: "ep-net-legend-item num" }, el("span", { className: "ep-net-dot", style: { background: "#FBBF24" } }), "Voice TURN " + fmtNetBytes(vTurn)),
+      ),
+    );
+
+    const roleSeg = renderSegmented(
+      "net-role",
+      [
+        { value: "all", label: "All" },
+        { value: "viewer", label: "Viewer" },
+        { value: "host", label: "Host" },
+        { value: "voice_only", label: "Voice" },
+      ],
+      state.networkRoleFilter,
+      (v) => {
+        state.networkRoleFilter = v;
+        void reloadNetworkUsage();
+      },
+      "ep-segmented-sm",
+    );
+
+    const daysSeg = renderSegmented(
+      "net-days",
+      [
+        { value: "7", label: "7d" },
+        { value: "14", label: "14d" },
+        { value: "30", label: "30d" },
+      ],
+      String(state.networkDays),
+      (v) => {
+        state.networkDays = Number(v) || 14;
+        void reloadNetworkUsage();
+      },
+      "ep-segmented-sm",
+    );
+
+    const filters = el("div", { className: "ep-net-filters" }, roleSeg, daysSeg);
+
+    const copyJson = (obj) => {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(JSON.stringify(obj, null, 2)).then(
+          () => showToast("Session JSON copied", "ok"),
+          () => showToast("Copy failed", "bad"),
+        );
+      }
+    };
+
+    const listWrap = sessions.length === 0
+      ? el("div", { className: "ep-empty-state" },
+          el("div", { className: "ep-empty-state-title", text: "No sessions recorded" }),
+          el("div", { className: "ep-empty-state-sub", text: "Sessions are logged silently when users leave a room" }),
+        )
+      : el("div", { className: "ep-grouped-list ep-bug-list" }, sessions.map((s) => {
+          const isExp = state.networkExpandedId === s.id;
+          const roleDot = s.role === "host" ? "#60A5FA" : s.role === "voice_only" ? "#34D399" : "#A78BFA";
+          const roleLabel = s.role === "host" ? "Host" : s.role === "voice_only" ? "Voice" : "Viewer";
+          const top = el("div", { className: "ep-bug-row-top" },
+            el("div", { style: { minWidth: 0, flex: 1 } },
+              el("div", { className: "ep-bug-meta-line" },
+                el("span", { className: "ep-bug-sev-dot", style: { background: roleDot } }),
+                el("span", { text: roleLabel + (s.streamMode ? " · " + s.streamMode : "") }),
+                s.usedTurn ? el("span", { style: { color: "#FBBF24", fontSize: "10.5px", fontWeight: "600" }, text: "TURN" }) : null,
+                el("span", { className: "num", style: { marginLeft: "auto" }, text: fmtRelTime(s.createdAtMs) }),
+              ),
+              el("div", { className: "ep-bug-title num", text: fmtNetBytes(s.totalBytes) + "  ·  " + fmtNetDur(s.durationSecs) + "  ·  ~" + fmtNetBytes(s.est2hMovieBytes) + "/2h" }),
+              el("div", {
+                className: "ep-bug-sub num",
+                text: (s.handle ? s.handle + " · " : "") + "v" + (s.appVersion || "?") + " · " + String(s.roomPeers || 1) + " peers · " + String(s.avgKbps || 0) + " kbps",
+              }),
+            ),
+          );
+
+          const detail = isExp ? el("div", {
+            className: "ep-bug-detail",
+            onClick: (e) => e.stopPropagation(),
+          },
+            el("div", { className: "ep-net-breakdown-grid" },
+              el("div", { className: "ep-net-breakdown-cell" },
+                el("div", { className: "ep-net-breakdown-label", text: "Stream ↓" }),
+                el("div", { className: "ep-net-breakdown-val num", text: fmtNetBytes(s.streamRxBytes) }),
+              ),
+              el("div", { className: "ep-net-breakdown-cell" },
+                el("div", { className: "ep-net-breakdown-label", text: "Stream ↑" }),
+                el("div", { className: "ep-net-breakdown-val num", text: fmtNetBytes(s.streamTxBytes) }),
+              ),
+              el("div", { className: "ep-net-breakdown-cell" },
+                el("div", { className: "ep-net-breakdown-label", text: "Voice Direct" }),
+                el("div", { className: "ep-net-breakdown-val num", text: fmtNetBytes((s.voiceDirectTxBytes || 0) + (s.voiceDirectRxBytes || 0)) }),
+              ),
+              el("div", { className: "ep-net-breakdown-cell" },
+                el("div", { className: "ep-net-breakdown-label", text: "Voice TURN" }),
+                el("div", { className: "ep-net-breakdown-val num", text: fmtNetBytes((s.voiceTurnTxBytes || 0) + (s.voiceTurnRxBytes || 0)) }),
+              ),
+            ),
+            el("div", { className: "ep-bug-detail-footer" },
+              el("span", {
+                className: "ep-bug-footer-meta num",
+                text: (s.codec ? s.codec + " · " : "") + (s.encoder ? s.encoder + " · " : "") + "ID " + String(s.id).slice(0, 8),
+              }),
+              el("div", { className: "ep-bug-actions-row" },
+                el("button", {
+                  type: "button",
+                  className: "ep-btn-glass ep-press",
+                  text: "Copy JSON",
+                  onClick: () => copyJson(s),
+                }),
+                (() => {
+                  const isConfirm = state.networkConfirmDeleteId === s.id;
+                  return el("button", {
+                    type: "button",
+                    className: "ep-btn-ghost-danger ep-press" + (isConfirm ? " is-confirm" : ""),
+                    text: isConfirm ? "Confirm?" : "Delete",
+                    onClick: async () => {
+                      if (!isConfirm) {
+                        state.networkConfirmDeleteId = s.id;
+                        render();
+                        return;
+                      }
+                      state.networkConfirmDeleteId = null;
+                      const res = await apiFetch("/admin/api/network-usage/" + encodeURIComponent(s.id), { method: "DELETE" });
+                      if (res.data?.ok) {
+                        showToast("Session deleted", "ok");
+                        await reloadNetworkUsage();
+                      } else {
+                        showToast(res.data?.error || "Delete failed", "bad");
+                        render();
+                      }
+                    },
+                  });
+                })(),
+              ),
+            ),
+          ) : null;
+
+          return el("div", {
+            className: "ep-grouped-row is-tap" + (isExp ? " is-expanded" : ""),
+            onClick: () => {
+              state.networkConfirmDeleteId = null;
+              state.networkExpandedId = isExp ? null : s.id;
+              render();
+            },
+          }, top, detail);
+        }));
+
+    const panel = el("div", { className: "ep-glass-well ep-panel" },
+      el("div", { className: "ep-bugs-head" },
+        el("h2", { className: "ep-panel-title", text: "Sessions" }),
+        el("button", {
+          type: "button",
+          className: "ep-bugs-export-pill ep-press",
+          text: "Refresh",
+          onClick: () => { void reloadNetworkUsage(); },
+        }),
+      ),
+      distCard,
+      filters,
+      listWrap,
+    );
+
+    return el("div", null, kpiRow, panel);
+  }
+
   function renderBugsTab() {
+    const subTabBar = el("div", { className: "ep-net-subtab-bar" },
+      renderSegmented(
+        "bugs-subtab",
+        [
+          { value: "issues", label: "Issues" },
+          { value: "bandwidth", label: "Bandwidth & Usage" },
+        ],
+        state.bugsSubTab,
+        (v) => {
+          state.bugsSubTab = v;
+          if (v === "bandwidth" && !state.networkUsageData) {
+            void reloadNetworkUsage();
+          }
+          render();
+        },
+        "ep-segmented-sm",
+      ),
+    );
+    if (state.bugsSubTab === "bandwidth") {
+      return el("div", { className: "anim-tab-in" }, subTabBar, renderBandwidthSubTab());
+    }
     const data = state.bugsData;
     if (!data) {
-      return el("div", { className: "ep-glass-well ep-panel" }, el("div", { className: "ep-empty-note", text: "Loading beta issues..." }));
+      return el("div", { className: "ep-glass-well ep-panel" }, subTabBar, el("div", { className: "ep-empty-note", text: "Loading beta issues..." }));
     }
     const allIssues = Array.isArray(data.issues) ? data.issues : [];
     const summary = data.summary || { open: 0, inProgress: 0, resolved: 0, userBugs: 0, withScreenshots: 0 };
@@ -6697,9 +7067,24 @@ export function renderAdminDashboardJs() {
               )
             : null;
 
+          const netUsage = ctxObj && ctxObj.networkUsage && typeof ctxObj.networkUsage === "object" ? ctxObj.networkUsage : null;
           const infoCol = el("div", { className: "ep-bug-info-col" },
             showDesc ? el("div", { className: "ep-bug-desc", text: descText }) : null,
             el("div", { className: "ep-bug-meta-chips" }, chips.map((c) => el("span", { className: "ep-bug-chip num", text: c }))),
+            netUsage
+              ? el("div", { className: "ep-bug-net-card" },
+                  el("div", { className: "ep-bug-net-head" },
+                    el("span", { text: "Session Network Usage" }),
+                    el("span", { className: "num", text: fmtNetBytes(netUsage.totalBytes || 0) + " · " + fmtNetDur(netUsage.durationSecs ?? netUsage.elapsedSecs ?? 0) }),
+                  ),
+                  el("div", { className: "ep-bug-net-stats num" },
+                    el("span", { text: "Stream ↓ " + fmtNetBytes(netUsage.streamRxBytes || 0) }),
+                    el("span", { text: "Stream ↑ " + fmtNetBytes(netUsage.streamTxBytes || 0) }),
+                    el("span", { text: "Voice Direct " + fmtNetBytes(netUsage.voiceDirectBytes ?? ((netUsage.voiceDirectTxBytes || 0) + (netUsage.voiceDirectRxBytes || 0))) }),
+                    el("span", { text: "Voice TURN " + fmtNetBytes(netUsage.voiceTurnBytes ?? ((netUsage.voiceTurnTxBytes || 0) + (netUsage.voiceTurnRxBytes || 0))) }),
+                  ),
+                )
+              : null,
             item.stackTrace
               ? el("div", { className: "ep-bug-section" },
                   el("div", { className: "ep-bug-section-head" },
@@ -6809,7 +7194,7 @@ export function renderAdminDashboardJs() {
 
     const issuesPanel = el("div", { className: "ep-glass-well ep-panel" }, bugsHead, filterWrap, listWrap);
 
-    return el("div", { className: "anim-tab-in" }, kpiRow, issuesPanel);
+    return el("div", { className: "anim-tab-in" }, subTabBar, kpiRow, issuesPanel);
   }
 
   function renderQuotaTab() {

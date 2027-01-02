@@ -415,5 +415,7 @@ export const ar = {
   "stream.autoNextSeamlessToast": "تم انتقال البث تلقائياً للحلقة التالية بسلاسة.",
   "stream.qualityPriority": "أولوية الجودة",
   "stream.qualityPriorityDesc": "يخزّن بفر أكبر للحفاظ على 480p+ أثناء الهبوط المؤقت.",
+  "stream.allowViewerQuality": "سماح للمشاهدين بتغيير الجودة",
+  "stream.allowViewerQualityDesc": "عند الإيقاف، يصلك إشعار للموافقة قبل تغيير الجودة.",
   "stream.dualTierActive": "بث مزدوج نشط · عزل المشاهد البطيء",
 } satisfies Record<TranslationKey, string>;

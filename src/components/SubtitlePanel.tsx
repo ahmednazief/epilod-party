@@ -880,7 +880,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
           )}
 
           {searchResult && searchResult.items.length > 0 && (
-            <div className="ep-menu-scroll max-h-48 overflow-y-auto overflow-x-hidden pe-1 space-y-1.5">
+            <div className="ep-menu-scroll max-h-48 overflow-y-auto overflow-x-hidden overscroll-y-contain pe-1 space-y-1.5">
               {searchResult.items.slice(0, 40).map((item) => {
                 const isDownloading = downloadingId === item.id;
                 const isExact = item.matchKind === "hash";
@@ -1006,7 +1006,7 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
                 : "No tracks yet — search online or add a file"}
           </div>
         ) : (
-          <div className="ep-menu-scroll max-h-32 overflow-y-auto overflow-x-hidden pe-1 space-y-1">
+          <div className="ep-menu-scroll max-h-44 overflow-y-auto overflow-x-hidden overscroll-y-contain pe-1 space-y-1">
             {subOptions.map((opt) => {
               const active = opt.value === currentSubVal;
               const t = opt.track!;
@@ -1127,22 +1127,28 @@ export const SubtitlePanel = memo(function SubtitlePanel() {
               <span>{isAr ? "مُشارك في الغرفة" : "Shared in Room"}</span>
               <span className="num text-white/40">{sharedSubtitles.length}</span>
             </div>
-            <div className="ep-menu-scroll max-h-36 overflow-y-auto overflow-x-hidden pe-1 space-y-1.5">
+            <div
+              className={`ep-menu-scroll ${
+                subOptions.length === 0 ? "max-h-60" : "max-h-48"
+              } overflow-y-auto overflow-x-hidden overscroll-y-contain pe-1 space-y-1.5`}
+            >
               {sharedSubtitles.map((item) => {
                 const isBusy = applyingSharedId === item.id;
+                const langCode = item.lang?.trim().toUpperCase();
+                const fromLabel = isAr
+                  ? `من ${maskPeerDisplayName(item.sender, hideParticipants, true)}`
+                  : `from ${maskPeerDisplayName(item.sender, hideParticipants, false)}`;
                 return (
                   <div
                     key={item.id}
-                    className="ep-menu-row flex items-center justify-between gap-2.5 px-2.5 py-2"
+                    className="rounded-xl px-2.5 py-2 transition-colors hover:bg-white/[0.055] flex items-center justify-between gap-2.5"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div dir="auto" className="text-[11.5px] font-medium text-primary/95 truncate rtl:text-right">
                         {item.fileName}
                       </div>
                       <div className="text-[10px] text-white/50 truncate">
-                        {isAr
-                          ? `من ${maskPeerDisplayName(item.sender, hideParticipants, true)}`
-                          : `from ${maskPeerDisplayName(item.sender, hideParticipants, false)}`}
+                        {langCode ? `${langCode} · ${fromLabel}` : fromLabel}
                       </div>
                     </div>
                     <button

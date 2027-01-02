@@ -5,7 +5,7 @@ import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { joinRecentRoomSafely } from "../../lib/roomJoinHelper";
 import { useAppStore } from "../../store/useAppStore";
 import { switchLocaleWithTransition, useI18n } from "../../i18n";
-import { useFriendsStore } from "../../store/useFriendsStore";
+import { compareFriendNames, useFriendsStore } from "../../store/useFriendsStore";
 import { usePlaylistStore } from "../../store/usePlaylistStore";
 import { useRecentRoomsStore, type RecentRoomEntry } from "../../store/useRecentRoomsStore";
 import {
@@ -66,6 +66,7 @@ export function QuickSwitcherModal({
   const { dir, locale, t } = useI18n();
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const friends = useFriendsStore((s) => s.friends);
+  const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const openDrawer = useFriendsStore((s) => s.openDrawer);
   const requestOpenSquads = useFriendsStore((s) => s.requestOpenSquads);
   const recentRooms = useRecentRoomsStore((s) => s.rooms);
@@ -90,9 +91,15 @@ export function QuickSwitcherModal({
 
     if (!hideParticipants) {
       const sortedFriends = [...friends].sort((a, b) => {
-        if (a.unreadCount !== b.unreadCount) return b.unreadCount - a.unreadCount;
+        const aUnread = a.unreadCount > 0;
+        const bUnread = b.unreadCount > 0;
+        if (aUnread !== bUnread) return aUnread ? -1 : 1;
         if (a.online !== b.online) return a.online ? -1 : 1;
-        return (b.lastMessageAt || 0) - (a.lastMessageAt || 0);
+        const aName = friendPrefsByPeer[a.watcherId]?.nickname?.trim() || a.username;
+        const bName = friendPrefsByPeer[b.watcherId]?.nickname?.trim() || b.username;
+        const nameCmp = compareFriendNames(aName, bName, locale);
+        if (nameCmp !== 0) return nameCmp;
+        return a.watcherId.localeCompare(b.watcherId);
       });
       for (const f of sortedFriends) {
         if (q && !f.username.toLowerCase().includes(q)) continue;

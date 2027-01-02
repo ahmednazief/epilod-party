@@ -983,6 +983,21 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn stream_set_allow_viewer_quality(
+        state: State<'_, AppState>,
+        enabled: bool,
+    ) -> Result<(), String> {
+        check_rate(
+            &state,
+            "p2p_stream_allow_viewer_quality",
+            24,
+            Duration::from_secs(10),
+        )?;
+        state.stream_host.set_allow_viewer_quality_control(enabled);
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn stream_get_swarm_stats(
         state: State<'_, AppState>,
     ) -> Result<crate::stream_host::StreamSwarmStatsDto, String> {
@@ -3555,6 +3570,19 @@ mod windows_app {
     }
 
     #[tauri::command]
+    async fn get_session_network_usage(
+        state: State<'_, AppState>,
+    ) -> Result<crate::p2p::NetworkUsageSnapshotDto, String> {
+        Ok(state.voice.network_usage_snapshot())
+    }
+
+    #[tauri::command]
+    async fn reset_session_network_usage(state: State<'_, AppState>) -> Result<(), String> {
+        state.voice.reset_network_usage();
+        Ok(())
+    }
+
+    #[tauri::command]
     async fn voice_start_calibration(
         app: AppHandle,
         state: State<'_, AppState>,
@@ -4919,8 +4947,11 @@ mod windows_app {
                 stream_request_from_host,
                 stream_set_data_mode,
                 stream_set_quality_priority,
+                stream_set_allow_viewer_quality,
                 stream_get_swarm_stats,
                 stream_probe_upload,
+                get_session_network_usage,
+                reset_session_network_usage,
                 mpv_set_stream_shaders,
                 mpv_set_stream_cinema_restore,
                 mpv_set_hwdec,

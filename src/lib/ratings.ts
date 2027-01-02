@@ -316,6 +316,51 @@ export function buildEpisodeRatingId(
   return `${slug || "media"}_${hex}`.slice(0, 48);
 }
 
+export function resolveEffectiveRatingMedia(params: {
+  streamRole: "idle" | "host" | "viewer";
+  activeStream: {
+    hostUsername?: string | null;
+    mediaName?: string | null;
+    durationSecs?: number | null;
+  } | null;
+  selectedFileName: string | null;
+  durationSecs: number;
+  participants?: ReadonlyArray<{
+    username: string;
+    fileName?: string | null;
+    fileDuration?: number | null;
+  }>;
+}): { fileName: string | null; durationSecs: number } {
+  if (params.streamRole === "viewer") {
+    const hostLower = params.activeStream?.hostUsername?.trim().toLowerCase() ?? "";
+    const hostPeer = hostLower
+      ? params.participants?.find((p) => p.username.trim().toLowerCase() === hostLower)
+      : undefined;
+    const fileName =
+      params.activeStream?.mediaName?.trim() ||
+      hostPeer?.fileName?.trim() ||
+      params.selectedFileName?.trim() ||
+      null;
+    const candidates = [
+      params.activeStream?.durationSecs,
+      hostPeer?.fileDuration,
+      params.durationSecs,
+    ];
+    let durationSecs = 0;
+    for (const c of candidates) {
+      if (typeof c === "number" && Number.isFinite(c) && c > 0) {
+        durationSecs = c;
+        break;
+      }
+    }
+    return { fileName, durationSecs };
+  }
+  return {
+    fileName: params.selectedFileName,
+    durationSecs: params.durationSecs,
+  };
+}
+
 /**
  * Builds a deterministic, ASCII-safe key (<= 48 chars) from the media filename
  * and rounded duration so peers watching the same episode/movie share a key.

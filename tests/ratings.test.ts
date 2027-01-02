@@ -601,3 +601,122 @@ test("Ratings toggle-to-cancel: clearing local and peer votes cleans votesByKey,
   assert.equal(useRatingStore.getState().votesByKey[key], undefined);
   assert.equal(useRatingStore.getState().partyByMediaId[mediaId], undefined);
 });
+
+test("Stream viewer rating sync: resolveEffectiveRatingMedia fallback, top-level menu placement, and auto-close guard", async () => {
+  installMockLocalStorage();
+  const { ratings } = await loadRatingModules();
+
+  // 1. Viewer with activeStream metadata prefers activeStream
+  assert.deepEqual(
+    ratings.resolveEffectiveRatingMedia({
+      streamRole: "viewer",
+      activeStream: {
+        hostUsername: "Ahmed",
+        mediaName: "Inception.1080p.mkv",
+        durationSecs: 8880,
+      },
+      selectedFileName: null,
+      durationSecs: 120,
+      participants: [{ username: "Ahmed", fileName: "Other.mkv", fileDuration: 1000 }],
+    }),
+    { fileName: "Inception.1080p.mkv", durationSecs: 8880 },
+  );
+
+  // 2. Viewer falls back to host participant fileName/fileDuration when activeStream lacks them
+  assert.deepEqual(
+    ratings.resolveEffectiveRatingMedia({
+      streamRole: "viewer",
+      activeStream: {
+        hostUsername: "Ahmed",
+        mediaName: "",
+        durationSecs: null,
+      },
+      selectedFileName: null,
+      durationSecs: 0,
+      participants: [{ username: "ahmed", fileName: "Interstellar.mkv", fileDuration: 10140 }],
+    }),
+    { fileName: "Interstellar.mkv", durationSecs: 10140 },
+  );
+
+  // 3. Host / idle uses local file directly
+  assert.deepEqual(
+    ratings.resolveEffectiveRatingMedia({
+      streamRole: "host",
+      activeStream: { hostUsername: "Ahmed", mediaName: "Stream.mkv", durationSecs: 500 },
+      selectedFileName: "Local.mkv",
+      durationSecs: 5400,
+    }),
+    { fileName: "Local.mkv", durationSecs: 5400 },
+  );
+
+  // 4. Source invariants
+  const watchRoom = fs.readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8");
+  const ratingOverlay = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/RatingOverlay.tsx"),
+    "utf8",
+  );
+
+  const partyToolsStart = watchRoom.indexOf("const partySubmenuTools: ContextMenuEntry[]");
+  const partyToolsEnd = watchRoom.indexOf("const contextMenuEntries: ContextMenuEntry[]");
+  assert.ok(partyToolsStart > 0 && partyToolsEnd > partyToolsStart);
+  assert.equal(
+    watchRoom.slice(partyToolsStart, partyToolsEnd).includes("rateCurrentWatchEntry"),
+    false,
+    "rateCurrentWatchEntry must not be buried inside partySubmenuTools",
+  );
+  assert.match(
+    watchRoom,
+    /children:\s*subtitleSubmenuEntries,\s*\},\s*\.\.\.\(rateCurrentWatchEntry \? \[rateCurrentWatchEntry\] : \[\]\),\s*\{\s*type:\s*"divider",\s*id:\s*"div-media-party"/,
+  );
+  assert.match(watchRoom, /onSyncRatingVote\([\s\S]*?isStreamHost/);
+  assert.match(ratingOverlay, /!inOutroWindow && myScore === null && !myHearted && !hasAnyVotes/);
+  assert.match(ratingOverlay, /isStreamHost \? 4 \* 60 \* 60_000 : 10 \* 60_000/);
+});
+
+test("Stream viewer full parity: sticky post-stream rating open, post-stream vote broadcast, title card, header, Discord RPC, Watch Together, and Friends presence", async () => {
+  installMockLocalStorage();
+  const { ratings, useRatingStore } = await loadRatingModules();
+
+  const fileName = "Dune.Part.Two.2024.1080p.mkv";
+  const key = ratings.buildRatingKey(fileName, 9960)!;
+
+  // 1. openForKey with stickyAfterEnd sets manualOpen=true
+  useRatingStore.getState().resetSession();
+  useRatingStore.getState().openForKey(key, "Dune Part Two", fileName, 9960, false);
+  assert.equal(useRatingStore.getState().open, true);
+  assert.equal(useRatingStore.getState().manualOpen, false);
+
+  // Upgrading an already-open bar to stickyAfterEnd promotes manualOpen=true
+  useRatingStore.getState().openForKey(key, "Dune Part Two", fileName, 9960, true);
+  assert.equal(useRatingStore.getState().open, true);
+  assert.equal(useRatingStore.getState().manualOpen, true);
+
+  // Respects Esc dismissal even when stickyAfterEnd=true
+  useRatingStore.getState().close(true);
+  useRatingStore.getState().openForKey(key, "Dune Part Two", fileName, 9960, true);
+  assert.equal(useRatingStore.getState().open, false);
+
+  // Fresh open with stickyAfterEnd=true sets manualOpen=true
+  const key2 = ratings.buildRatingKey("Arrival.2016.1080p.mkv", 6960)!;
+  useRatingStore.getState().openForKey(key2, "Arrival", "Arrival.2016.1080p.mkv", 6960, true);
+  assert.equal(useRatingStore.getState().open, true);
+  assert.equal(useRatingStore.getState().manualOpen, true);
+
+  // 2. Source invariants across WatchRoom, RatingOverlay, and App
+  const watchRoom = fs.readFileSync(path.join(REPO_ROOT, "src/components/WatchRoom.tsx"), "utf8");
+  const ratingOverlay = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/RatingOverlay.tsx"),
+    "utf8",
+  );
+  const appSrc = fs.readFileSync(path.join(REPO_ROOT, "src/App.tsx"), "utf8");
+
+  assert.match(ratingOverlay, /syncStatus\.state === "connected" && \(!currentKey \|\| activeKey === currentKey\)/);
+  assert.match(watchRoom, /shouldKeepOrOpenPostStreamRating/);
+  assert.match(watchRoom, /openForKey\(leaveKey, displayTitle, leaveMedia\.fileName, leaveMedia\.durationSecs, true\)/);
+  assert.match(watchRoom, /effectiveHeaderFileName/);
+  assert.match(watchRoom, /headerEpisodeBadge/);
+  assert.match(watchRoom, /showEpisodeTitleCard\(activeStream\.mediaName\)/);
+  assert.match(watchRoom, /const rpcMedia = resolveEffectiveRatingMedia\(/);
+  assert.match(watchRoom, /const \{ fileName: effWatchName \} = resolveEffectiveRatingMedia\(/);
+  assert.match(appSrc, /const effectivePresenceFileName =/);
+});

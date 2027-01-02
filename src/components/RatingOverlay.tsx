@@ -19,6 +19,7 @@ import {
   formatRatingScore,
   getRatingLabel,
   getRatingScorePalette,
+  resolveEffectiveRatingMedia,
   syncSendOutroHint,
   syncSendRatingVote,
 } from "../lib/ratings";
@@ -121,6 +122,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     peerSig: string;
     streamSessionId: string;
     txSig: string;
+    inOutroWindow: boolean;
   } | null>(null);
   const devPreviewSeededRef = useRef(false);
 
@@ -147,14 +149,17 @@ export const RatingOverlay = memo(function RatingOverlay({
     [localUsernameRaw, syncStatus],
   );
 
-  const effectiveFileName =
-    streamRole === "viewer"
-      ? (activeStream?.mediaName ?? selectedFileName)
-      : selectedFileName;
-  const effectiveDurationSecs =
-    streamRole === "viewer" && (activeStream?.durationSecs ?? 0) > 0
-      ? (activeStream?.durationSecs ?? 0)
-      : durationSecs;
+  const { fileName: effectiveFileName, durationSecs: effectiveDurationSecs } = useMemo(
+    () =>
+      resolveEffectiveRatingMedia({
+        streamRole,
+        activeStream,
+        selectedFileName,
+        durationSecs,
+        participants,
+      }),
+    [activeStream, durationSecs, participants, selectedFileName, streamRole],
+  );
 
   const currentKey = useMemo(
     () => buildRatingKey(effectiveFileName, effectiveDurationSecs),
@@ -181,12 +186,13 @@ export const RatingOverlay = memo(function RatingOverlay({
     if (dismissedKeys[latestRoomOutro.key] || myScoreByKey[latestRoomOutro.key] != null) {
       return null;
     }
-    if (Date.now() - latestRoomOutro.updatedAt > 10 * 60_000) return null;
     const senderLower = latestRoomOutro.from.trim().toLowerCase();
     const isStreamHost =
       streamRole === "viewer" &&
       Boolean(activeStream?.hostUsername) &&
       activeStream!.hostUsername.trim().toLowerCase() === senderLower;
+    const maxHintAgeMs = isStreamHost ? 4 * 60 * 60_000 : 10 * 60_000;
+    if (Date.now() - latestRoomOutro.updatedAt > maxHintAgeMs) return null;
     const isMatchingPeer = participants.some(
       (p) =>
         p.username.trim().toLowerCase() === senderLower &&
@@ -326,7 +332,8 @@ export const RatingOverlay = memo(function RatingOverlay({
       prev.confirmed === localWindow.confirmed &&
       prev.peerSig === participantsMediaSig &&
       prev.streamSessionId === streamSessionId &&
-      prev.txSig === txSig
+      prev.txSig === txSig &&
+      prev.inOutroWindow === inOutroWindow
     ) {
       return;
     }
@@ -337,6 +344,7 @@ export const RatingOverlay = memo(function RatingOverlay({
       peerSig: participantsMediaSig,
       streamSessionId,
       txSig,
+      inOutroWindow,
     };
     void syncSendOutroHint(currentKey, roomOutroStart, roomOutroEnd).catch(() => undefined);
   }, [
@@ -371,6 +379,7 @@ export const RatingOverlay = memo(function RatingOverlay({
   const myScore = activeKey ? myScoreByKey[activeKey] ?? null : null;
   const myHearted = activeKey ? Boolean(myHeartByKey[activeKey]) : false;
   const summary = useMemo(() => computeRatingSummary(votes), [votes]);
+  const hasAnyVotes = Object.keys(votes).length > 0;
 
   useEffect(() => {
     if (activeKey !== lastKey) {
@@ -393,10 +402,10 @@ export const RatingOverlay = memo(function RatingOverlay({
       close(false);
       return;
     }
-    if (!inOutroWindow && myScore === null && !myHearted) {
+    if (!inOutroWindow && myScore === null && !myHearted && !hasAnyVotes) {
       close(false);
     }
-  }, [activeKey, close, currentKey, inOutroWindow, manualOpen, myHearted, myScore, open]);
+  }, [activeKey, close, currentKey, hasAnyVotes, inOutroWindow, manualOpen, myHearted, myScore, open]);
 
   const [heartPopSeq, setHeartPopSeq] = useState(0);
 
@@ -445,7 +454,7 @@ export const RatingOverlay = memo(function RatingOverlay({
         displayTitle,
         effectiveDurationSecs,
       );
-      if (syncStatus.state === "connected" && activeKey === currentKey) {
+      if (syncStatus.state === "connected" && (!currentKey || activeKey === currentKey)) {
         void syncSendRatingVote(activeKey, score, localAvatarId, nextHearted).catch(
           () => undefined,
         );
@@ -501,7 +510,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     !manualOpen &&
     myScore === null &&
     !myHearted &&
-    summary.totalVotes === 0;
+    !hasAnyVotes;
 
   useEffect(() => {
     if (!open || !activeKey || modalOrMiniBlocked || barCollapsed || compactFallbackMode) return;
@@ -588,7 +597,8 @@ export const RatingOverlay = memo(function RatingOverlay({
     if (
       import.meta.env.DEV &&
       typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("previewRatingBar") === "1"
+      new URLSearchParams(window.location.search).get("previewRatingBar") === "1" &&
+      new URLSearchParams(window.location.search).get("autoCollapse") !== "1"
     ) {
       return;
     }
@@ -617,6 +627,13 @@ export const RatingOverlay = memo(function RatingOverlay({
 
   // Sliding liquid-glass droplet & hover hint state
   const barRef = useRef<HTMLDivElement | null>(null);
+  const barSlotRef = useRef<HTMLDivElement | null>(null);
+  const barSlotInnerRef = useRef<HTMLDivElement | null>(null);
+  const prevBarStateRef = useRef<{ containerVisible: boolean; barVisible: boolean }>({
+    containerVisible: false,
+    barVisible: false,
+  });
+  const barSlotTimerRef = useRef<number | null>(null);
   const trayRef = useRef<HTMLDivElement | null>(null);
   const heartBtnRef = useRef<HTMLButtonElement | null>(null);
   const btnRefs = useRef<Record<number, HTMLButtonElement | null>>({});
@@ -663,7 +680,73 @@ export const RatingOverlay = memo(function RatingOverlay({
     }
   }, [activeKey, localAvatarId, myHearted, myScore, open, participantCount, syncStatus.state]);
 
-  const barPresence = useAnimatedPresence(barVisible, 240);
+  const barPresence = useAnimatedPresence(barVisible, containerVisible ? 400 : 240);
+
+  useEffect(() => {
+    return () => {
+      if (barSlotTimerRef.current !== null) {
+        window.clearTimeout(barSlotTimerRef.current);
+        barSlotTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const prev = prevBarStateRef.current;
+    prevBarStateRef.current = { containerVisible, barVisible };
+
+    if (barSlotTimerRef.current !== null) {
+      window.clearTimeout(barSlotTimerRef.current);
+      barSlotTimerRef.current = null;
+    }
+
+    const slot = barSlotRef.current;
+    const inner = barSlotInnerRef.current;
+    if (!slot || !inner) return;
+
+    if (prefersReducedMotion()) {
+      slot.style.transition = "";
+      slot.style.height = "";
+      return;
+    }
+
+    if (prev.containerVisible && containerVisible && prev.barVisible && !barVisible) {
+      const currentH = slot.getBoundingClientRect().height || inner.offsetHeight;
+      slot.style.transition = "none";
+      slot.style.height = `${currentH}px`;
+      void slot.offsetHeight;
+      slot.style.transition = "height 340ms cubic-bezier(0.32, 0.72, 0, 1) 40ms";
+      slot.style.height = "0px";
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("ep:glass-layout"));
+      }
+    } else if (prev.containerVisible && containerVisible && !prev.barVisible && barVisible) {
+      const startH = slot.style.height !== "" ? slot.getBoundingClientRect().height : 0;
+      const targetH = inner.offsetHeight;
+      slot.style.transition = "none";
+      slot.style.height = `${startH}px`;
+      void slot.offsetHeight;
+      slot.style.transition = "height 360ms cubic-bezier(0.22, 1.04, 0.36, 1)";
+      slot.style.height = `${targetH}px`;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("ep:glass-layout"));
+      }
+      barSlotTimerRef.current = window.setTimeout(() => {
+        barSlotTimerRef.current = null;
+        if (barSlotRef.current) {
+          barSlotRef.current.style.transition = "";
+          barSlotRef.current.style.height = "";
+        }
+      }, 380);
+    } else if (!prev.containerVisible && containerVisible && barVisible) {
+      slot.style.transition = "";
+      slot.style.height = "";
+    } else if (!containerVisible && slot.style.height !== "") {
+      const frozenH = slot.getBoundingClientRect().height;
+      slot.style.transition = "none";
+      slot.style.height = `${frozenH}px`;
+    }
+  }, [barVisible, containerVisible, barPresence.mounted]);
 
   useEffect(() => {
     if (!barVisible) {
@@ -777,6 +860,7 @@ export const RatingOverlay = memo(function RatingOverlay({
     containerPresence.exiting,
     barPresence.mounted,
     barPresence.exiting,
+    barCollapsed,
     compactFallbackMode,
     summary.totalVotes,
   ]);
@@ -895,13 +979,24 @@ export const RatingOverlay = memo(function RatingOverlay({
       ref={rootRef}
       className={
         inline
-          ? "relative z-10 pointer-events-none flex flex-col items-center gap-1.5 w-full"
-          : `absolute inset-x-0 z-40 pointer-events-none flex flex-col items-center gap-1.5 px-4 transition-[top] duration-300 ${
+          ? "relative z-10 pointer-events-none flex flex-col items-center w-full"
+          : `absolute inset-x-0 z-40 pointer-events-none flex flex-col items-center px-4 transition-[top] duration-300 ${
               belowTitleBar ? "top-14" : "top-10"
             }`
       }
     >
-      {barPresence.mounted && isManualDifferentEpisode && (
+      {barPresence.mounted && (
+        <div
+          ref={barSlotRef}
+          className={`ep-rating-bar-slot w-full flex flex-col items-center shrink-0 ${
+            barPresence.exiting ? "pointer-events-none" : ""
+          }`}
+        >
+          <div
+            ref={barSlotInnerRef}
+            className={`w-full flex flex-col items-center gap-1.5 ${hasVoters ? "pb-1.5" : ""}`}
+          >
+      {isManualDifferentEpisode && (
         <div
           aria-hidden="true"
           className={`pointer-events-none ${
@@ -917,7 +1012,7 @@ export const RatingOverlay = memo(function RatingOverlay({
           </div>
         </div>
       )}
-      {barPresence.mounted && compactFallbackMode && (
+      {compactFallbackMode && (
         <div
           dir={dir}
           data-glass-region="true"
@@ -954,7 +1049,7 @@ export const RatingOverlay = memo(function RatingOverlay({
           </GlassHoverTip>
         </div>
       )}
-      {barPresence.mounted && !compactFallbackMode && (
+      {!compactFallbackMode && (
         <div
           ref={barRef}
           dir={dir}
@@ -1288,6 +1383,9 @@ export const RatingOverlay = memo(function RatingOverlay({
           </GlassHoverTip>
         </div>
       )}
+          </div>
+        </div>
+      )}
 
       {/* Bouncing named voter pills (linger smoothly after the score bar hides) */}
       {hasVoters && (
@@ -1314,7 +1412,7 @@ export const RatingOverlay = memo(function RatingOverlay({
                 setBarCollapsed(false);
               }
             }}
-            className={`flex flex-wrap items-center justify-center gap-1 transition-all duration-300 ${
+            className={`flex flex-wrap items-center justify-center gap-1 transition-[transform,filter] duration-200 ease-out ${
               containerPresence.exiting ? "ep-rating-overlay-out pointer-events-none" : ""
             } ${barCollapsed ? "cursor-pointer hover:brightness-115 hover:scale-[1.02]" : ""}`}
           >

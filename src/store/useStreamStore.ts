@@ -51,6 +51,25 @@ export const STREAM_REQUEST_COOLDOWN_MS = 30_000;
 export const STREAM_REQUEST_AUTO_DISMISS_MS = 20_000;
 export const STREAM_REQUEST_SNOOZE_MS = 180_000;
 export const STREAM_REQUEST_CHIME_THROTTLE_MS = 45_000;
+export const ALLOW_VIEWER_QUALITY_KEY = "ep.stream.allowViewerQuality.v1";
+
+function loadAllowViewerQualityPref(): boolean {
+  try {
+    if (typeof localStorage === "undefined") return false;
+    return localStorage.getItem(ALLOW_VIEWER_QUALITY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function saveAllowViewerQualityPref(enabled: boolean): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(ALLOW_VIEWER_QUALITY_KEY, enabled ? "1" : "0");
+  } catch {
+    // ignore storage failures
+  }
+}
 
 interface StreamState {
   role: StreamRole;
@@ -59,6 +78,7 @@ interface StreamState {
   dataMode: StreamDataMode;
   dataSaver: boolean;
   qualityPriority: boolean;
+  allowViewerQualityControl: boolean;
   swarmStats: StreamSwarmStats | null;
   natBlocked: boolean;
   failoverNotice: string | null;
@@ -84,6 +104,7 @@ interface StreamState {
   setDataMode: (mode: StreamDataMode) => void;
   setDataSaver: (enabled: boolean) => void;
   setQualityPriority: (enabled: boolean) => void;
+  setAllowViewerQualityControl: (enabled: boolean) => void;
   setSwarmStats: (stats: StreamSwarmStats | null) => void;
   setNatBlocked: (blocked: boolean) => void;
   setFailoverNotice: (notice: string | null) => void;
@@ -104,6 +125,7 @@ interface StreamState {
   setShaderAnime4k: (enabled: boolean) => void;
   setAudioOnlyEmergency: (enabled: boolean) => void;
   setHwdecFallbackActive: (active: boolean) => void;
+  leaveViewer: () => void;
   reset: () => void;
 }
 
@@ -114,6 +136,7 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   dataMode: "balanced",
   dataSaver: false,
   qualityPriority: false,
+  allowViewerQualityControl: loadAllowViewerQualityPref(),
   swarmStats: null,
   natBlocked: false,
   failoverNotice: null,
@@ -144,6 +167,10 @@ export const useStreamStore = create<StreamState>((set, get) => ({
       dataMode: dataSaver ? "saver" : s.dataMode === "saver" ? "balanced" : s.dataMode,
     })),
   setQualityPriority: (qualityPriority) => set({ qualityPriority }),
+  setAllowViewerQualityControl: (allowViewerQualityControl) => {
+    saveAllowViewerQualityPref(allowViewerQualityControl);
+    set({ allowViewerQualityControl });
+  },
   setSwarmStats: (swarmStats) =>
     set((s) => {
       const prev = s.swarmStats;
@@ -246,6 +273,19 @@ export const useStreamStore = create<StreamState>((set, get) => ({
   setShaderAnime4k: (shaderAnime4k) => set({ shaderAnime4k }),
   setAudioOnlyEmergency: (audioOnlyEmergency) => set({ audioOnlyEmergency }),
   setHwdecFallbackActive: (hwdecFallbackActive) => set({ hwdecFallbackActive }),
+  leaveViewer: () =>
+    set({
+      role: "idle",
+      swarmStats: null,
+      failoverNotice: null,
+      bufferedAheadMs: 0,
+      bigSeekPendingSecs: null,
+      autoJoinRequestedAtMs: null,
+      isBufferingOverlay: false,
+      audioOnlyEmergency: false,
+      hwdecFallbackActive: false,
+      shaderCasUserOverride: false,
+    }),
   reset: () =>
     set({
       role: "idle",

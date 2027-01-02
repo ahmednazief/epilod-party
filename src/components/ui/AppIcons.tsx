@@ -715,17 +715,17 @@ export function AppShuffleIcon({ size = 13, className = "" }: AppIconProps) {
       <path
         d="M4 7.5H7.8C9.3 7.5 10.7 8.2 11.5 9.5L13.5 12.8C14.3 14.1 15.7 14.8 17.2 14.8H19.5"
         stroke="currentColor"
-        strokeWidth="1.7"
+        strokeWidth="1.95"
         strokeLinecap="round"
       />
       <path
         d="M4 16.5H7.8C9.3 16.5 10.7 15.8 11.5 14.5L13.5 11.2C14.3 9.9 15.7 9.2 17.2 9.2H19.5"
         stroke="#C4B5FD"
-        strokeWidth="1.7"
+        strokeWidth="1.95"
         strokeLinecap="round"
       />
-      <path d="M17.2 6.8L19.8 9.2L17.2 11.6" stroke="#C4B5FD" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-      <path d="M17.2 12.4L19.8 14.8L17.2 17.2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M17.2 6.8L19.8 9.2L17.2 11.6" stroke="#C4B5FD" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M17.2 12.4L19.8 14.8L17.2 17.2" stroke="currentColor" strokeWidth="1.95" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -939,7 +939,7 @@ export function AppCustomCharsIcon({ size = 13, className = "" }: AppIconProps) 
         fill="#A78BFA"
         fillOpacity="0.14"
         stroke="currentColor"
-        strokeWidth="1.45"
+        strokeWidth="1.65"
         opacity="0.55"
       />
       {/* Front portrait card */}
@@ -951,7 +951,7 @@ export function AppCustomCharsIcon({ size = 13, className = "" }: AppIconProps) 
         rx="3.6"
         fill="#1E1833"
         stroke="currentColor"
-        strokeWidth="1.65"
+        strokeWidth="1.85"
       />
       {/* Inner portrait silhouette */}
       <circle cx="10.6" cy="11.6" r="2.3" fill="#DDD6FE" />
@@ -2074,23 +2074,43 @@ export function AppPinIcon({
 }: AppIconProps & { pinned?: boolean }) {
   const uid = useId().replace(/:/g, "");
   const gradId = `ep-pin-${uid}`;
+  const sheenId = `ep-pin-s-${uid}`;
 
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" shapeRendering="geometricPrecision" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id={gradId} x1="6" y1="3" x2="18" y2="17" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor={pinned ? "#DDD6FE" : "#FFFFFF"} />
-          <stop offset="100%" stopColor={pinned ? "#8B5CF6" : "#CBD5E1"} />
+        <linearGradient id={gradId} x1="6" y1="3" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor={pinned ? "#F5F3FF" : "#FFFFFF"} stopOpacity={pinned ? "0.95" : "0.78"} />
+          <stop offset="52%" stopColor={pinned ? "#A78BFA" : "#CBD5E1"} stopOpacity={pinned ? "0.62" : "0.34"} />
+          <stop offset="100%" stopColor={pinned ? "#7C3AED" : "#94A3B8"} stopOpacity={pinned ? "0.52" : "0.18"} />
+        </linearGradient>
+        <linearGradient id={sheenId} x1="11" y1="4.5" x2="18" y2="11" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.92" />
+          <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
+      {/* Tapered crystal needle */}
       <path
-        d="M14.8 4.2L19.8 9.2L18.1 10.9L16.8 9.9L13.4 13.3L14.2 16.4L12.7 17.9L9.4 14.6L4.6 19.4M9.4 14.6L6.1 11.3L7.6 9.8L10.7 10.6L14.1 7.2L13.1 5.9L14.8 4.2Z"
-        fill={pinned ? `url(#${gradId})` : "currentColor"}
-        fillOpacity={pinned ? "0.34" : "0.08"}
-        stroke={pinned ? `url(#${gradId})` : "currentColor"}
-        strokeWidth="1.7"
+        d="M9.6 14.4L4.7 19.3"
+        stroke={pinned ? "#DDD6FE" : "currentColor"}
+        strokeWidth="1.9"
         strokeLinecap="round"
+        opacity={pinned ? 1 : 0.85}
+      />
+      {/* Sculpted rounded Liquid Glass tack head + waist */}
+      <path
+        d="M14.6 4.1C15.1 3.6 15.9 3.6 16.4 4.1L19.9 7.6C20.4 8.1 20.4 8.9 19.9 9.4L18.4 10.9C17.9 11.4 17.2 11.5 16.6 11.2L13.7 14.1C14.1 15 13.9 16.1 13.2 16.8L12.5 17.5C12.1 17.9 11.4 17.9 11 17.5L6.5 13C6.1 12.6 6.1 11.9 6.5 11.5L7.2 10.8C7.9 10.1 9 9.9 9.9 10.3L12.8 7.4C12.5 6.8 12.6 6.1 13.1 5.6L14.6 4.1Z"
+        fill={`url(#${gradId})`}
+        stroke={pinned ? "#EDE9FE" : "currentColor"}
+        strokeWidth="1.45"
         strokeLinejoin="round"
+      />
+      {/* Top specular glass glint */}
+      <path
+        d="M15.1 5.5L18.4 8.8"
+        stroke={`url(#${sheenId})`}
+        strokeWidth="1.2"
+        strokeLinecap="round"
       />
     </svg>
   );
@@ -2807,21 +2827,46 @@ export function AppTrashIcon({ size = 14, className = "" }: AppIconProps) {
  * Custom crystal hand-wave / door-knock glyph for "Ask to join".
  */
 export function AppHandWaveKnockIcon({ size = 14, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-wave-${uid}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" shapeRendering="geometricPrecision" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="5" y1="4" x2="18" y2="20" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.46" />
+          <stop offset="55%" stopColor="#DDD6FE" stopOpacity="0.28" />
+          <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.16" />
+        </linearGradient>
+      </defs>
+      {/* Sculpted frosted-crystal hand */}
       <path
-        d="M7.5 13V7.2C7.5 6.37 8.17 5.7 9 5.7C9.83 5.7 10.5 6.37 10.5 7.2V11.2M10.5 10.5V5C10.5 4.17 11.17 3.5 12 3.5C12.83 3.5 13.5 4.17 13.5 5V10.5M13.5 10.5V6.2C13.5 5.37 14.17 4.7 15 4.7C15.83 4.7 16.5 5.37 16.5 6.2V13.8C16.5 17.22 13.72 20 10.3 20H10C7.5 20 5.45 18.2 5.06 15.8L4.6 13.1C4.47 12.3 5.05 11.55 5.86 11.48C6.69 11.4 7.5 12.06 7.5 13Z"
-        fill="currentColor"
-        fillOpacity="0.16"
+        d="M7.8 13.1V7.6C7.8 6.72 8.48 6 9.32 6C10.16 6 10.84 6.72 10.84 7.6V10.9V5.2C10.84 4.32 11.5 3.6 12.32 3.6C13.14 3.6 13.8 4.32 13.8 5.2V10.8V6.5C13.8 5.65 14.46 4.95 15.26 4.95C16.06 4.95 16.72 5.65 16.72 6.5V13.9C16.72 17.35 13.95 20.1 10.52 20.1H10.18C7.72 20.1 5.62 18.32 5.18 15.92L4.65 13.1C4.48 12.22 5.08 11.4 5.95 11.32C6.88 11.24 7.8 11.98 7.8 13.1Z"
+        fill={`url(#${gradId})`}
         stroke="currentColor"
-        strokeWidth="1.75"
+        strokeWidth="1.5"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      {/* Inner specular glass highlight curve */}
       <path
-        d="M19.5 6.2C20.25 7.2 20.6 8.35 20.6 9.5"
-        stroke="currentColor"
-        strokeWidth="1.75"
+        d="M8.6 16.2C9.2 17.5 10.4 18.2 11.9 18.1"
+        stroke="#FFFFFF"
+        strokeOpacity="0.62"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+      {/* Twin tapered kinetic ripple arcs */}
+      <path
+        d="M19.1 5.8C20 6.95 20.4 8.2 20.35 9.5"
+        stroke="#EDE9FE"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+      <path
+        d="M21.2 4.6C22.25 6.05 22.7 7.65 22.65 9.3"
+        stroke="#DDD6FE"
+        strokeOpacity="0.5"
+        strokeWidth="1.35"
         strokeLinecap="round"
       />
     </svg>
@@ -2995,18 +3040,50 @@ export function AppMarkUnreadIcon({ size = 14, className = "" }: AppIconProps) {
  * Custom Mute Friend bell-slash glyph.
  */
 export function AppMuteFriendIcon({ size = 14, className = "", muted = true }: AppIconProps & { muted?: boolean }) {
+  const uid = useId().replace(/:/g, "");
+  const gradId = `ep-bell-${uid}`;
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" shapeRendering="geometricPrecision" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="7" y1="4" x2="17" y2="17" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.44" />
+          <stop offset="60%" stopColor="#DDD6FE" stopOpacity="0.24" />
+          <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.14" />
+        </linearGradient>
+      </defs>
+      {/* Solid crystal clapper bead */}
       <path
-        d="M9.5 18.5C10.1 19.45 11 20 12 20C13 20 13.9 19.45 14.5 18.5M6.2 15.5C6.8 14.4 7 13.1 7 11.2C7 8.4 9.1 6.2 12 6.2C14.9 6.2 17 8.4 17 11.2C17 13.1 17.2 14.4 17.8 15.5H6.2Z"
+        d="M9.7 18.2C10.25 19.3 11.08 19.95 12 19.95C12.92 19.95 13.75 19.3 14.3 18.2"
         fill="currentColor"
-        fillOpacity="0.14"
+        fillOpacity="0.26"
         stroke="currentColor"
-        strokeWidth="1.7"
+        strokeWidth="1.55"
         strokeLinecap="round"
+      />
+      {/* Sculpted frosted-crystal dome bell */}
+      <path
+        d="M12 4.2C12.6 4.2 13.05 4.6 13.15 5.15C15.65 5.65 17.3 7.9 17.3 10.9C17.3 13 17.75 14.35 18.55 15.35C18.88 15.76 18.6 16.38 18.08 16.38H5.92C5.4 16.38 5.12 15.76 5.45 15.35C6.25 14.35 6.7 13 6.7 10.9C6.7 7.9 8.35 5.65 10.85 5.15C10.95 4.6 11.4 4.2 12 4.2Z"
+        fill={`url(#${gradId})`}
+        stroke="currentColor"
+        strokeWidth="1.45"
         strokeLinejoin="round"
       />
-      {muted && <path d="M4.5 4.5L19.5 19.5" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />}
+      {/* Curved top-left specular glass reflection inside the dome */}
+      <path
+        d="M9.35 9.8C9.55 8.15 10.55 6.95 12 6.65"
+        stroke="#FFFFFF"
+        strokeOpacity="0.68"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+      {muted && (
+        <path
+          d="M4.6 4.6L19.4 19.4"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+        />
+      )}
     </svg>
   );
 }
@@ -3205,14 +3282,69 @@ export function AppPhotoExpiredIcon({ size = 14, className = "" }: AppIconProps)
 /**
  * Custom Close Friend Star badge glyph.
  */
-export function AppCloseFriendStarIcon({ size = 14, className = "" }: AppIconProps) {
+export function AppCloseFriendStarIcon({
+  size = 13,
+  tone = "self",
+  className = "",
+}: AppIconProps & { tone?: "mutual" | "peer" | "self" | "outline" }) {
+  const gradId = useId();
+  const starPath =
+    "M12 5.9C12.34 5.9 12.64 6.1 12.78 6.41L14.08 9.21L17.13 9.57C17.47 9.61 17.75 9.85 17.84 10.18C17.93 10.51 17.82 10.86 17.56 11.08L15.27 13.09L15.88 16.09C15.95 16.43 15.81 16.78 15.53 16.98C15.25 17.18 14.88 17.2 14.58 17.02L12 15.51L9.42 17.02C9.12 17.2 8.75 17.18 8.47 16.98C8.19 16.78 8.05 16.43 8.12 16.09L8.73 13.09L6.44 11.08C6.18 10.86 6.07 10.51 6.16 10.18C6.25 9.85 6.53 9.61 6.87 9.57L9.92 9.21L11.22 6.41C11.36 6.1 11.66 5.9 12 5.9Z";
+
+  if (tone === "outline") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" fill="none" shapeRendering="geometricPrecision" aria-hidden="true" className={className}>
+        <defs>
+          <linearGradient id={gradId} x1="6" y1="3" x2="18" y2="21" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.46" />
+            <stop offset="55%" stopColor="#DDD6FE" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#A78BFA" stopOpacity="0.12" />
+          </linearGradient>
+        </defs>
+        <path
+          d={starPath}
+          transform="translate(12 12) scale(1.36) translate(-12 -11.6)"
+          fill={`url(#${gradId})`}
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinejoin="round"
+        />
+        {/* Delicate inner crystal glint facet */}
+        <path
+          d="M12 8.7L12.65 11.15L15.1 11.8L12.65 12.45L12 14.9L11.35 12.45L8.9 11.8L11.35 11.15Z"
+          fill="#FFFFFF"
+          fillOpacity="0.52"
+        />
+      </svg>
+    );
+  }
+
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
-      <circle cx="12" cy="12" r="8.5" fill="currentColor" fillOpacity="0.14" stroke="currentColor" strokeWidth="1.7" />
-      <path
-        d="M12 7.2L13.45 10.15L16.7 10.62L14.35 12.9L14.9 16.15L12 14.62L9.1 16.15L9.65 12.9L7.3 10.62L10.55 10.15L12 7.2Z"
-        fill="currentColor"
-      />
+      <defs>
+        {tone === "mutual" ? (
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#A7F3D0" />
+            <stop offset="48%" stopColor="#10B981" />
+            <stop offset="100%" stopColor="#047857" />
+          </linearGradient>
+        ) : tone === "peer" ? (
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#6EE7B7" />
+            <stop offset="48%" stopColor="#10B981" />
+            <stop offset="100%" stopColor="#059669" />
+          </linearGradient>
+        ) : (
+          <linearGradient id={gradId} x1="3" y1="2" x2="21" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stopColor="#FDE68A" />
+            <stop offset="50%" stopColor="#F59E0B" />
+            <stop offset="100%" stopColor="#D97706" />
+          </linearGradient>
+        )}
+      </defs>
+      <circle cx="12" cy="12" r="10" fill={`url(#${gradId})`} />
+      <circle cx="12" cy="12" r="9.5" stroke="rgba(255,255,255,0.28)" strokeWidth="0.75" />
+      <path d={starPath} fill="#FFFFFF" />
     </svg>
   );
 }
@@ -3898,6 +4030,38 @@ export function AppStreamQualityIcon({ size = 13, className = "" }: AppIconProps
 }
 
 /**
+ * Custom adaptive optical-diamond icon for Auto stream quality.
+ */
+export function AppStreamAutoOpticalIcon({ size = 13, className = "" }: AppIconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <path
+        d="M12 4.2L14.2 9.8L19.8 12L14.2 14.2L12 19.8L9.8 14.2L4.2 12L9.8 9.8Z"
+        fill="currentColor"
+        fillOpacity="0.22"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M18.6 5.4A8.6 8.6 0 0 0 12 2.9"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeOpacity="0.72"
+      />
+      <path
+        d="M5.4 18.6A8.6 8.6 0 0 0 12 21.1"
+        stroke="currentColor"
+        strokeWidth="1.4"
+        strokeLinecap="round"
+        strokeOpacity="0.72"
+      />
+    </svg>
+  );
+}
+
+/**
  * Custom P2P mesh/data-sharing crystal icon with three connected glass nodes.
  */
 export function AppStreamSwarmIcon({ size = 13, className = "" }: AppIconProps) {
@@ -4387,6 +4551,52 @@ export function AppNotifWarnIcon({ size = 18, className = "" }: AppIconProps) {
   );
 }
 
+/**
+ * Custom offline / reconnecting signal glyph with a warm amber breathing core.
+ */
+export function AppOfflineSignalIcon({ size = 15, className = "" }: AppIconProps) {
+  const uid = useId().replace(/:/g, "");
+  const coreGradId = `ep-offline-core-${uid}`;
+
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={coreGradId} x1="7.5" y1="11.5" x2="12.5" y2="16.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FDE68A" />
+          <stop offset="100%" stopColor="#F59E0B" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M3.2 7.9A10.2 10.2 0 0 1 16.8 7.9"
+        stroke="#FFFFFF"
+        strokeOpacity="0.28"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+      <path
+        d="M6.1 11.1A6.2 6.2 0 0 1 13.9 11.1"
+        stroke="#FFFFFF"
+        strokeOpacity="0.48"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+      <circle
+        cx="10"
+        cy="14.2"
+        r="2.15"
+        fill={`url(#${coreGradId})`}
+        className="ep-offline-signal-core"
+      />
+      <path
+        d="M4.2 16.1L15.8 4.5"
+        stroke="rgba(255,255,255,0.72)"
+        strokeWidth="1.55"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
 export function AppNotifSuccessIcon({ size = 18, className = "" }: AppIconProps) {
   const uid = useId().replace(/:/g, "");
   const bgId = `ep-nok-bg-${uid}`;
@@ -4442,6 +4652,28 @@ export function AppNotifInfoIcon({ size = 18, className = "" }: AppIconProps) {
       <path d="M1.4 6C1.4 3.45 3.45 1.4 6 1.4H14C16.55 1.4 18.6 3.45 18.6 6V7.5C14.6 9 5.4 9 1.4 7.5V6Z" fill={`url(#${sheenId})`} />
       <circle cx="10" cy="6.45" r="1.15" fill="#FFFFFF" />
       <path d="M10 9.45V13.85" stroke="#FFFFFF" strokeWidth="1.9" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+export function AppQuestionIcon({ size = 12, className = "" }: AppIconProps) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+      className={className}
+    >
+      <path
+        d="M6.05 5.4a2.05 2.05 0 0 1 3.95.82c0 1.25-1.95 1.55-1.95 2.78"
+        stroke="currentColor"
+        strokeWidth="1.65"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <circle cx="8.05" cy="11.75" r="0.95" fill="currentColor" />
     </svg>
   );
 }

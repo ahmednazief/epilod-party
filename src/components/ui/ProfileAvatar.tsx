@@ -7,12 +7,17 @@ import {
   AppShuffleIcon,
   AppStudioIcon,
 } from "./AppIcons";
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   ACHROMATIC_AVATAR_ACCENT_RGB,
+  avatarPosterCssVars,
+  buildPosterPaletteFromHexes,
   hexToRgbTriplet,
   isChromaticHex,
+  type AvatarPosterPalette,
 } from "../../lib/avatarAccent";
+
+export { avatarPosterCssVars, type AvatarPosterPalette };
 import { useAnimatedPresence } from "../../lib/useAnimatedPresence";
 import { AnimatedCollapse } from "./AnimatedCollapse";
 import { GlassHoverTip } from "./GlassHoverTip";
@@ -22,11 +27,18 @@ import { formatPlural } from "../../i18n/plural";
 import { useCustomAvatarsStore } from "../../store/useCustomAvatarsStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
 import { LtrToken } from "./LtrToken";
+const loadAvatarStudioModule = () => import("./avatar/AvatarCustomizerStudio");
+
+export function preloadAvatarStudio(): void {
+  void loadAvatarStudioModule().catch(() => undefined);
+}
+
 const AvatarStudioModal = lazy(() =>
-  import("./avatar/AvatarCustomizerStudio").then((m) => ({ default: m.AvatarStudioModal })),
+  loadAvatarStudioModule().then((m) => ({ default: m.AvatarStudioModal })),
 );
 import { CustomAvatarSvgContent } from "./avatar/CustomAvatarRenderer";
 import {
+  ACC_COLORS,
   BG_THEMES,
   decodeCustomAvatar,
   encodeCustomAvatar,
@@ -169,6 +181,307 @@ const PRESET_ACCENT_HEX: Record<PresetAvatarId, string> = {
   "astro-pip": "#38BDF8",
   "astro-rose": "#FB7185",
 };
+
+const PRESET_POSTER_PALETTES: Record<PresetAvatarId, readonly [string, string, string, string]> = {
+  nova: ["#2D1658", "#8B5CF6", "#E879F9", "#DDD6FE"],
+  "nova-star": ["#3E1348", "#EC4899", "#A855F7", "#FBCFE8"],
+  luna: ["#1E1B4B", "#6366F1", "#38BDF8", "#C7D2FE"],
+  "luna-mint": ["#0D3338", "#2DD4BF", "#38BDF8", "#CCFBF1"],
+  sakura: ["#4A183B", "#F472B6", "#FB923C", "#FDE68A"],
+  "sakura-gold": ["#3A2110", "#F59E0B", "#F472B6", "#FEF08A"],
+  maya: ["#32174D", "#A855F7", "#EC4899", "#E9D5FF"],
+  "aria-beret": ["#3E1428", "#FB7185", "#F59E0B", "#FECDD3"],
+  leo: ["#132347", "#3B82F6", "#22D3EE", "#BAE6FD"],
+  "leo-amber": ["#2F1C0F", "#F59E0B", "#EF4444", "#FDE68A"],
+  kai: ["#0F3A42", "#14B8A6", "#8B5CF6", "#99F6E4"],
+  "kai-crimson": ["#35101E", "#E11D48", "#F97316", "#FDA4AF"],
+  omar: ["#132F28", "#10B981", "#22D3EE", "#A7F3D0"],
+  "omar-cobalt": ["#13254A", "#3B82F6", "#10B981", "#93C5FD"],
+  zayd: ["#321A4A", "#7C3AED", "#F59E0B", "#FDE68A"],
+  "milo-gamer": ["#122E26", "#22C55E", "#8B5CF6", "#86EFAC"],
+  "snoo-violet": ["#3B1775", "#8B5CF6", "#6366F1", "#DDD6FE"],
+  "snoo-cinema": ["#1A1742", "#22D3EE", "#F43F5E", "#E9D5FF"],
+  "snoo-gold": ["#2C1B0D", "#FBBF24", "#FB7185", "#FEF08A"],
+  "snoo-mint": ["#0E3336", "#2DD4BF", "#34D399", "#CCFBF1"],
+  "mochi-cat": ["#4A1D4E", "#F472B6", "#C084FC", "#FCE7F3"],
+  "kuro-cat": ["#1C1536", "#A78BFA", "#38BDF8", "#E0E7FF"],
+  "astro-pip": ["#0F172A", "#6366F1", "#38BDF8", "#BAE6FD"],
+  "astro-rose": ["#2A1432", "#FB7185", "#A855F7", "#FBCFE8"],
+};
+
+export type AvatarPosterTheme = "celestial" | "sakura" | "cinema" | "wave" | "horizon";
+
+const PRESET_POSTER_THEMES: Record<PresetAvatarId, AvatarPosterTheme> = {
+  nova: "celestial",
+  "nova-star": "celestial",
+  luna: "celestial",
+  "luna-mint": "celestial",
+  "astro-pip": "celestial",
+  "astro-rose": "celestial",
+  sakura: "sakura",
+  "sakura-gold": "sakura",
+  maya: "sakura",
+  "aria-beret": "sakura",
+  "mochi-cat": "sakura",
+  "snoo-cinema": "cinema",
+  "snoo-gold": "cinema",
+  "snoo-violet": "cinema",
+  "snoo-mint": "cinema",
+  "kuro-cat": "cinema",
+  leo: "wave",
+  "leo-amber": "wave",
+  kai: "wave",
+  "kai-crimson": "wave",
+  omar: "wave",
+  "omar-cobalt": "wave",
+  zayd: "horizon",
+  "milo-gamer": "horizon",
+};
+
+/** Maps any preset or custom avatar to a curated illustrated poster theme. */
+export function resolveAvatarPosterTheme(id: AvatarId): AvatarPosterTheme {
+  if (isValidCustomAvatarId(id)) {
+    const recipe = decodeCustomAvatar(id);
+    const bucket = recipe.bgTheme % 10;
+    if (bucket <= 1) return "celestial";
+    if (bucket <= 3) return "sakura";
+    if (bucket <= 5) return "cinema";
+    if (bucket <= 7) return "wave";
+    return "horizon";
+  }
+  return PRESET_POSTER_THEMES[id] ?? "cinema";
+}
+
+/**
+ * Epilod Party Liquid Glass anamorphic cinema optics backdrop matched to each
+ * avatar's palette — weightless light blooms, subtle anamorphic flare, and
+ * hairline lens arcs with zero stock clip-art.
+ */
+export function ProfilePosterArt({
+  avatarId,
+  compact = false,
+  className = "",
+}: {
+  avatarId: AvatarId;
+  compact?: boolean;
+  className?: string;
+}) {
+  const rawUid = useId();
+  const uid = rawUid.replace(/[^a-zA-Z0-9_-]/g, "");
+  const theme = resolveAvatarPosterTheme(avatarId);
+  const p = resolveAvatarPosterPalette(avatarId);
+
+  const deep = `rgb(${p.deepRgb})`;
+  const primary = `rgb(${p.primaryRgb})`;
+  const secondary = `rgb(${p.secondaryRgb})`;
+  const highlight = `rgb(${p.highlightRgb})`;
+  const baseOpacity = compact ? 0.84 : 1;
+
+  // Modulate optical coordinates subtly per theme so every character feels distinct
+  // while keeping one cohesive Epilod Liquid Glass cinema language.
+  const optics: Record<
+    AvatarPosterTheme,
+    {
+      ax: string;
+      ay: string;
+      bx: string;
+      by: string;
+      sheenAngle: number;
+      flareY: number;
+      arcCx: number;
+      arcCy: number;
+      arcRx: number;
+      arcRy: number;
+      arcRot: number;
+    }
+  > = {
+    celestial: {
+      ax: "20%",
+      ay: "10%",
+      bx: "84%",
+      by: "24%",
+      sheenAngle: -18,
+      flareY: 42,
+      arcCx: 214,
+      arcCy: 146,
+      arcRx: 248,
+      arcRy: 92,
+      arcRot: -6,
+    },
+    sakura: {
+      ax: "16%",
+      ay: "18%",
+      bx: "82%",
+      by: "10%",
+      sheenAngle: -14,
+      flareY: 46,
+      arcCx: 192,
+      arcCy: 154,
+      arcRx: 262,
+      arcRy: 86,
+      arcRot: 4,
+    },
+    cinema: {
+      ax: "50%",
+      ay: "6%",
+      bx: "86%",
+      by: "20%",
+      sheenAngle: -22,
+      flareY: 38,
+      arcCx: 200,
+      arcCy: 142,
+      arcRx: 230,
+      arcRy: 98,
+      arcRot: 0,
+    },
+    wave: {
+      ax: "18%",
+      ay: "14%",
+      bx: "80%",
+      by: "22%",
+      sheenAngle: -12,
+      flareY: 44,
+      arcCx: 222,
+      arcCy: 150,
+      arcRx: 256,
+      arcRy: 84,
+      arcRot: -5,
+    },
+    horizon: {
+      ax: "24%",
+      ay: "8%",
+      bx: "78%",
+      by: "18%",
+      sheenAngle: -20,
+      flareY: 40,
+      arcCx: 200,
+      arcCy: 158,
+      arcRx: 274,
+      arcRy: 88,
+      arcRot: 2,
+    },
+  };
+  const cfg = optics[theme] ?? optics.cinema;
+
+  return (
+    <svg
+      viewBox="0 0 400 160"
+      preserveAspectRatio="xMidYMid slice"
+      aria-hidden="true"
+      className={`block h-full w-full pointer-events-none select-none ${className}`}
+      style={{ opacity: baseOpacity }}
+    >
+      <defs>
+        <linearGradient id={`${uid}-base`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={deep} stopOpacity="0.44" />
+          <stop offset="56%" stopColor={primary} stopOpacity="0.20" />
+          <stop offset="100%" stopColor={deep} stopOpacity="0" />
+        </linearGradient>
+        <radialGradient id={`${uid}-orbA`} cx={cfg.ax} cy={cfg.ay} r="64%">
+          <stop offset="0%" stopColor={primary} stopOpacity="0.38" />
+          <stop offset="46%" stopColor={primary} stopOpacity="0.14" />
+          <stop offset="100%" stopColor={deep} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${uid}-orbB`} cx={cfg.bx} cy={cfg.by} r="58%">
+          <stop offset="0%" stopColor={secondary} stopOpacity="0.30" />
+          <stop offset="50%" stopColor={secondary} stopOpacity="0.10" />
+          <stop offset="100%" stopColor={deep} stopOpacity="0" />
+        </radialGradient>
+        <radialGradient id={`${uid}-halo`} cx="50%" cy="68%" r="44%">
+          <stop offset="0%" stopColor={highlight} stopOpacity="0.26" />
+          <stop offset="48%" stopColor={primary} stopOpacity="0.10" />
+          <stop offset="100%" stopColor={deep} stopOpacity="0" />
+        </radialGradient>
+        <linearGradient id={`${uid}-caustic`} x1="0" y1="0" x2="1" y2="0.4">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
+          <stop offset="38%" stopColor="#ffffff" stopOpacity="0.065" />
+          <stop offset="52%" stopColor={highlight} stopOpacity="0.095" />
+          <stop offset="68%" stopColor="#ffffff" stopOpacity="0.03" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id={`${uid}-flare`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor={highlight} stopOpacity="0" />
+          <stop offset="28%" stopColor={highlight} stopOpacity="0.24" />
+          <stop offset="50%" stopColor="#ffffff" stopOpacity="0.44" />
+          <stop offset="72%" stopColor={highlight} stopOpacity="0.24" />
+          <stop offset="100%" stopColor={highlight} stopOpacity="0" />
+        </linearGradient>
+        <radialGradient id={`${uid}-flareBloom`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={highlight} stopOpacity="0.16" />
+          <stop offset="55%" stopColor={primary} stopOpacity="0.06" />
+          <stop offset="100%" stopColor={deep} stopOpacity="0" />
+        </radialGradient>
+      </defs>
+
+      {/* Translucent character-tinted glass wash */}
+      <rect width="400" height="160" fill={`url(#${uid}-base)`} />
+      <rect width="400" height="160" fill={`url(#${uid}-orbA)`} />
+      <rect width="400" height="160" fill={`url(#${uid}-orbB)`} />
+      <rect width="400" height="160" fill={`url(#${uid}-halo)`} />
+
+      {/* Whisper-soft diagonal Liquid Glass caustic sweep */}
+      <rect
+        x="-40"
+        y="-24"
+        width="480"
+        height="190"
+        fill={`url(#${uid}-caustic)`}
+        transform={`rotate(${cfg.sheenAngle} 200 80)`}
+      />
+
+      {/* Hairline cropped lens aperture arcs */}
+      <ellipse
+        cx={cfg.arcCx}
+        cy={cfg.arcCy}
+        rx={cfg.arcRx}
+        ry={cfg.arcRy}
+        fill="none"
+        stroke={highlight}
+        strokeOpacity="0.13"
+        strokeWidth="0.75"
+        transform={`rotate(${cfg.arcRot} ${cfg.arcCx} ${cfg.arcCy})`}
+      />
+      <ellipse
+        cx={cfg.arcCx}
+        cy={cfg.arcCy + 14}
+        rx={cfg.arcRx - 42}
+        ry={cfg.arcRy - 18}
+        fill="none"
+        stroke="#ffffff"
+        strokeOpacity="0.08"
+        strokeWidth="0.65"
+        transform={`rotate(${cfg.arcRot} ${cfg.arcCx} ${cfg.arcCy + 14})`}
+      />
+
+      {/* Signature Epilod anamorphic cinema light streak */}
+      <ellipse cx="200" cy={cfg.flareY} rx="188" ry="18" fill={`url(#${uid}-flareBloom)`} />
+      <rect x="26" y={cfg.flareY - 0.65} width="348" height="1.25" rx="0.6" fill={`url(#${uid}-flare)`} />
+    </svg>
+  );
+}
+
+/** Computes a harmonious 4-color poster palette matched to a preset or custom avatar. */
+export function resolveAvatarPosterPalette(id: AvatarId): AvatarPosterPalette {
+  if (isValidCustomAvatarId(id)) {
+    const recipe = decodeCustomAvatar(id);
+    const theme = BG_THEMES[recipe.bgTheme % BG_THEMES.length];
+    const outfit = OUTFIT_COLORS[recipe.outfitColor % OUTFIT_COLORS.length];
+    const acc = ACC_COLORS[recipe.accColor % ACC_COLORS.length];
+    const deepHex = theme?.base ?? "#231942";
+    const primaryHex =
+      outfit && isChromaticHex(outfit.hex) ? outfit.hex : (theme?.glow ?? "#8B5CF6");
+    const secondaryHex =
+      theme && isChromaticHex(theme.glow) && theme.glow.toLowerCase() !== primaryHex.toLowerCase()
+        ? theme.glow
+        : acc && isChromaticHex(acc.hex)
+          ? acc.hex
+          : undefined;
+    return buildPosterPaletteFromHexes(deepHex, primaryHex, secondaryHex);
+  }
+  const [deepHex, primaryHex, secondaryHex, highlightHex] =
+    PRESET_POSTER_PALETTES[id] ?? PRESET_POSTER_PALETTES["snoo-violet"];
+  return buildPosterPaletteFromHexes(deepHex, primaryHex, secondaryHex, highlightHex);
+}
 
 /** Extracts the signature RGB color ("r, g, b") for any preset or custom avatar. */
 export function resolveAvatarAccentRgb(id: AvatarId): string {
@@ -913,6 +1226,85 @@ export function ProfileAvatar({
   );
 }
 
+interface AvatarStudioHostProps {
+  value: AvatarId;
+  onChange: (avatarId: AvatarId) => void;
+  parentOpen?: boolean;
+  openStudioSeq: number;
+  onStudioModeChange?: (active: boolean) => void;
+}
+
+export function AvatarStudioHost({
+  value,
+  onChange,
+  parentOpen = true,
+  openStudioSeq,
+  onStudioModeChange,
+}: AvatarStudioHostProps) {
+  const [studioOpen, setStudioOpen] = useState(false);
+  const [studioEverOpened, setStudioEverOpened] = useState(false);
+  const [studioInitialId, setStudioInitialId] = useState<CustomAvatarId>(() =>
+    isValidCustomAvatarId(value) ? value : encodeCustomAvatar(presetToStartingRecipe(value)),
+  );
+  const [editingSlotId, setEditingSlotId] = useState<CustomAvatarId | null>(null);
+  const savedCustoms = useCustomAvatarsStore((s) => s.savedCustoms);
+  const upsertSaved = useCustomAvatarsStore((s) => s.upsert);
+
+  const setStudioActive = (active: boolean) => {
+    if (active) setStudioEverOpened(true);
+    setStudioOpen(active);
+    onStudioModeChange?.(active);
+  };
+
+  useEffect(() => {
+    if (!parentOpen && studioOpen) {
+      setStudioOpen(false);
+      onStudioModeChange?.(false);
+    }
+  }, [parentOpen, studioOpen, onStudioModeChange]);
+
+  const lastOpenStudioSeqRef = useRef(openStudioSeq);
+  useEffect(() => {
+    if (openStudioSeq > lastOpenStudioSeqRef.current) {
+      lastOpenStudioSeqRef.current = openStudioSeq;
+      if (isValidCustomAvatarId(value)) {
+        setStudioInitialId(value);
+        setEditingSlotId(value);
+      } else {
+        setStudioInitialId(encodeCustomAvatar(presetToStartingRecipe(value)));
+        setEditingSlotId(null);
+      }
+      setStudioActive(true);
+    }
+  }, [openStudioSeq, value]);
+
+  if (!studioEverOpened) return null;
+
+  return (
+    <Suspense fallback={null}>
+      <AvatarStudioModal
+        open={studioOpen}
+        initialId={studioInitialId}
+        onSave={(nextId) => {
+          upsertSaved(nextId, editingSlotId);
+          onChange(nextId);
+          setStudioActive(false);
+          useNotificationStore
+            .getState()
+            .push(
+              "info",
+              getLocale() === "ar" ? "تم حفظ شخصيتك" : "Character saved",
+              2200,
+              "avatar-saved",
+            );
+        }}
+        onCancel={() => setStudioActive(false)}
+        willReplaceOldest={editingSlotId === null && savedCustoms.length >= MAX_SAVED_CUSTOM_AVATARS}
+      />
+    </Suspense>
+  );
+}
+
 interface AvatarPickerProps {
   value: AvatarId;
   onChange: (avatarId: AvatarId) => void;
@@ -1075,7 +1467,7 @@ export function AvatarPicker({
   const previewLimit = COLLAPSED_GRID_LIMIT - 1;
   const hiddenCount = Math.max(0, visiblePresets.length - previewLimit);
   const avatarSize = compact ? 48 : 54;
-  const gridGapClass = compact ? "gap-1.5" : "gap-2";
+  const gridGapClass = compact ? "gap-2" : "gap-2.5";
 
   const selectedPreset = visiblePresets.find((p) => p.id === value) ?? null;
   const basePreview = visiblePresets.slice(0, previewLimit);
@@ -1125,7 +1517,7 @@ export function AvatarPicker({
           }
           className={`ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
             selected
-              ? "bg-accent/25 ring-2 ring-accent-soft text-white shadow-[0_6px_18px_rgba(124,58,237,0.3)]"
+              ? "bg-accent/18 ring-inset ring-[1.5px] ring-accent-soft/85 text-white shadow-[0_6px_16px_-6px_rgba(124,58,237,0.36)]"
               : "bg-white/[0.045] hover:bg-white/[0.09] text-secondary hover:text-white"
           } ${opts?.extraClass ?? ""}`}
         >
@@ -1138,150 +1530,169 @@ export function AvatarPicker({
   const isCustomActive = isValidCustomAvatarId(value);
 
   return (
-    <div className="anim-tab-in space-y-3">
+    <div className="anim-tab-in space-y-3.5">
       {savedCustoms.length > 0 ? (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2 px-0.5">
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-white/92 min-w-0">
-              <AppCustomCharsIcon size={14} className="text-accent-soft shrink-0" />
-              <span className="truncate">{isAr ? "شخصياتي" : "My Characters"}</span>
-              <GlassHoverTip
-                disabled={savedCustoms.length < MAX_SAVED_CUSTOM_AVATARS}
-                label={
-                  isAr
-                    ? "الحد الأقصى 4 شخصيات — عدّل شخصية أو احذف واحدة لإضافة جديدة"
-                    : "Max 4 saved — edit one or remove to add more"
-                }
-              >
-                <span className="text-[10.5px] font-medium text-white/40 num shrink-0">
-                  {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
-                </span>
-              </GlassHoverTip>
-            </span>
+      <div className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-white/92 min-w-0">
+            <AppCustomCharsIcon size={14} className="text-accent-soft shrink-0" />
+            <span className="truncate">{isAr ? "شخصياتي" : "My Characters"}</span>
             <GlassHoverTip
+              disabled={savedCustoms.length < MAX_SAVED_CUSTOM_AVATARS}
               label={
-                isCustomActive
-                  ? isAr
-                    ? "تعديل الشخصية الحالية في الاستوديو"
-                    : "Edit current character in Studio"
-                  : isAr
-                    ? "تصميم شخصية مخصصة جديدة في الاستوديو"
-                    : "Design a new custom character in Studio"
+                isAr
+                  ? "الحد الأقصى 4 شخصيات — عدّل شخصية أو احذف واحدة لإضافة جديدة"
+                  : "Max 4 saved — edit one or remove to add more"
               }
+            >
+              <span className="text-[11px] font-medium text-white/45 num shrink-0">
+                {savedCustoms.length}/{MAX_SAVED_CUSTOM_AVATARS}
+              </span>
+            </GlassHoverTip>
+          </span>
+          <GlassHoverTip
+            className="inline-flex items-center shrink-0"
+            label={
+              isCustomActive
+                ? isAr
+                  ? "تعديل الشخصية الحالية في الاستوديو"
+                  : "Edit current character in Studio"
+                : isAr
+                  ? "تصميم شخصية مخصصة جديدة في الاستوديو"
+                  : "Design a new custom character in Studio"
+            }
+          >
+            <button
+              type="button"
+              onPointerEnter={preloadAvatarStudio}
+              onFocus={preloadAvatarStudio}
+              onClick={handleCustomizeClick}
+              className="ep-studio-entry-pill ep-press h-7 px-3 rounded-full inline-flex items-center gap-1.5 text-[11.5px] font-medium whitespace-nowrap cursor-pointer shrink-0"
+            >
+              <AppStudioIcon size={13.5} className="shrink-0 text-accent-soft" />
+              <span>
+                {isCustomActive
+                  ? isAr
+                    ? "تخصيص"
+                    : "Customize"
+                  : isAr
+                    ? "صمّم شخصيتك"
+                    : "Design Yours"}
+              </span>
+            </button>
+          </GlassHoverTip>
+        </div>
+        <div className={`grid grid-cols-4 ${gridGapClass}`}>
+          {savedCustoms.map((customId, idx) => {
+            const selected = value === customId;
+            const accentRgb = resolveAvatarAccentRgb(customId);
+            return (
+              <div key={customId} className="relative group">
+                <button
+                  type="button"
+                  onClick={() => onChange(customId)}
+                  onDoubleClick={() => openStudioFor(customId, customId)}
+                  aria-label={getLocale() === "ar" ? `شخصية مخصصة ${idx + 1}` : `Custom Character ${idx + 1}`}
+                  aria-pressed={selected}
+                  style={{ ["--ep-tile-rgb" as string]: accentRgb }}
+                  className={`ep-custom-avatar-tile ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
+                    selected ? "text-white" : "text-secondary hover:text-white"
+                  }`}
+                >
+                  <ProfileAvatar avatarId={customId} size={avatarSize} />
+                </button>
+                <GlassHoverTip
+                  label={getLocale() === "ar" ? "تعديل الشخصية" : "Edit character"}
+                  className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -start-1 inline-flex"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openStudioFor(customId, customId);
+                    }}
+                    aria-label={getLocale() === "ar" ? "تعديل الشخصية" : "Edit character"}
+                    className="ep-bar-icon-btn ep-press w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <AppEditIcon size={9.5} />
+                  </button>
+                </GlassHoverTip>
+                <GlassHoverTip
+                  label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
+                  className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -end-1 inline-flex"
+                >
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteSavedCustom(customId);
+                    }}
+                    aria-label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
+                    className="ep-bar-icon-btn ep-press w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <AppCloseIcon size={10} />
+                  </button>
+                </GlassHoverTip>
+              </div>
+            );
+          })}
+
+          {savedCustoms.length < MAX_SAVED_CUSTOM_AVATARS && (
+            <GlassHoverTip
+              label={getLocale() === "ar" ? "إنشاء شخصية جديدة" : "Create new character"}
+              className="flex w-full"
             >
               <button
                 type="button"
-                onClick={handleCustomizeClick}
-                className="ep-studio-entry-pill ep-press h-7 px-2.5 rounded-xl inline-flex items-center gap-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer shrink-0"
+                onPointerEnter={preloadAvatarStudio}
+                onFocus={preloadAvatarStudio}
+                onClick={handleNewCustomClick}
+                aria-label={getLocale() === "ar" ? "إنشاء شخصية مخصصة جديدة" : "Create new custom character"}
+                className="ep-custom-avatar-add-tile ep-press w-full rounded-2xl py-[7px] px-1 flex items-center justify-center text-secondary hover:text-white cursor-pointer"
               >
-                <AppStudioIcon size={13} className="shrink-0" />
-                <span>
-                  {isCustomActive
-                    ? isAr
-                      ? "تخصيص"
-                      : "Customize"
-                    : isAr
-                      ? "صمّم شخصيتك"
-                      : "Design Yours"}
+                <span
+                  style={{ width: avatarSize, height: avatarSize }}
+                  className="rounded-full bg-accent/10 border border-accent-soft/20 text-accent-soft flex items-center justify-center"
+                >
+                  <AppPlusIcon size={18} />
                 </span>
               </button>
             </GlassHoverTip>
-          </div>
-          <div className={`grid grid-cols-4 ${gridGapClass}`}>
-            {savedCustoms.map((customId, idx) => {
-              const selected = value === customId;
-              const accentRgb = resolveAvatarAccentRgb(customId);
-              return (
-                <div key={customId} className="relative group">
-                  <button
-                    type="button"
-                    onClick={() => onChange(customId)}
-                    onDoubleClick={() => openStudioFor(customId, customId)}
-                    aria-label={getLocale() === "ar" ? `شخصية مخصصة ${idx + 1}` : `Custom Character ${idx + 1}`}
-                    aria-pressed={selected}
-                    style={{ ["--ep-tile-rgb" as string]: accentRgb }}
-                    className={`ep-custom-avatar-tile ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center cursor-pointer ${
-                      selected ? "text-white" : "text-secondary hover:text-white"
-                    }`}
-                  >
-                    <ProfileAvatar avatarId={customId} size={avatarSize} />
-                  </button>
-                  <GlassHoverTip
-                    label={getLocale() === "ar" ? "تعديل الشخصية" : "Edit character"}
-                    className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -start-1 inline-flex"
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        openStudioFor(customId, customId);
-                      }}
-                      aria-label={getLocale() === "ar" ? "تعديل الشخصية" : "Edit character"}
-                      className="ep-bar-icon-btn ep-press w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
-                    >
-                      <AppEditIcon size={9.5} />
-                    </button>
-                  </GlassHoverTip>
-                  <GlassHoverTip
-                    label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
-                    className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity absolute -top-1 -end-1 inline-flex"
-                  >
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleDeleteSavedCustom(customId);
-                      }}
-                      aria-label={getLocale() === "ar" ? "حذف الشخصية المحفوظة" : "Remove saved character"}
-                      className="ep-bar-icon-btn ep-press w-5 h-5 rounded-full bg-[#1a1828] border border-white/15 text-secondary hover:text-white flex items-center justify-center cursor-pointer"
-                    >
-                      <AppCloseIcon size={10} />
-                    </button>
-                  </GlassHoverTip>
-                </div>
-              );
-            })}
-
-            {savedCustoms.length < MAX_SAVED_CUSTOM_AVATARS && (
-              <GlassHoverTip
-                label={getLocale() === "ar" ? "إنشاء شخصية جديدة" : "Create new character"}
-                className="flex w-full"
-              >
-                <button
-                  type="button"
-                  onClick={handleNewCustomClick}
-                  aria-label={getLocale() === "ar" ? "إنشاء شخصية مخصصة جديدة" : "Create new custom character"}
-                  className="ep-custom-avatar-add-tile ep-press w-full rounded-2xl py-2 px-1 flex items-center justify-center text-secondary hover:text-white cursor-pointer"
-                >
-                  <span
-                    style={{ width: avatarSize, height: avatarSize }}
-                    className="rounded-full bg-accent/10 border border-accent-soft/20 text-accent-soft flex items-center justify-center"
-                  >
-                    <AppPlusIcon size={18} />
-                  </span>
-                </button>
-              </GlassHoverTip>
-            )}
-          </div>
-          <div className="h-px bg-white/[0.06] mt-1" aria-hidden="true" />
+          )}
         </div>
+      </div>
       ) : (
         <button
           type="button"
-          onClick={handleCustomizeClick}
-          className="ep-studio-entry-pill ep-press w-full h-9 px-3.5 rounded-2xl flex items-center justify-between gap-2 text-xs font-medium cursor-pointer"
+          onPointerEnter={preloadAvatarStudio}
+          onFocus={preloadAvatarStudio}
+          onClick={handleNewCustomClick}
+          aria-label={isAr ? "صمّم شخصيتك الخاصة" : "Design your character"}
+          className={`group/newchar ep-press w-full grid grid-cols-4 ${gridGapClass} items-center rounded-2xl hover:bg-white/[0.04] text-start cursor-pointer`}
         >
-          <span className="inline-flex items-center gap-2 min-w-0">
-            <AppStudioIcon size={14} className="shrink-0 text-accent-bright" />
-            <span className="truncate">
-              {isAr ? "صمّم شخصيتك الخاصة" : "Design your own character"}
+          <span className="ep-custom-avatar-add-tile col-span-1 w-full rounded-2xl py-[7px] px-1 flex items-center justify-center text-accent-soft">
+            <span
+              style={{ width: avatarSize, height: avatarSize }}
+              className="rounded-full bg-accent/12 border border-accent-soft/25 flex items-center justify-center"
+            >
+              <AppPlusIcon size={18} />
             </span>
           </span>
-          <AppChevronIcon
-            direction={isAr ? "left" : "right"}
-            size={12}
-            className="opacity-75 shrink-0"
-          />
+          <span className="col-span-3 min-w-0 flex items-center justify-between gap-2 ps-1.5 pe-1">
+            <span className="min-w-0 flex-1">
+              <span className="block text-[13px] font-semibold text-white/92 group-hover/newchar:text-white truncate">
+                {isAr ? "صمّم شخصيتك" : "Design your character"}
+              </span>
+              <span className="block text-[11px] text-white/45 truncate mt-0.5">
+                {isAr ? "احفظ حتى 4 شخصيات مخصصة" : "Save up to 4 custom characters"}
+              </span>
+            </span>
+            <AppChevronIcon
+              direction={isAr ? "left" : "right"}
+              size={12}
+              className="text-white/30 group-hover/newchar:text-white/75 shrink-0"
+            />
+          </span>
         </button>
       )}
 
@@ -1321,9 +1732,9 @@ export function AvatarPicker({
                 type="button"
                 onClick={handleRandomAvatar}
                 aria-label={t("avatar.random")}
-                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white hover:bg-white/[0.08] cursor-pointer"
+                className="ep-press h-6 w-6 rounded-full inline-flex items-center justify-center text-white/60 hover:text-white hover:bg-white/[0.08] cursor-pointer"
               >
-                <AppShuffleIcon size={12} />
+                <AppShuffleIcon size={13} />
               </button>
             </GlassHoverTip>
           }

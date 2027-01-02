@@ -403,7 +403,7 @@ test("Solo open-media StrictMode auto-load, immediate loaded/unpause, ViewportPl
   );
   assert.match(
     watchRoomSrc,
-    /window\.setTimeout\(\(\) => \{\s*autoLoadedPathRef\.current = selectedFilePath;/,
+    /const timer = window\.setTimeout\(\(\) => \{[\s\S]{0,1200}?autoLoadedPathRef\.current = selectedFilePath;/,
   );
   assert.match(
     watchRoomSrc,

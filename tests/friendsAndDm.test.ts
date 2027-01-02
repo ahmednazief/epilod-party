@@ -79,6 +79,7 @@ async function loadBundle() {
       formatWatchTogetherDuration: typeof import("../src/lib/watchTogether").formatWatchTogetherDuration;
       scheduleWriteCachedFriends: typeof import("../src/store/useFriendsStore").scheduleWriteCachedFriends;
       flushCachedFriendsWrite: typeof import("../src/store/useFriendsStore").flushCachedFriendsWrite;
+      sortFriendsForDisplay: typeof import("../src/store/useFriendsStore").sortFriendsForDisplay;
       computeSafetyNumber: typeof import("../src/lib/dmCrypto").computeSafetyNumber;
       derivePairAesKey: typeof import("../src/lib/dmCrypto").derivePairAesKey;
       encryptDmText: typeof import("../src/lib/dmCrypto").encryptDmText;
@@ -1177,4 +1178,179 @@ test("Close Friends mutual sync + debounced scheduleWriteCachedFriends coalescin
     inbox: [],
   });
   assert.equal(useFriendsStore.getState().friends[0]?.isCloseFriend, true);
+});
+
+test("sortFriendsForDisplay orders pinned -> unread -> online -> offline alphabetically by display name (EN/AR)", async () => {
+  installLocalStorageMock();
+  const { sortFriendsForDisplay } = await loadBundle();
+  const mk = (id: string, username: string, opts: { online?: boolean; unreadCount?: number; lastSeenAt?: number } = {}) => ({
+    watcherId: id,
+    username,
+    avatarId: "a1",
+    online: Boolean(opts.online),
+    inRoom: false,
+    mediaLabel: "",
+    lastSeenAt: opts.lastSeenAt ?? 1000,
+    unreadCount: opts.unreadCount ?? 0,
+    lastMessagePreview: "",
+    lastMessageAt: opts.lastSeenAt ?? 1000,
+    peerReadUpToTs: 0,
+    typingAt: null,
+  });
+
+  const friends = [
+    mk("w_1", "Zara", { online: false }),
+    mk("w_2", "charlie", { online: true }),
+    mk("w_3", "Alice", { online: true }),
+    mk("w_4", "Omar", { online: false, unreadCount: 2 }),
+    mk("w_5", "Adam", { online: false }),
+    mk("w_6", "Mona", { online: false, unreadCount: 1 }),
+    mk("w_7", "Bob", { online: false }),
+  ];
+  const prefs = {
+    w_7: { pinned: true },
+    w_2: { nickname: "ahmad" },
+  };
+  const sorted = sortFriendsForDisplay(friends, prefs, "en");
+  assert.deepEqual(
+    sorted.map((f) => f.username),
+    ["Bob", "Mona", "Omar", "charlie", "Alice", "Adam", "Zara"],
+  );
+
+  // Arabic locale alphabetical sort within online tier
+  const arSorted = sortFriendsForDisplay(
+    [mk("w_a", "يوسف", { online: true }), mk("w_b", "أحمد", { online: true }), mk("w_c", "كريم", { online: true })],
+    {},
+    "ar",
+  );
+  assert.deepEqual(
+    arSorted.map((f) => f.username),
+    ["أحمد", "كريم", "يوسف"],
+  );
+});
+
+test("Close Friends real-time forwarding is wired in presence.rs and live events update store immediately", async () => {
+  installLocalStorageMock();
+  const { useFriendsStore } = await loadBundle();
+  const presenceRs = fs.readFileSync(path.join(REPO_ROOT, "src-tauri/src/presence.rs"), "utf8");
+  assert.match(presenceRs, /"friendCloseFriend"/);
+  assert.match(presenceRs, /"selfCloseFriendSync"/);
+  assert.match(presenceRs, /"dmEcdhKey"/);
+  assert.match(presenceRs, /fn is_forwarded_presence_event/);
+
+  const peerId = "w_abcdef0123456789abcdef01";
+  useFriendsStore.setState({
+    friends: [
+      {
+        watcherId: peerId,
+        username: "Sara",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1000,
+        unreadCount: 0,
+        lastMessagePreview: "",
+        lastMessageAt: 1000,
+        peerReadUpToTs: 0,
+        typingAt: null,
+        isCloseFriend: false,
+        peerMarkedCloseFriend: false,
+      },
+    ],
+    friendPrefsByPeer: {},
+  });
+
+  useFriendsStore.getState().handlePresenceEvent({
+    type: "friendCloseFriend",
+    watcherId: peerId,
+    peerMarkedCloseFriend: true,
+  });
+  assert.equal(useFriendsStore.getState().friends[0]?.peerMarkedCloseFriend, true);
+
+  useFriendsStore.getState().handlePresenceEvent({
+    type: "selfCloseFriendSync",
+    watcherId: peerId,
+    isCloseFriend: true,
+  });
+  assert.equal(useFriendsStore.getState().friends[0]?.isCloseFriend, true);
+  assert.equal(useFriendsStore.getState().friendPrefsByPeer[peerId]?.closeFriend, true);
+});
+
+test("Shared Watchlist syncs bidirectionally via presence, persists offline ops, and is wired in Rust & DO", async () => {
+  const storage = installLocalStorageMock();
+  const { useFriendsStore } = await loadBundle();
+
+  const presenceRs = fs.readFileSync(path.join(REPO_ROOT, "src-tauri/src/presence.rs"), "utf8");
+  assert.match(presenceRs, /"sharedWatchlistUpdated"/);
+
+  const serverPresenceJs = fs.readFileSync(
+    path.join(REPO_ROOT, "server/epilod-sync/src/presence.js"),
+    "utf8",
+  );
+  assert.match(serverPresenceJs, /shared_watchlist_json/);
+  assert.match(serverPresenceJs, /msg\.type === "updateSharedWatchlist"/);
+  assert.match(serverPresenceJs, /async syncPeerSharedWatchlist\(/);
+
+  const peerId = "w_11223344556677889900aabb";
+  storage.setItem("ep.sharedWatchlist.synced.v1", "1");
+  useFriendsStore.setState({
+    presenceConnectionState: "connected",
+    friends: [
+      {
+        watcherId: peerId,
+        username: "Engy",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1000,
+        unreadCount: 0,
+        lastMessagePreview: "",
+        lastMessageAt: 1000,
+        peerReadUpToTs: 0,
+        typingAt: null,
+      },
+    ],
+    sharedWatchlistByPeer: {},
+  });
+
+  // Live peer update applies immediately and persists to localStorage
+  useFriendsStore.getState().handlePresenceEvent({
+    type: "sharedWatchlistUpdated",
+    watcherId: peerId,
+    items: ["Dune 2", "Arrival"],
+    actor: "peer",
+    action: "add",
+    title: "Dune 2",
+  });
+  assert.deepEqual(useFriendsStore.getState().sharedWatchlistByPeer[peerId], ["Dune 2", "Arrival"]);
+  assert.deepEqual(JSON.parse(storage.getItem("ep.sharedWatchlist.v1") || "{}")[peerId], ["Dune 2", "Arrival"]);
+
+  // Offline add & remove survive reconnect ready and reconcile on top of server list
+  useFriendsStore.setState({ presenceConnectionState: "offline" });
+  useFriendsStore.getState().addSharedWatchlistItem(peerId, "Interstellar");
+  useFriendsStore.getState().removeSharedWatchlistItem(peerId, "Arrival");
+
+  useFriendsStore.getState().handlePresenceReady({
+    serverTimeMs: Date.now(),
+    myHandle: "Me#1234",
+    friends: [
+      {
+        watcherId: peerId,
+        username: "Engy",
+        avatarId: "a1",
+        online: true,
+        inRoom: false,
+        mediaLabel: "",
+        lastSeenAt: 1200,
+        sharedWatchlist: ["Dune 2", "Arrival"],
+      },
+    ],
+    requests: [],
+    outboundRequests: [],
+    blocked: [],
+    inbox: [],
+  });
+  assert.deepEqual(useFriendsStore.getState().sharedWatchlistByPeer[peerId], ["Interstellar", "Dune 2"]);
 });

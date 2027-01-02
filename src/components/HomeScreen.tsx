@@ -5,6 +5,7 @@ import { LocalLibraryShelf } from "./ui/LocalLibraryShelf";
 import {
   AppAlertIcon,
   AppArrowIcon,
+  AppCheckIcon,
   AppRatingsStarIcon,
   AppChevronIcon,
   AppCloseIcon,
@@ -16,7 +17,9 @@ import {
   AppLockIcon,
   AppMagicWandIcon,
   AppMoreHorizontalIcon,
+  AppQuestionIcon,
   AppSparkleIcon,
+  AppStudioIcon,
   AppGlobeIcon,
   ContinueSoloBadgeIcon,
   RoomCodeCopyIcon,
@@ -32,7 +35,7 @@ import {
   PlayerEyeIcon,
   PlayerSettingsIcon,
 } from "./ui/PlayerIcons";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { createPortal } from "react-dom";
 import { isDesktop } from "../lib/bridge";
 import { formatUserError } from "../lib/errors";
@@ -113,8 +116,13 @@ import { LogoMark } from "./ui/LogoMark";
 import { OtpCodeInput } from "./ui/OtpCodeInput";
 import {
   AvatarPicker,
+  avatarPosterCssVars,
+  AvatarStudioHost,
+  preloadAvatarStudio,
   ProfileAvatar,
+  ProfilePosterArt,
   resolveAvatarAccentRgb,
+  resolveAvatarPosterPalette,
   resolvePeerAvatarId,
   type AvatarId,
 } from "./ui/ProfileAvatar";
@@ -876,6 +884,7 @@ export function HomeScreen() {
   const setSelectedFile = useAppStore((s) => s.setSelectedFile);
 
   const friendsDrawerOpen = useFriendsStore((s) => s.drawerOpen);
+  const myHandle = useFriendsStore((s) => s.myHandle);
   const ratedCount = useRatingStore((s) => Object.keys(s.personalByMediaId).length);
   const { locale, dir, t } = useI18n();
   const isAr = locale === "ar";
@@ -900,6 +909,9 @@ export function HomeScreen() {
   const [showOptions, setShowOptions] = useState(false);
   const [showPartyRecents, setShowPartyRecents] = useState(false);
   const [editingName, setEditingName] = useState(false);
+  const [renamingName, setRenamingName] = useState(false);
+  const [copiedMyHandle, setCopiedMyHandle] = useState(false);
+  const copyHandleTimerRef = useRef<number | null>(null);
   const [avatarStudioOpen, setAvatarStudioOpen] = useState(false);
   const [openStudioSeq, setOpenStudioSeq] = useState(0);
   const [homeCardView, setHomeCardView] = useState<HomeCardTab>("home");
@@ -1307,6 +1319,30 @@ export function HomeScreen() {
   const probeTargetKey = probeTargetRooms.map((r) => r.id).join("|");
   const profilePopover = useAnimatedPresence(editingName, 170);
   const dragBanner = useAnimatedPresence(isDragActive, 170);
+  const hasValidUsername = Boolean(sanitizeUsername(username));
+  const isEditingDisplayName = renamingName || !hasValidUsername;
+  const renameFieldPresence = useAnimatedPresence(isEditingDisplayName, 185);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const closeRenameField = () => {
+    commitUsername();
+    if (sanitizeUsername(useAppStore.getState().username)) {
+      renameInputRef.current?.blur();
+      setRenamingName(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!editingName || !isEditingDisplayName) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    const len = input.value.length;
+    try {
+      input.setSelectionRange(len, len);
+    } catch {
+      // ignore selection errors on non-selectable states
+    }
+  }, [editingName, isEditingDisplayName]);
 
   const probeRoomListOccupancy = async (
     targetRooms: readonly RecentRoomEntry[],
@@ -1522,7 +1558,19 @@ export function HomeScreen() {
   }, [homeCardView]);
 
   useEffect(() => {
-    if (!editingName) return;
+    return () => {
+      if (copyHandleTimerRef.current !== null) {
+        window.clearTimeout(copyHandleTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!editingName) {
+      setRenamingName(false);
+      setCopiedMyHandle(false);
+      return;
+    }
     const onPointerDown = (e: MouseEvent) => {
       if (avatarStudioOpen || useConfirmStore.getState().pending) return;
       if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
@@ -1532,6 +1580,10 @@ export function HomeScreen() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (avatarStudioOpen || useConfirmStore.getState().pending) return;
       if (e.key === "Escape") {
+        if (renamingName) {
+          setRenamingName(false);
+          return;
+        }
         setEditingName(false);
       }
     };
@@ -1541,7 +1593,21 @@ export function HomeScreen() {
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [editingName, avatarStudioOpen]);
+  }, [editingName, avatarStudioOpen, renamingName]);
+
+  const handleCopyProfileHandle = () => {
+    if (!myHandle) return;
+    void navigator.clipboard?.writeText(myHandle).catch(() => undefined);
+    playSoundCue("dmSent");
+    setCopiedMyHandle(true);
+    if (copyHandleTimerRef.current !== null) {
+      window.clearTimeout(copyHandleTimerRef.current);
+    }
+    copyHandleTimerRef.current = window.setTimeout(() => {
+      copyHandleTimerRef.current = null;
+      setCopiedMyHandle(false);
+    }, 1600);
+  };
 
   useEffect(() => {
     if (lobbyView !== "party" || editingName || editingRoomId || settingsOpen || shortcutsOpen || friendsDrawerOpen || roomContextMenu || contextMenu) {
@@ -3431,133 +3497,254 @@ export function HomeScreen() {
           <div
             role="dialog"
             dir={dir}
+            data-glass-region="true"
             aria-label={t("home.editProfileTip")}
-            className={`ep-glass-sheet ${
+            style={avatarPosterCssVars(resolveAvatarPosterPalette(avatarId)) as CSSProperties}
+            className={`ep-glass-sheet ep-profile-sheet-aura ${
               profilePopover.exiting ? "ep-profile-popover-out pointer-events-none" : "ep-profile-popover-in"
-            } absolute left-4 top-12 z-50 w-[368px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-4rem)] overflow-hidden rounded-[24px] py-4 flex flex-col`}
+            } absolute left-4 top-12 z-50 w-[376px] max-w-[calc(100vw-2rem)] max-h-[calc(100vh-4rem)] overflow-hidden rounded-[26px] flex flex-col`}
           >
-            <div className="ep-menu-scroll flex-1 min-h-0 px-4 overflow-y-auto overflow-x-hidden space-y-3.5">
-              <div className="space-y-3.5">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="text-[13px] font-semibold text-white truncate">
-                    {t("profile.editTitle")}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      commitUsername();
-                      setAvatarStudioOpen(false);
-                      setEditingName(false);
-                    }}
-                    className="ep-glass-pill ep-press shrink-0 h-7 px-3 rounded-full text-[11px] font-medium text-secondary hover:text-white cursor-pointer"
-                  >
-                    {t("common.done")}
-                  </button>
+            <GlassHoverTip
+              label={t("home.myRatings")}
+              detail={
+                ratedCount > 0
+                  ? formatPlural(
+                      locale,
+                      ratedCount,
+                      isAr
+                        ? {
+                            one: "تقييم واحد",
+                            two: "تقييمان",
+                            few: "{count} تقييمات",
+                            many: "{count} تقييماً",
+                            other: "{count} تقييم",
+                          }
+                        : {
+                            one: `{count} ${t("ratings.rated")}`,
+                            other: `{count} ${t("ratings.rated")}`,
+                          },
+                    )
+                  : t("home.noRatingsYet")
+              }
+              className="absolute top-3 start-3 z-20 inline-flex"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  commitUsername();
+                  setEditingName(false);
+                  setAvatarStudioOpen(false);
+                  window.dispatchEvent(new CustomEvent("epilod:open-ratings"));
+                }}
+                aria-label={t("home.myRatings")}
+                className="ep-profile-ratings-pill ep-press h-7 ps-2 pe-2.5 rounded-full inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer whitespace-nowrap"
+              >
+                <AppRatingsStarIcon size={11.5} className="text-amber-300 shrink-0" />
+                <span>{isAr ? "تقييماتي" : "Ratings"}</span>
+              </button>
+            </GlassHoverTip>
+
+            <GlassHoverTip label={t("common.close")} detail="Esc" className="absolute top-3 end-3 z-20 inline-flex">
+              <button
+                type="button"
+                onClick={() => {
+                  commitUsername();
+                  setAvatarStudioOpen(false);
+                  setEditingName(false);
+                }}
+                aria-label={t("common.close")}
+                className="ep-profile-close-btn ep-press h-7 w-7 rounded-full flex items-center justify-center text-white/85 hover:text-white cursor-pointer"
+              >
+                <AppCloseIcon size={11.5} />
+              </button>
+            </GlassHoverTip>
+
+            <div className="ep-menu-scroll flex-1 min-h-0 relative z-10 overflow-y-auto overflow-x-hidden ep-profile-scroll">
+              <div className="relative px-4 pt-[52px] pb-3.5 space-y-3.5">
+                {/* Seamless illustrated character poster scrolls cleanly with the hero */}
+                <div aria-hidden="true" className="ep-profile-poster ep-profile-poster-backdrop h-[168px]">
+                  <ProfilePosterArt avatarId={avatarId} />
                 </div>
 
-                <div className="flex items-end gap-3">
+                <div className="flex flex-col items-center text-center relative z-10">
                   <GlassHoverTip label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"} className="flex shrink-0">
                     <button
                       type="button"
+                      onPointerEnter={preloadAvatarStudio}
+                      onFocus={preloadAvatarStudio}
                       onClick={() => setOpenStudioSeq((n) => n + 1)}
                       aria-label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"}
-                      className="group/avbtn ep-press flex items-center justify-center shrink-0 rounded-full cursor-pointer"
+                      className="group/avbtn ep-profile-avatar-trigger relative flex items-center justify-center shrink-0 rounded-full cursor-pointer"
                     >
-                      <ProfileAvatar
-                        avatarId={avatarId}
-                        size={40}
-                        className="ring-2 ring-accent/60 shadow-[0_6px_18px_rgba(124,58,237,0.35)] transition-[box-shadow,transform] duration-180 group-hover/avbtn:ring-accent-soft group-hover/avbtn:shadow-[0_6px_22px_rgba(167,139,250,0.48)]"
+                      <span className="ep-profile-avatar-halo">
+                        <ProfileAvatar avatarId={avatarId} size={64} />
+                      </span>
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-1 start-1 h-3.5 w-3.5 rounded-full bg-ok ring-[2.5px] ring-[#151222]"
                       />
+                      <span
+                        aria-hidden="true"
+                        className="ep-profile-avatar-studio-badge absolute bottom-0.5 end-0.5 h-5 w-5 rounded-full bg-[#161324] border border-white/20 text-accent-soft flex items-center justify-center shadow-md"
+                      >
+                        <AppStudioIcon size={11} />
+                      </span>
                     </button>
                   </GlassHoverTip>
 
-                  <label className="flex-1 min-w-0 flex flex-col gap-1.5">
-                    <span className="flex items-center gap-1.5 text-[11px] font-medium text-secondary">
-                      <span>{t("home.displayName")}</span>
-                      <GlassHoverTip label={t("profile.tagHelper")}>
-                        <span
-                          aria-label={t("profile.tagHelper")}
-                          className="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full bg-white/[0.08] text-[9.5px] font-semibold text-white/55 hover:bg-white/[0.15] hover:text-white transition-colors shrink-0 cursor-default"
+                  <div className="relative mt-2.5 w-full h-10 flex items-center justify-center">
+                    {hasValidUsername && (
+                      <div
+                        dir={/[\u0600-\u06FF]/.test(username) ? "rtl" : "ltr"}
+                        data-hidden={isEditingDisplayName ? "true" : "false"}
+                        aria-hidden={isEditingDisplayName || undefined}
+                        className={`ep-profile-name-display absolute inset-0 w-full h-10 flex items-center justify-center gap-0 min-w-0 px-2 ${
+                          isEditingDisplayName || renameFieldPresence.mounted ? "pointer-events-none" : ""
+                        }`}
+                      >
+                        <GlassHoverTip
+                          disabled={isEditingDisplayName || renameFieldPresence.mounted}
+                          label={isAr ? "تعديل الاسم الظاهر" : "Edit display name"}
+                          className="inline-flex min-w-0"
                         >
-                          ?
-                        </span>
-                      </GlassHoverTip>
-                    </span>
-                    <input
-                      id="profile-display-name"
-                      name="displayName"
-                      type="text"
-                      autoFocus
-                      value={username}
-                      spellCheck={false}
-                      maxLength={48}
-                      dir="auto"
-                      placeholder={t("profile.placeholder")}
-                      aria-label={t("home.displayName")}
-                      onChange={(e) => {
-                        setUsernameDraft(e.target.value);
-                        if (error) setError(null);
-                      }}
-                      onBlur={() => commitUsername()}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === "Escape") {
-                          e.preventDefault();
-                          commitUsername();
-                          setAvatarStudioOpen(false);
-                          setEditingName(false);
-                        }
-                      }}
-                      className="rtl:text-right bg-white/[0.06] hover:bg-white/[0.09] focus:bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(255,255,255,0.03)] focus:shadow-[inset_0_1px_0_rgba(255,255,255,0.20),inset_0_-1px_0_rgba(255,255,255,0.05)] transition-[background-color,box-shadow] duration-150 w-full h-10 px-3.5 rounded-xl text-xs text-primary placeholder:text-muted focus:outline-none"
-                    />
-                  </label>
+                          <button
+                            type="button"
+                            tabIndex={isEditingDisplayName ? -1 : undefined}
+                            onClick={() => setRenamingName(true)}
+                            className="ep-profile-name-btn group/name ep-press inline-flex items-center h-[30px] min-w-0 max-w-[228px] ps-2 pe-1 rounded-lg hover:bg-white/[0.06] cursor-pointer"
+                          >
+                            <span dir="auto" className="text-[18px] leading-tight font-bold text-white tracking-tight truncate">
+                              {resolveDisplayNameLabel(username, isAr ? "اكتب اسمك" : "Set name")}
+                            </span>
+                            <span aria-hidden="true" className="ep-profile-name-edit-slot shrink-0">
+                              <span>
+                                <AppEditIcon size={12.5} className="ep-profile-name-edit-icon text-white/65 shrink-0" />
+                              </span>
+                            </span>
+                          </button>
+                        </GlassHoverTip>
+                        {myHandle ? (() => {
+                          const hashIdx = myHandle.lastIndexOf("#");
+                          const handleTag = hashIdx >= 0 ? myHandle.slice(hashIdx + 1) : "";
+                          const displayTag = handleTag ? `#${handleTag}` : myHandle;
+                          return (
+                            <GlassHoverTip
+                              disabled={isEditingDisplayName || renameFieldPresence.mounted}
+                              label={
+                                copiedMyHandle
+                                  ? isAr ? "تم النسخ!" : "Copied!"
+                                  : isAr ? `نسخ ${myHandle}` : `Copy ${myHandle}`
+                              }
+                              className="inline-flex shrink-0"
+                            >
+                              <button
+                                type="button"
+                                dir="ltr"
+                                tabIndex={isEditingDisplayName ? -1 : undefined}
+                                onClick={handleCopyProfileHandle}
+                                aria-label={isAr ? "نسخ معرّف الصديق" : "Copy your handle"}
+                                className="group/copy ep-press shrink-0 inline-flex items-center h-6 px-2 pt-[1px] mt-[2px] rounded-[7px] hover:bg-white/[0.08] cursor-pointer"
+                              >
+                                <span
+                                  className={`text-[13px] leading-none font-mono font-medium [unicode-bidi:isolate] transition-colors duration-200 ${
+                                    copiedMyHandle
+                                      ? "text-ok"
+                                      : "text-white/45 group-hover/copy:text-accent-bright"
+                                  }`}
+                                >
+                                  {displayTag}
+                                </span>
+                                <span
+                                  aria-hidden={!copiedMyHandle || undefined}
+                                  data-open={copiedMyHandle ? "true" : "false"}
+                                  className="ep-profile-copy-check-slot shrink-0"
+                                >
+                                  <span>
+                                    <AppCheckIcon size={12} className="ep-profile-copy-check-icon text-ok shrink-0" />
+                                  </span>
+                                </span>
+                              </button>
+                            </GlassHoverTip>
+                          );
+                        })() : null}
+                      </div>
+                    )}
+
+                    {renameFieldPresence.mounted && (
+                      <div
+                        className={`ep-profile-rename-shell w-full h-10 rounded-xl ${
+                          renameFieldPresence.exiting
+                            ? "ep-profile-rename-out pointer-events-none"
+                            : "ep-profile-rename-in"
+                        }`}
+                      >
+                        <div className="ep-profile-rename-content relative z-10 w-full h-full ps-3.5 pe-2 flex items-center gap-2">
+                          <AppEditIcon size={14} className="text-white/40 shrink-0 pointer-events-none" />
+                          <input
+                            ref={renameInputRef}
+                            id="profile-display-name"
+                            name="displayName"
+                            type="text"
+                            readOnly={renameFieldPresence.exiting}
+                            value={username}
+                            spellCheck={false}
+                            maxLength={48}
+                            dir="auto"
+                            placeholder={t("profile.placeholder")}
+                            aria-label={t("home.displayName")}
+                            onChange={(e) => {
+                              setUsernameDraft(e.target.value);
+                              if (error) setError(null);
+                            }}
+                            onBlur={() => {
+                              if (!renameFieldPresence.exiting) {
+                                commitUsername();
+                                if (sanitizeUsername(useAppStore.getState().username)) setRenamingName(false);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                closeRenameField();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                closeRenameField();
+                              }
+                            }}
+                            className="flex-1 min-w-0 h-full bg-transparent text-[13px] text-white text-start placeholder:text-white/38 focus:outline-none"
+                          />
+                          <GlassHoverTip label={t("profile.tagHelper")} className="inline-flex items-center justify-center shrink-0">
+                            <span
+                              aria-label={t("profile.tagHelper")}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-full text-white/45 hover:bg-white/10 hover:text-white transition-colors shrink-0 cursor-default"
+                            >
+                              <AppQuestionIcon size={12} />
+                            </span>
+                          </GlassHoverTip>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={closeRenameField}
+                            aria-label={t("common.save")}
+                            className="ep-press h-6 w-6 rounded-full text-white/55 hover:text-white hover:bg-white/10 inline-flex items-center justify-center cursor-pointer shrink-0"
+                          >
+                            <AppCheckIcon size={12} />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
+
+                <AvatarPicker
+                  value={avatarId}
+                  onChange={setAvatarId}
+                  compact
+                  parentOpen={editingName}
+                  onStudioModeChange={setAvatarStudioOpen}
+                />
               </div>
-
-              <AvatarPicker
-                value={avatarId}
-                onChange={setAvatarId}
-                compact
-                parentOpen={editingName}
-                openStudioSeq={openStudioSeq}
-                onStudioModeChange={setAvatarStudioOpen}
-              />
-
-              <div className="mt-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingName(false);
-                      setAvatarStudioOpen(false);
-                      window.dispatchEvent(new CustomEvent("epilod:open-ratings"));
-                    }}
-                    className="ep-press w-full h-9 px-3 rounded-xl bg-white/[0.055] hover:bg-white/[0.1] flex items-center justify-between gap-2 text-xs font-medium text-white/90 hover:text-white cursor-pointer"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      <AppRatingsStarIcon size={14} className="text-amber-300 shrink-0" />
-                      <span>{t("home.myRatings")}</span>
-                    </span>
-                    <span className="text-[11px] text-white/50 tabular-nums">
-                      {ratedCount > 0
-                        ? formatPlural(
-                            locale,
-                            ratedCount,
-                            isAr
-                              ? {
-                                  one: "تقييم واحد",
-                                  two: "تقييمان",
-                                  few: "{count} تقييمات",
-                                  many: "{count} تقييماً",
-                                  other: "{count} تقييم",
-                                }
-                              : {
-                                  one: `{count} ${t("ratings.rated")}`,
-                                  other: `{count} ${t("ratings.rated")}`,
-                                },
-                          )
-                        : t("home.noRatingsYet")}
-                    </span>
-                  </button>
-                </div>
             </div>
           </div>
         )}
@@ -4187,6 +4374,14 @@ export function HomeScreen() {
         position={roomContextMenu ? { x: roomContextMenu.x, y: roomContextMenu.y } : null}
         entries={roomContextEntries}
         onClose={() => setRoomContextMenu(null)}
+      />
+
+      <AvatarStudioHost
+        value={avatarId}
+        onChange={setAvatarId}
+        parentOpen={editingName}
+        openStudioSeq={openStudioSeq}
+        onStudioModeChange={setAvatarStudioOpen}
       />
     </div>
   );

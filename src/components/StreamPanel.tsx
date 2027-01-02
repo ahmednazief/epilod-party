@@ -7,6 +7,7 @@ import {
   safeMpvCall,
   streamHostSetQuality,
   streamHostStop,
+  streamSetAllowViewerQuality,
   streamSetDataMode,
   streamSetQualityPriority,
   streamViewerLeave,
@@ -27,6 +28,7 @@ import {
 import {
   AppStreamAnimeIcon,
   AppStreamAudioSubIcon,
+  AppStreamAutoOpticalIcon,
   AppStreamBitrateIcon,
   AppStreamBroadcastIcon,
   AppStreamModeBalancedIcon,
@@ -39,7 +41,218 @@ import {
 } from "./ui/AppIcons";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitchTrack } from "./ui/GlassSwitch";
-import { SegmentedTabs } from "./ui/SegmentedTabs";
+
+const STREAM_QUALITY_META: Record<
+  StreamQualityPreset,
+  { accentText: string; activeTone: string }
+> = {
+  auto: { accentText: "text-violet-200/85", activeTone: "text-violet-200" },
+  low: { accentText: "text-white/70", activeTone: "text-white/75" },
+  medium: { accentText: "text-sky-200/90", activeTone: "text-sky-200/90" },
+  high: { accentText: "text-violet-200/90", activeTone: "text-violet-200" },
+  audio: { accentText: "text-amber-200/85", activeTone: "text-amber-200/90" },
+};
+
+function StreamQualityRail({
+  value,
+  ariaLabel,
+  autoLabel,
+  audioLabel,
+  onChange,
+  onHoverItem,
+}: {
+  value: StreamQualityPreset;
+  ariaLabel: string;
+  autoLabel: string;
+  audioLabel: string;
+  onChange: (preset: StreamQualityPreset) => void;
+  onHoverItem: (preset: StreamQualityPreset | null) => void;
+}) {
+  const { locale } = useI18n();
+  const isRtl = locale === "ar";
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const buttonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const prevValueRef = useRef<StreamQualityPreset>(value);
+  const [indicator, setIndicator] = useState<{ left: number; width: number }>({
+    left: 0,
+    width: 0,
+  });
+  const [hasMeasured, setHasMeasured] = useState(false);
+  const [morphing, setMorphing] = useState(false);
+
+  const items: ReadonlyArray<{
+    value: StreamQualityPreset;
+    primary: ReactNode;
+    secondary: string;
+    label: string;
+  }> = [
+    {
+      value: "auto",
+      primary: <AppStreamAutoOpticalIcon size={13} />,
+      secondary: autoLabel,
+      label: autoLabel,
+    },
+    {
+      value: "low",
+      primary: <span dir="ltr" className="text-[12px] font-semibold num leading-none">480</span>,
+      secondary: "SD",
+      label: "480p SD",
+    },
+    {
+      value: "medium",
+      primary: <span dir="ltr" className="text-[12px] font-semibold num leading-none">720</span>,
+      secondary: "HD",
+      label: "720p HD",
+    },
+    {
+      value: "high",
+      primary: <span dir="ltr" className="text-[12px] font-semibold num leading-none">1080</span>,
+      secondary: "FHD",
+      label: "1080p FHD",
+    },
+    {
+      value: "audio",
+      primary: <AppStreamAudioSubIcon size={12.5} />,
+      secondary: audioLabel,
+      label: audioLabel,
+    },
+  ];
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const measure = () => {
+      const btn = buttonRefs.current[value];
+      if (!btn || btn.offsetWidth <= 0) return;
+      const nextLeft = btn.offsetLeft;
+      const nextWidth = btn.offsetWidth;
+      setIndicator((prev) =>
+        prev.left === nextLeft && prev.width === nextWidth
+          ? prev
+          : { left: nextLeft, width: nextWidth },
+      );
+      setHasMeasured(true);
+    };
+    measure();
+    const rafId = window.requestAnimationFrame(measure);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(container);
+    for (const btn of Object.values(buttonRefs.current)) {
+      if (btn) ro?.observe(btn);
+    }
+    let cancelled = false;
+    if (typeof document !== "undefined" && "fonts" in document) {
+      void (document as Document & { fonts?: FontFaceSet }).fonts?.ready.then(() => {
+        if (!cancelled) measure();
+      });
+    }
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      ro?.disconnect();
+    };
+  }, [value, locale]);
+
+  useEffect(() => {
+    if (prevValueRef.current !== value) {
+      setMorphing(true);
+      const timer = window.setTimeout(() => setMorphing(false), 200);
+      prevValueRef.current = value;
+      return () => window.clearTimeout(timer);
+    }
+  }, [value]);
+
+  return (
+    <div
+      ref={containerRef}
+      role="tablist"
+      aria-label={ariaLabel}
+      onMouseLeave={() => onHoverItem(null)}
+      className="ep-stream-quality-rail"
+    >
+      {indicator.width > 0 && (
+        <span
+          aria-hidden="true"
+          data-measured={hasMeasured ? "true" : undefined}
+          className="ep-stream-quality-lens-wrap"
+          style={{
+            width: `${indicator.width}px`,
+            transform: `translateX(${indicator.left}px)`,
+          }}
+        >
+          <span
+            data-quality={value}
+            data-morphing={morphing ? "true" : undefined}
+            className="ep-stream-quality-lens"
+          />
+        </span>
+      )}
+      {items.map((item) => {
+        const active = item.value === value;
+        const meta = STREAM_QUALITY_META[item.value];
+        const isNumeric = item.value === "low" || item.value === "medium" || item.value === "high";
+        return (
+          <button
+            key={item.value}
+            ref={(el) => {
+              buttonRefs.current[item.value] = el;
+            }}
+            type="button"
+            role="tab"
+            data-tile-quality={item.value}
+            aria-selected={active}
+            aria-label={item.label}
+            onMouseEnter={() => onHoverItem(item.value)}
+            onFocus={() => onHoverItem(item.value)}
+            onBlur={() => onHoverItem(null)}
+            onKeyDown={(e) => {
+              const curIdx = items.findIndex((it) => it.value === item.value);
+              let nextItem: (typeof items)[number] | undefined;
+              if (e.key === "ArrowRight") {
+                const delta = isRtl ? -1 : 1;
+                nextItem = items[(curIdx + delta + items.length) % items.length];
+              } else if (e.key === "ArrowLeft") {
+                const delta = isRtl ? 1 : -1;
+                nextItem = items[(curIdx + delta + items.length) % items.length];
+              } else if (e.key === "Home") {
+                nextItem = items[0];
+              } else if (e.key === "End") {
+                nextItem = items[items.length - 1];
+              }
+              if (nextItem) {
+                e.preventDefault();
+                onChange(nextItem.value);
+                buttonRefs.current[nextItem.value]?.focus();
+              }
+            }}
+            onClick={() => onChange(item.value)}
+            className={`ep-stream-quality-tile ep-press ${
+              active ? "text-white" : "text-white/55 hover:text-white/90"
+            }`}
+          >
+            <span
+              className={`inline-flex items-center justify-center transition-colors duration-250 ${
+                active && !isNumeric ? meta.activeTone : active ? "text-white" : "text-white/65"
+              }`}
+            >
+              {item.primary}
+            </span>
+            <span
+              dir={isNumeric ? "ltr" : undefined}
+              className={`whitespace-nowrap leading-none transition-colors duration-250 ${
+                isNumeric
+                  ? "text-[8.5px] font-semibold tracking-[0.08em]"
+                  : "text-[9.5px] font-medium"
+              } ${active ? meta.activeTone : "text-white/45"}`}
+            >
+              {item.secondary}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 const STREAM_MODE_META: Record<
   StreamDataMode,
@@ -184,7 +397,7 @@ function StreamModeRail({
             >
               {item.icon}
             </span>
-            <span className="text-[11.5px] leading-none whitespace-nowrap">{item.label}</span>
+            <span className="text-[11px] leading-none whitespace-nowrap">{item.label}</span>
           </button>
         );
       })}
@@ -218,6 +431,7 @@ export const StreamPanel = memo(function StreamPanel({
   const streamDataMode = useStreamStore((s) => s.dataMode);
   const streamDataSaver = useStreamStore((s) => s.dataSaver);
   const qualityPriority = useStreamStore((s) => s.qualityPriority);
+  const allowViewerQualityControl = useStreamStore((s) => s.allowViewerQualityControl);
   const streamSwarmStats = useStreamStore((s) => s.swarmStats);
   const streamBitrateKbps = useStreamStore((s) => s.bitrateKbps);
   const shaderCasFsr = useStreamStore((s) => s.shaderCasFsr);
@@ -226,6 +440,7 @@ export const StreamPanel = memo(function StreamPanel({
   const setStreamQuality = useStreamStore((s) => s.setQualityPreset);
   const setStreamDataMode = useStreamStore((s) => s.setDataMode);
   const setQualityPriority = useStreamStore((s) => s.setQualityPriority);
+  const setAllowViewerQualityControl = useStreamStore((s) => s.setAllowViewerQualityControl);
   const setStreamBitrateKbps = useStreamStore((s) => s.setBitrateKbps);
   const setShaderCasFsr = useStreamStore((s) => s.setShaderCasFsr);
   const setShaderAnime4k = useStreamStore((s) => s.setShaderAnime4k);
@@ -234,21 +449,29 @@ export const StreamPanel = memo(function StreamPanel({
 
   const [switchingQuality, setSwitchingQuality] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [hoveredQuality, setHoveredQuality] = useState<StreamQualityPreset | null>(null);
   const [hoveredDataMode, setHoveredDataMode] = useState<StreamDataMode | null>(null);
 
-  if (streamRole === "idle") return null;
+  const isIdleHostSetup =
+    streamRole === "idle" && Boolean(selectedFilePath) && !activeStream;
+
+  if (streamRole === "idle" && !isIdleHostSetup) return null;
 
   const bitrateLabel = `${Math.round(streamBitrateKbps || activeStream?.bitrateKbps || 0)} kbps`;
 
-  const headerTitle =
-    streamRole === "host"
+  const headerTitle = isIdleHostSetup
+    ? isAr
+      ? "بث مباشر للغرفة"
+      : "Stream to Room"
+    : streamRole === "host"
       ? t("stream.hostingBadge")
       : activeStream?.hostUsername
         ? `${t("stream.watchingBadge")} · ${maskPeerDisplayName(activeStream.hostUsername, hideParticipants, isAr)}`
         : t("stream.watchingBadge");
 
   const previewQuality = hoveredQuality ?? streamQuality;
+  const previewQualityMeta = STREAM_QUALITY_META[previewQuality];
   const qualityDetailLabel = switchingQuality
     ? isAr
       ? "جارٍ التبديل…"
@@ -259,28 +482,7 @@ export const StreamPanel = memo(function StreamPanel({
         : "Adaptive"
       : previewQuality === "audio"
         ? t("stream.modeAudio")
-        : `${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`;
-
-  const qualityCaption =
-    previewQuality === "auto"
-      ? isAr
-        ? "يضبط الجودة تلقائياً حسب سرعة الإنترنت"
-        : "Adjusts resolution automatically to your connection"
-      : previewQuality === "low"
-        ? isAr
-          ? `جودة خفيفة للإنترنت الضعيف · ${STREAM_QUALITY_PROFILES.low.targetKbps} kbps`
-          : `Light quality for slower connections · ${STREAM_QUALITY_PROFILES.low.targetKbps} kbps`
-        : previewQuality === "medium"
-          ? isAr
-            ? `جودة HD مناسبة لأغلب الاتصالات · ${STREAM_QUALITY_PROFILES.medium.targetKbps} kbps`
-            : `Balanced HD quality for most rooms · ${STREAM_QUALITY_PROFILES.medium.targetKbps} kbps`
-          : previewQuality === "high"
-            ? isAr
-              ? `أعلى جودة للإنترنت السريع · ${STREAM_QUALITY_PROFILES.high.targetKbps} kbps`
-              : `Crisp Full HD for fast upload links · ${STREAM_QUALITY_PROFILES.high.targetKbps} kbps`
-            : isAr
-              ? `صوت وترجمة فقط بأقل استهلاك · ${STREAM_QUALITY_PROFILES.audio.targetKbps} kbps`
-              : `Audio & subtitles only with minimal data · ${STREAM_QUALITY_PROFILES.audio.targetKbps} kbps`;
+        : `${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`;
 
   const previewDataMode = hoveredDataMode ?? streamDataMode;
   const dataModeLabel =
@@ -296,19 +498,6 @@ export const StreamPanel = memo(function StreamPanel({
           ? "أقصى سرعة"
           : "Full Relay";
 
-  const dataModeCaption =
-    previewDataMode === "balanced"
-      ? isAr
-        ? "توازن مثالي بين الجودة وسلاسة البث"
-        : "Balanced quality and peer sharing for smooth playback"
-      : previewDataMode === "saver"
-        ? isAr
-          ? "يقلّل استهلاك الباقة للإنترنت المحدود"
-          : "Reduces upload and data use on limited connections"
-        : isAr
-          ? "أعلى سرعة مشاركة لبث أنعم مع الغرفة"
-          : "Maximum peer relay speed to take load off the host";
-
   const previewModeMeta = STREAM_MODE_META[previewDataMode];
 
   return (
@@ -317,7 +506,7 @@ export const StreamPanel = memo(function StreamPanel({
       role="menu"
       data-stream-mode={previewDataMode}
       aria-label={isAr ? "خيارات البث المباشر" : "Live stream controls"}
-      className="flex flex-col gap-3.5"
+      className="flex flex-col gap-3"
     >
       <div className="px-1.5 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -329,30 +518,32 @@ export const StreamPanel = memo(function StreamPanel({
             {headerTitle}
           </span>
         </div>
-        <GlassHoverTip
-          placement="top"
-          label={
-            streamSwarmStats
-              ? `${t("stream.swarmMirrors")}: ${streamSwarmStats.activeMirrors} · ${t("stream.swarmRelayed")}: ${streamSwarmStats.relayedPeers}`
-              : t("stream.liveBadge")
-          }
-          detail={
-            streamSwarmStats && streamSwarmStats.role === "host"
-              ? `${t("stream.swarmUploadRatio")}: ${streamSwarmStats.uploadMultiplier.toFixed(2)}×`
-              : undefined
-          }
-        >
-          <span
-            dir="ltr"
-            className="inline-flex items-center gap-1.5 num text-[11px] font-medium text-white/50 shrink-0"
+        {!isIdleHostSetup && (
+          <GlassHoverTip
+            placement="top"
+            label={
+              streamSwarmStats
+                ? `${t("stream.swarmMirrors")}: ${streamSwarmStats.activeMirrors} · ${t("stream.swarmRelayed")}: ${streamSwarmStats.relayedPeers}`
+                : t("stream.liveBadge")
+            }
+            detail={
+              streamSwarmStats && streamSwarmStats.role === "host"
+                ? `${t("stream.swarmUploadRatio")}: ${streamSwarmStats.uploadMultiplier.toFixed(2)}×`
+                : undefined
+            }
           >
-            <AppStreamBitrateIcon
-              size={12}
-              className={`shrink-0 transition-colors duration-300 ${previewModeMeta.accentText}`}
-            />
-            <span>{bitrateLabel}</span>
-          </span>
-        </GlassHoverTip>
+            <span
+              dir="ltr"
+              className="inline-flex items-center gap-1.5 num text-[11px] font-medium text-white/50 shrink-0"
+            >
+              <AppStreamBitrateIcon
+                size={12}
+                className={`shrink-0 transition-colors duration-300 ${previewModeMeta.accentText}`}
+              />
+              <span>{bitrateLabel}</span>
+            </span>
+          </GlassHoverTip>
+        )}
       </div>
 
       <div className="space-y-1.5">
@@ -362,30 +553,21 @@ export const StreamPanel = memo(function StreamPanel({
             <span>{isAr ? "الجودة" : "Quality"}</span>
           </span>
           <span
-            className={`num font-medium normal-case tracking-normal ${
-              switchingQuality ? "text-emerald-200/80" : "text-white/40"
+            dir={previewQuality !== "auto" && previewQuality !== "audio" ? "ltr" : undefined}
+            className={`num font-medium normal-case tracking-normal transition-colors duration-300 ${
+              switchingQuality ? "text-emerald-200/80" : previewQualityMeta.accentText
             }`}
           >
             {qualityDetailLabel}
           </span>
         </div>
         <div className={switchingQuality ? "opacity-65 pointer-events-none" : undefined}>
-          <SegmentedTabs
+          <StreamQualityRail
             ariaLabel={isAr ? "جودة البث" : "Stream quality"}
-            size="sm"
-            variant="tray"
-            fullWidth
+            autoLabel={t("stream.qualityAuto")}
+            audioLabel={t("stream.qualityAudio")}
             value={streamQuality}
             onHoverItem={setHoveredQuality}
-            items={(
-              [
-                { value: "auto", label: t("stream.qualityAuto") },
-                { value: "low", label: t("stream.qualityLow") },
-                { value: "medium", label: t("stream.qualityMedium") },
-                { value: "high", label: t("stream.qualityHigh") },
-                { value: "audio", label: t("stream.qualityAudio") },
-              ] as Array<{ value: StreamQualityPreset; label: string }>
-            )}
             onChange={(preset) => {
               if (switchingQuality || stopping || preset === streamQuality) return;
               const prevPreset = streamQuality;
@@ -448,6 +630,12 @@ export const StreamPanel = memo(function StreamPanel({
                 return;
               }
               setStreamQuality(preset);
+              if (isIdleHostSetup) {
+                if (preset !== "auto") {
+                  setStreamBitrateKbps(STREAM_QUALITY_PROFILES[preset].targetKbps);
+                }
+                return;
+              }
               if (!selectedFilePath) {
                 const profile =
                   preset === "auto"
@@ -493,24 +681,17 @@ export const StreamPanel = memo(function StreamPanel({
             }}
           />
         </div>
-        <p className="px-1.5 text-[11px] text-white/55 leading-snug">
-          {streamRole === "viewer" && previewQuality !== "audio" && previewQuality !== "auto"
-            ? isAr
-              ? `يطلب من المضيف ضبط جودة البث للغرفة على ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`
-              : `Requests host to switch room quality to ${STREAM_QUALITY_PROFILES[previewQuality].maxHeight}p · ${STREAM_QUALITY_PROFILES[previewQuality].targetKbps} kbps`
-            : qualityCaption}
-        </p>
         {streamRole === "host" &&
           streamSwarmStats?.betterHostPeer &&
           (streamSwarmStats.betterHostUploadKbps ?? 0) >= 1200 && (
             <p className="px-1.5 pt-0.5 text-[11px] text-emerald-200/80 leading-snug">
               {isAr
-                ? `${maskPeerDisplayName(streamSwarmStats.betterHostPeer, hideParticipants, isAr)} لديه نفس الملف وسرعة رفع أعلى (${(
+                ? `${maskPeerDisplayName(streamSwarmStats.betterHostPeer, hideParticipants, isAr)} أسرع (${(
                     (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
-                  ).toFixed(1)} ميجا) — يمكنه الاستضافة لبث أكثر سلاسة`
-                : `${maskPeerDisplayName(streamSwarmStats.betterHostPeer, hideParticipants, isAr)} has the same file with faster upload (${(
+                  ).toFixed(1)} ميجا) — مناسب للاستضافة`
+                : `${maskPeerDisplayName(streamSwarmStats.betterHostPeer, hideParticipants, isAr)} has faster upload (${(
                     (streamSwarmStats.betterHostUploadKbps ?? 0) / 1000
-                  ).toFixed(1)} Mbps) — can host for smoother playback`}
+                  ).toFixed(1)} Mbps)`}
             </p>
           )}
       </div>
@@ -535,17 +716,17 @@ export const StreamPanel = memo(function StreamPanel({
             {
               value: "saver",
               label: t("stream.dataModeSaver"),
-              icon: <AppStreamModeSaverIcon size={13} />,
+              icon: <AppStreamModeSaverIcon size={12} />,
             },
             {
               value: "balanced",
               label: t("stream.dataModeBalanced"),
-              icon: <AppStreamModeBalancedIcon size={13} />,
+              icon: <AppStreamModeBalancedIcon size={12} />,
             },
             {
               value: "full",
               label: t("stream.dataModeFull"),
-              icon: <AppStreamModeFullIcon size={13} />,
+              icon: <AppStreamModeFullIcon size={12} />,
             },
           ]}
           onChange={(mode) => {
@@ -561,50 +742,92 @@ export const StreamPanel = memo(function StreamPanel({
             });
           }}
         />
-        <p className="px-1.5 text-[11px] text-white/55 leading-snug">
-          {dataModeCaption}
-        </p>
       </div>
 
-      {streamRole === "host" && (
-        <div className="space-y-1">
-          <button
-            type="button"
-            role="menuitemcheckbox"
-            aria-checked={qualityPriority && streamDataMode !== "saver"}
-            disabled={streamDataMode === "saver"}
-            onClick={() => {
-              const prevPriority = qualityPriority;
-              const next = !qualityPriority;
-              setQualityPriority(next);
-              void streamSetQualityPriority(next).catch(() => {
-                setQualityPriority(prevPriority);
-                pushNote(
-                  "error",
-                  isAr ? "تعذّر تحديث أولوية الجودة" : "Could not update quality priority",
-                );
-                playSoundCue("errorTone");
-              });
-            }}
-            className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+      {(streamRole === "host" || isIdleHostSetup) && (
+        <div className="space-y-0.5">
+          <GlassHoverTip
+            placement="top"
+            delayMs={380}
+            label={t("stream.qualityPriority")}
+            detail={t("stream.qualityPriorityDesc")}
+            className="block w-full"
           >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <AppStreamQualityIcon
-                size={14}
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  qualityPriority && streamDataMode !== "saver" ? "text-ok" : "text-secondary"
-                }`}
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={qualityPriority && streamDataMode !== "saver"}
+              disabled={streamDataMode === "saver"}
+              onClick={() => {
+                const prevPriority = qualityPriority;
+                const next = !qualityPriority;
+                setQualityPriority(next);
+                void streamSetQualityPriority(next).catch(() => {
+                  setQualityPriority(prevPriority);
+                  pushNote(
+                    "error",
+                    isAr ? "تعذّر تحديث أولوية الجودة" : "Could not update quality priority",
+                  );
+                  playSoundCue("errorTone");
+                });
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <AppStreamQualityIcon
+                  size={14}
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    qualityPriority && streamDataMode !== "saver" ? "text-ok" : "text-secondary"
+                  }`}
+                />
+                <span className="truncate">{t("stream.qualityPriority")}</span>
+              </span>
+              <GlassSwitchTrack
+                checked={qualityPriority && streamDataMode !== "saver"}
+                size="sm"
               />
-              <span className="truncate">{t("stream.qualityPriority")}</span>
-            </span>
-            <GlassSwitchTrack
-              checked={qualityPriority && streamDataMode !== "saver"}
-              size="sm"
-            />
-          </button>
-          <p className="px-1.5 text-[11px] text-white/55 leading-snug">
-            {t("stream.qualityPriorityDesc")}
-          </p>
+            </button>
+          </GlassHoverTip>
+          <GlassHoverTip
+            placement="top"
+            delayMs={380}
+            label={t("stream.allowViewerQuality")}
+            detail={t("stream.allowViewerQualityDesc")}
+            className="block w-full"
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={allowViewerQualityControl}
+              onClick={() => {
+                const prevAllowed = allowViewerQualityControl;
+                const next = !allowViewerQualityControl;
+                setAllowViewerQualityControl(next);
+                void streamSetAllowViewerQuality(next).catch(() => {
+                  setAllowViewerQualityControl(prevAllowed);
+                  pushNote(
+                    "error",
+                    isAr
+                      ? "تعذّر تحديث صلاحية تغيير الجودة"
+                      : "Could not update viewer quality setting",
+                  );
+                  playSoundCue("errorTone");
+                });
+              }}
+              className="ep-menu-row ep-press w-full flex items-center justify-between gap-3 px-2.5 py-1.5 rounded-xl text-start text-xs text-primary/95 hover:text-white cursor-pointer"
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <AppStreamBitrateIcon
+                  size={14}
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    allowViewerQualityControl ? "text-ok" : "text-secondary"
+                  }`}
+                />
+                <span className="truncate">{t("stream.allowViewerQuality")}</span>
+              </span>
+              <GlassSwitchTrack checked={allowViewerQualityControl} size="sm" />
+            </button>
+          </GlassHoverTip>
           {streamSwarmStats?.dualTierActive && (
             <div className="px-1.5 pt-0.5 flex items-center gap-1.5 text-[11px] text-white/70 leading-snug">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
@@ -683,7 +906,33 @@ export const StreamPanel = memo(function StreamPanel({
         </div>
       )}
 
-      {streamRole === "host" ? (
+      {isIdleHostSetup ? (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={starting}
+          onClick={() => {
+            if (starting) return;
+            setStarting(true);
+            void startOrUpdateHostStream(
+              streamQuality,
+              false,
+              t("stream.subtitlesExtractedToast"),
+            )
+              .catch(() => {
+                pushNote("error", t("stream.errorStart"));
+                playSoundCue("errorTone");
+              })
+              .finally(() => {
+                setStarting(false);
+              });
+          }}
+          className="ep-glass-stream-pill ep-press w-full h-9 rounded-full inline-flex items-center justify-center gap-2 text-xs font-semibold text-white cursor-pointer disabled:opacity-50 whitespace-nowrap"
+        >
+          <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-100" />
+          <span>{starting ? (isAr ? "جارٍ بدء البث…" : "Starting…") : t("stream.start")}</span>
+        </button>
+      ) : streamRole === "host" ? (
         <button
           type="button"
           role="menuitem"
@@ -725,7 +974,7 @@ export const StreamPanel = memo(function StreamPanel({
               onLeaveStream
                 ? onLeaveStream()
                 : streamViewerLeave().then(() => {
-                    resetStreamStore();
+                    useStreamStore.getState().leaveViewer();
                   }),
             )
               .then(() => {

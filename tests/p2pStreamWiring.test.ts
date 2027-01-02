@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { buildSync } from "esbuild";
 import { parseMpvPausedForCachePayload } from "../src/lib/mpvPayload.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
@@ -220,4 +223,208 @@ test("parseMpvPausedForCachePayload handles backend object and legacy boolean pa
   assert.deepEqual(parseMpvPausedForCachePayload(true), { buffering: true });
   assert.deepEqual(parseMpvPausedForCachePayload(null), { buffering: false });
   assert.deepEqual(parseMpvPausedForCachePayload(undefined), { buffering: false });
+});
+
+test("viewer leave preserves activeStream, allows rejoin, and Voice dock exposes Request Stream", async () => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-stream-wiring-"));
+  const outFile = path.join(outDir, "bundle.mjs");
+  const prevStorage = (globalThis as unknown as { localStorage?: Storage }).localStorage;
+  const mem = new Map<string, string>();
+  (globalThis as unknown as { localStorage: Storage }).localStorage = {
+    get length() {
+      return mem.size;
+    },
+    clear() {
+      mem.clear();
+    },
+    getItem(k: string) {
+      return mem.get(k) ?? null;
+    },
+    key(i: number) {
+      return Array.from(mem.keys())[i] ?? null;
+    },
+    removeItem(k: string) {
+      mem.delete(k);
+    },
+    setItem(k: string, v: string) {
+      mem.set(k, v);
+    },
+  };
+  let useStreamStore: typeof import("../src/store/useStreamStore").useStreamStore;
+  let useRecentRoomsStore: typeof import("../src/store/useRecentRoomsStore").useRecentRoomsStore;
+  try {
+    buildSync({
+      stdin: {
+        contents: `
+          export { useStreamStore } from "./src/store/useStreamStore.ts";
+          export { useRecentRoomsStore } from "./src/store/useRecentRoomsStore.ts";
+        `,
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "neutral",
+      outfile: outFile,
+    });
+    const mod = (await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)) as {
+      useStreamStore: typeof import("../src/store/useStreamStore").useStreamStore;
+      useRecentRoomsStore: typeof import("../src/store/useRecentRoomsStore").useRecentRoomsStore;
+    };
+    useStreamStore = mod.useStreamStore;
+    useRecentRoomsStore = mod.useRecentRoomsStore;
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
+
+  try {
+    const sampleStream = {
+      sessionId: "abcdef0123456789abcdef0123456789",
+      hostUsername: "HostUser",
+      mode: "transcode" as const,
+      mediaName: "Inception.2010.mkv",
+      durationSecs: 8880,
+      segDurationMs: 3000,
+      bitrateKbps: 750,
+      hasHdr: false,
+    };
+
+    useStreamStore.getState().reset();
+    useStreamStore.getState().setActiveStream(sampleStream);
+    useStreamStore.getState().setRole("viewer");
+    useStreamStore.getState().setBufferedAheadMs(4200);
+    useStreamStore.getState().setIsBufferingOverlay(true);
+    useStreamStore.getState().setAudioOnlyEmergency(true);
+    useStreamStore.getState().setHwdecFallbackActive(true);
+    useStreamStore.getState().setBigSeekPendingSecs(120);
+    useStreamStore.getState().setBitrateKbps(750);
+
+    // leaveViewer resets transient viewer playback state while preserving activeStream so viewer can rejoin
+    useStreamStore.getState().leaveViewer();
+    const afterLeave = useStreamStore.getState();
+    assert.equal(afterLeave.role, "idle");
+    assert.deepEqual(afterLeave.activeStream, sampleStream);
+    assert.equal(afterLeave.bufferedAheadMs, 0);
+    assert.equal(afterLeave.isBufferingOverlay, false);
+    assert.equal(afterLeave.audioOnlyEmergency, false);
+    assert.equal(afterLeave.hwdecFallbackActive, false);
+    assert.equal(afterLeave.bigSeekPendingSecs, null);
+    assert.equal(afterLeave.bitrateKbps, 750);
+
+    // reset() still clears activeStream on full room leave / host stop
+    useStreamStore.getState().reset();
+    assert.equal(useStreamStore.getState().activeStream, null);
+
+    // clearLastFilePath removes stale lastFilePath cleanly
+    useRecentRoomsStore.getState().clearAll();
+    useRecentRoomsStore.getState().recordJoin({
+      roomName: "123456",
+      serverHost: "https://sync.epilod.com",
+      literalRoom: false,
+      hasPassword: false,
+      lastFilePath: "D:\\Movies\\OldMovie.mkv",
+    });
+    const room = useRecentRoomsStore.getState().rooms[0];
+    assert.ok(room);
+    assert.equal(room.lastFilePath, "D:\\Movies\\OldMovie.mkv");
+    useRecentRoomsStore.getState().clearLastFilePath(room.id);
+    assert.equal(useRecentRoomsStore.getState().rooms[0]?.lastFilePath, undefined);
+    useRecentRoomsStore.getState().clearAll();
+  } finally {
+    if (prevStorage === undefined) {
+      delete (globalThis as unknown as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as unknown as { localStorage: Storage }).localStorage = prevStorage;
+    }
+  }
+
+  // Source wiring checks for WatchRoom, RoomPanel, StreamPanel, and PartyVoiceStage
+  const watchRoom = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
+    "utf8",
+  );
+  const roomPanel = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/RoomPanel.tsx"),
+    "utf8",
+  );
+  const streamPanel = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/StreamPanel.tsx"),
+    "utf8",
+  );
+  const voiceStage = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/PartyVoiceStage.tsx"),
+    "utf8",
+  );
+
+  assert.equal(watchRoom.includes("useStreamStore.getState().leaveViewer()"), true);
+  assert.equal(
+    watchRoom.includes("handleLeaveActiveStreamRef.current?.({ force: true, clearActiveStream: true })"),
+    true,
+  );
+  assert.equal(roomPanel.includes("useStreamStore.getState().leaveViewer()"), true);
+  assert.equal(streamPanel.includes("useStreamStore.getState().leaveViewer()"), true);
+  assert.equal(watchRoom.includes("resolveRecentRoomAutoRestoreAction"), true);
+  assert.equal(voiceStage.includes("showVoiceDockRequest"), true);
+  assert.match(voiceStage, /showVoiceDockRequest[\s\S]*?onRequestStream[\s\S]*?ep-glass-stream-soft/);
+});
+
+test("StreamModeRail is compact & stroke-free, and viewer quality control requires host approval by default", async () => {
+  const globalsCss = fs.readFileSync(
+    path.join(REPO_ROOT, "src/styles/globals.css"),
+    "utf8",
+  );
+  const qualityRailSlice = globalsCss.slice(
+    globalsCss.indexOf(".ep-stream-quality-rail {"),
+    globalsCss.indexOf(".ep-stream-mode-rail {"),
+  );
+  assert.equal(qualityRailSlice.includes("inset 0 0 0 1px"), false, "StreamQualityRail/lens must not have inset 1px stroke");
+  const railSlice = globalsCss.slice(
+    globalsCss.indexOf(".ep-stream-mode-rail {"),
+    globalsCss.indexOf(".ep-stream-mode-tile[aria-selected="),
+  );
+  assert.equal(railSlice.includes("inset 0 0 0 1px"), false, "StreamModeRail/lens must not have inset 1px stroke");
+  const tileHeightMatch = railSlice.match(/\.ep-stream-mode-tile\s*\{[\s\S]*?height:\s*(\d+)px;/);
+  assert.ok(tileHeightMatch && Number(tileHeightMatch[1]) <= 26, "StreamModeRail tiles must stay compact (<= 26px)");
+
+  const streamPanel = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/StreamPanel.tsx"),
+    "utf8",
+  );
+  assert.equal(streamPanel.includes("<StreamQualityRail"), true);
+  const watchRoom = fs.readFileSync(
+    path.join(REPO_ROOT, "src/components/WatchRoom.tsx"),
+    "utf8",
+  );
+  assert.equal(streamPanel.includes('t("stream.allowViewerQuality")'), true);
+  assert.equal(streamPanel.includes("streamSetAllowViewerQuality"), true);
+  assert.equal(watchRoom.includes("onStreamQualityRequest"), true);
+  assert.equal(watchRoom.includes('"stream:quality-req"'), true);
+
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), "epilod-stream-qperm-"));
+  const outFile = path.join(outDir, "bundle.mjs");
+  try {
+    buildSync({
+      stdin: {
+        contents: `export { useStreamStore } from "./src/store/useStreamStore.ts";`,
+        resolveDir: REPO_ROOT,
+        loader: "ts",
+      },
+      bundle: true,
+      format: "esm",
+      platform: "neutral",
+      outfile: outFile,
+    });
+    const { useStreamStore } = (await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)) as {
+      useStreamStore: typeof import("../src/store/useStreamStore").useStreamStore;
+    };
+    assert.equal(useStreamStore.getState().allowViewerQualityControl, false);
+    useStreamStore.getState().setAllowViewerQualityControl(true);
+    useStreamStore.getState().leaveViewer();
+    assert.equal(useStreamStore.getState().allowViewerQualityControl, true);
+    useStreamStore.getState().reset();
+    assert.equal(useStreamStore.getState().allowViewerQualityControl, true);
+    useStreamStore.getState().setAllowViewerQualityControl(false);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+  }
 });

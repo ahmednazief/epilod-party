@@ -43,9 +43,11 @@ async function loadTestModules() {
         contents: `
           export * as playerActions from "./src/lib/playerActions.ts";
           export * as seriesTrackPrefs from "./src/lib/seriesTrackPrefs.ts";
+          export * as sharedSubtitleActions from "./src/lib/sharedSubtitleActions.ts";
           export * as persist from "./src/lib/persist.ts";
           export { normalizeMpvTracks } from "./src/lib/mpv.ts";
           export { useAppStore } from "./src/store/useAppStore.ts";
+          export { useNotificationStore } from "./src/store/useNotificationStore.ts";
           export { usePlayerStore } from "./src/store/usePlayerStore.ts";
           export { useSubtitleStore } from "./src/store/useSubtitleStore.ts";
         `,
@@ -62,9 +64,11 @@ async function loadTestModules() {
     return (await import(`${pathToFileURL(outFile).href}?t=${Date.now()}`)) as {
       playerActions: typeof import("../src/lib/playerActions");
       seriesTrackPrefs: typeof import("../src/lib/seriesTrackPrefs");
+      sharedSubtitleActions: typeof import("../src/lib/sharedSubtitleActions");
       persist: typeof import("../src/lib/persist");
       normalizeMpvTracks: typeof import("../src/lib/mpv")["normalizeMpvTracks"];
       useAppStore: typeof import("../src/store/useAppStore")["useAppStore"];
+      useNotificationStore: typeof import("../src/store/useNotificationStore")["useNotificationStore"];
       usePlayerStore: typeof import("../src/store/usePlayerStore")["usePlayerStore"];
       useSubtitleStore: typeof import("../src/store/useSubtitleStore")["useSubtitleStore"];
     };
@@ -274,4 +278,94 @@ test("autoEnableEmbeddedSubtitle respects seriesTrackPrefs off and preferred lan
       (globalThis as Record<string, unknown>).window = prevWindow;
     }
   }
+});
+
+test("planSharedSubtitleToast coalesces rapid subtitle bursts and resets across senders/windows", async () => {
+  installMockLocalStorage();
+  const m = await loadTestModules();
+  const { planSharedSubtitleToast, SHARED_SUB_BATCH_TAG, SHARED_SUB_BURST_WINDOW_MS } =
+    m.sharedSubtitleActions;
+
+  const first = planSharedSubtitleToast(
+    null,
+    { id: "sub_1", sender: "Omar", fileName: "Arabic.srt" },
+    1000,
+    false,
+  );
+  assert.equal(first.tag, SHARED_SUB_BATCH_TAG);
+  assert.equal(first.actionKind, "apply");
+  assert.equal(first.actionLabel, "Apply");
+  assert.equal(first.subtitleId, "sub_1");
+  assert.equal(first.message, 'Omar shared "Arabic.srt"');
+
+  const second = planSharedSubtitleToast(
+    first.nextState,
+    { id: "sub_2", sender: "Omar", fileName: "English.srt" },
+    2200,
+    false,
+  );
+  assert.equal(second.tag, SHARED_SUB_BATCH_TAG);
+  assert.equal(second.actionKind, "choose");
+  assert.equal(second.actionLabel, "Choose");
+  assert.equal(second.subtitleId, undefined);
+  assert.equal(second.message, "Omar shared 2 subtitles");
+
+  const secondAr = planSharedSubtitleToast(
+    first.nextState,
+    { id: "sub_2", sender: "Omar", fileName: "English.srt" },
+    2200,
+    true,
+  );
+  assert.equal(secondAr.actionKind, "choose");
+  assert.equal(secondAr.actionLabel, "اختيار");
+  assert.equal(secondAr.message, "شارك Omar ترجمتين");
+
+  const fourthAr = planSharedSubtitleToast(
+    { ...secondAr.nextState, count: 3 },
+    { id: "sub_4", sender: "Omar", fileName: "Spanish.srt" },
+    2600,
+    true,
+  );
+  assert.equal(fourthAr.message, "شارك Omar 4 ترجمات");
+
+  // After burst window expires, starts a fresh single Apply toast.
+  const afterWindow = planSharedSubtitleToast(
+    fourthAr.nextState,
+    { id: "sub_5", sender: "Omar", fileName: "New.srt" },
+    2600 + SHARED_SUB_BURST_WINDOW_MS + 100,
+    false,
+  );
+  assert.equal(afterWindow.actionKind, "apply");
+  assert.equal(afterWindow.subtitleId, "sub_5");
+
+  // Different sender resets to single Apply toast even within the window.
+  const otherSender = planSharedSubtitleToast(
+    second.nextState,
+    { id: "sub_6", sender: "Ali", fileName: "French.srt" },
+    2500,
+    false,
+  );
+  assert.equal(otherSender.actionKind, "apply");
+  assert.equal(otherSender.subtitleId, "sub_6");
+});
+
+test("useNotificationStore resets count on changed tag message and increments on identical repeat", async () => {
+  installMockLocalStorage();
+  const m = await loadTestModules();
+  const store = m.useNotificationStore.getState();
+  store.clearAll();
+
+  const id1 = store.push("info", 'Omar shared "Arabic.srt"', 0, "shared-sub-batch");
+  const id2 = store.push("info", "Omar shared 2 subtitles", 0, "shared-sub-batch");
+  assert.equal(id1, id2);
+  let item = m.useNotificationStore.getState().items[0];
+  assert.equal(item.message, "Omar shared 2 subtitles");
+  assert.equal(item.count, 1);
+  assert.equal(item.repeatSeq, 0);
+
+  store.push("info", "Omar shared 2 subtitles", 0, "shared-sub-batch");
+  item = m.useNotificationStore.getState().items[0];
+  assert.equal(item.count, 2);
+  assert.equal(item.repeatSeq, 1);
+  store.clearAll();
 });

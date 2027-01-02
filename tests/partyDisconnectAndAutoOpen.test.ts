@@ -655,3 +655,226 @@ test("resolveAutoOpenPartyMedia requires high confidence and falls back to banne
     assert.equal(highDecision.candidate.path, highCandidate.path);
   }
 });
+
+test("resolveAutoOpenPartyMedia ignores peer file changes while hosting or watching a stream", async () => {
+  const fm = await loadModules<typeof import("../src/lib/fileMismatch")>(
+    "src/lib/fileMismatch.ts",
+  );
+  const participants = [
+    {
+      username: "Viewer",
+      isReady: true,
+      isController: false,
+      isHost: false,
+      isAdmin: false,
+      fileName: "Old.Movie.2020.mkv",
+      fileDuration: 5400,
+      fileSize: 1_000_000_000,
+      fileMatch: "differentFile" as const,
+      sourceRelation: "differentMedia" as const,
+    },
+    {
+      username: "Host",
+      isReady: true,
+      isController: true,
+      isHost: true,
+      isAdmin: false,
+      fileName: "New.Movie.2025.mkv",
+      fileDuration: 6000,
+      fileSize: 1_500_000_000,
+      fileMatch: "matched" as const,
+    },
+  ];
+  const obs = fm.updatePeerFileObservations(new Map(), participants, "Host", 2_000);
+  const mismatch = fm.analyzePartyFileMismatch({
+    syncConnected: true,
+    participants,
+    localUsername: "Host",
+    localLoaded: true,
+    localFileName: "New.Movie.2025.mkv",
+  });
+  const candidate = {
+    path: "D:\\Movies\\Old.Movie.2020.mkv",
+    fileName: "Old.Movie.2020.mkv",
+    score: 120,
+    titleSimilarity: 1,
+    confidence: "high" as const,
+    sizeBytes: 1_000_000_000,
+    isCloudPlaceholder: false,
+    reason: "exact",
+  };
+
+  for (const streamRole of ["host", "viewer"] as const) {
+    const decision = fm.resolveAutoOpenPartyMedia({
+      mode: "auto",
+      syncConnected: true,
+      loadInFlight: false,
+      mismatch,
+      localMatches: [candidate],
+      searchingLocalMatches: false,
+      participants,
+      localUsername: "Host",
+      hostControlActive: false,
+      localIsController: true,
+      controllers: ["Host"],
+      peerFileObservations: obs,
+      handledAutoOpenKeys: new Set(),
+      lastLocalManualOpenAtMs: 1_000,
+      streamRole,
+    });
+    assert.equal(decision.action, "none");
+    assert.equal(decision.suppressBanner, false);
+  }
+});
+
+test("resolveRecentRoomAutoRestoreAction gates stale lastFilePath on room sync state and active stream", async () => {
+  const fm = await loadModules<typeof import("../src/lib/fileMismatch")>(
+    "src/lib/fileMismatch.ts",
+  );
+  const hostWithNewMovie = [
+    {
+      username: "Host",
+      isReady: true,
+      isController: true,
+      isHost: true,
+      isAdmin: false,
+      fileName: "Dune.Part.Two.2024.mkv",
+      fileDuration: 9900,
+      fileSize: 2_000_000_000,
+      fileMatch: "noLocalFile" as const,
+    },
+  ];
+  const hostWithNoFile = [
+    {
+      username: "Host",
+      isReady: false,
+      isController: true,
+      isHost: true,
+      isAdmin: false,
+      fileName: null,
+      fileDuration: 0,
+      fileSize: null,
+      fileMatch: "noLocalFile" as const,
+    },
+  ];
+
+  // 1. Solo mode or non-auto-restore loads immediately
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: false,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "disconnected",
+      hasActiveStream: false,
+      participants: [],
+      localUsername: "Me",
+    }),
+    "load",
+  );
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: false,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connecting",
+      hasActiveStream: false,
+      participants: [],
+      localUsername: "Me",
+    }),
+    "load",
+  );
+
+  // 2. Auto-restored recent room waits until sync connects
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connecting",
+      hasActiveStream: false,
+      participants: [],
+      localUsername: "Me",
+    }),
+    "wait",
+  );
+
+  // 3. Discards when a live stream is active for different or unspecified media
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connected",
+      hasActiveStream: true,
+      activeStreamMediaName: "Dune.Part.Two.2024.mkv",
+      participants: hostWithNewMovie,
+      localUsername: "Me",
+    }),
+    "discard",
+  );
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connected",
+      hasActiveStream: true,
+      activeStreamMediaName: null,
+      participants: hostWithNewMovie,
+      localUsername: "Me",
+    }),
+    "discard",
+  );
+
+  // 4. Discards when a remote peer already has a different movie open
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connected",
+      hasActiveStream: false,
+      participants: hostWithNewMovie,
+      localUsername: "Me",
+    }),
+    "discard",
+  );
+
+  // 5. Loads when room is empty, peers have no file, or peer has the same movie open
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connected",
+      hasActiveStream: false,
+      participants: [],
+      localUsername: "Me",
+    }),
+    "load",
+  );
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Old.Movie.mkv",
+      syncState: "connected",
+      hasActiveStream: false,
+      participants: hostWithNoFile,
+      localUsername: "Me",
+    }),
+    "load",
+  );
+  assert.equal(
+    fm.resolveRecentRoomAutoRestoreAction({
+      inPartyRoom: true,
+      roomEntryPrePlayEligible: true,
+      selectedFileName: "Dune.Part.Two.2024.mkv",
+      syncState: "connected",
+      hasActiveStream: false,
+      participants: hostWithNewMovie,
+      localUsername: "Me",
+    }),
+    "load",
+  );
+});

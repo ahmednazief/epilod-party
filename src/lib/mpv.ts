@@ -1195,6 +1195,30 @@ export async function streamViewerRequestQuality(
   await safeInvoke<void>("stream_viewer_request_quality", { targetKbps, maxHeight });
 }
 
+export async function streamSetAllowViewerQuality(enabled: boolean): Promise<void> {
+  if (!isDesktop()) return;
+  await safeInvoke<void>("stream_set_allow_viewer_quality", { enabled });
+}
+
+export async function onStreamQualityRequest(
+  cb: (payload: { requestedBy: string; targetKbps: number; maxHeight: number }) => void,
+): Promise<UnlistenFn> {
+  if (!isDesktop()) return noopUnlisten();
+  return listen<{ requestedBy: string; targetKbps: number; maxHeight: number }>(
+    "stream://quality-request",
+    (e) => {
+      if (
+        e.payload &&
+        typeof e.payload.requestedBy === "string" &&
+        typeof e.payload.targetKbps === "number" &&
+        typeof e.payload.maxHeight === "number"
+      ) {
+        cb(e.payload);
+      }
+    },
+  );
+}
+
 export async function streamHostSetQuality(
   targetKbps: number,
   maxHeight: number,

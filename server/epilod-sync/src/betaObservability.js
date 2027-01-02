@@ -75,6 +75,29 @@ const BETA_SCHEMA_STATEMENTS = [
     PRIMARY KEY (day_utc, hour_utc, category)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_cf_usage_day ON cf_usage_hourly(day_utc)`,
+  `CREATE TABLE IF NOT EXISTS session_network_usage (
+    id TEXT PRIMARY KEY,
+    created_at_ms INTEGER NOT NULL,
+    watcher_id TEXT NOT NULL DEFAULT '',
+    handle TEXT NOT NULL DEFAULT '',
+    app_version TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'viewer',
+    room_peers INTEGER NOT NULL DEFAULT 1,
+    duration_secs INTEGER NOT NULL DEFAULT 0,
+    stream_tx_bytes INTEGER NOT NULL DEFAULT 0,
+    stream_rx_bytes INTEGER NOT NULL DEFAULT 0,
+    voice_direct_tx_bytes INTEGER NOT NULL DEFAULT 0,
+    voice_direct_rx_bytes INTEGER NOT NULL DEFAULT 0,
+    voice_turn_tx_bytes INTEGER NOT NULL DEFAULT 0,
+    voice_turn_rx_bytes INTEGER NOT NULL DEFAULT 0,
+    total_bytes INTEGER NOT NULL DEFAULT 0,
+    avg_kbps INTEGER NOT NULL DEFAULT 0,
+    stream_mode TEXT NOT NULL DEFAULT '',
+    encoder TEXT NOT NULL DEFAULT '',
+    codec TEXT NOT NULL DEFAULT '',
+    used_turn INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_session_net_created ON session_network_usage(created_at_ms DESC)`,
 ];
 
 export async function ensureBetaObservabilitySchema(db) {
@@ -773,4 +796,251 @@ export async function getCfQuotaSummary(db, opts = {}) {
     },
     dailySeries: Array.from(byDay.values()),
   };
+}
+
+const VALID_NET_ROLES = new Set(["host", "viewer", "voice_only", "solo"]);
+const MAX_NET_BYTES = 500_000_000_000;
+const NET_USAGE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+function clampInt(v, min, max) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return min;
+  return Math.max(min, Math.min(max, Math.round(n)));
+}
+
+export async function recordNetworkUsageSession(db, payload, nowMs = Date.now()) {
+  if (!db) return { ok: false, error: "Storage unavailable" };
+  await ensureBetaObservabilitySchema(db);
+  if (!payload || typeof payload !== "object") {
+    return { ok: false, error: "Invalid payload" };
+  }
+
+  const streamTxBytes = clampInt(payload.streamTxBytes, 0, MAX_NET_BYTES);
+  const streamRxBytes = clampInt(payload.streamRxBytes, 0, MAX_NET_BYTES);
+  const voiceDirectTxBytes = clampInt(payload.voiceDirectTxBytes, 0, MAX_NET_BYTES);
+  const voiceDirectRxBytes = clampInt(payload.voiceDirectRxBytes, 0, MAX_NET_BYTES);
+  const voiceTurnTxBytes = clampInt(payload.voiceTurnTxBytes, 0, MAX_NET_BYTES);
+  const voiceTurnRxBytes = clampInt(payload.voiceTurnRxBytes, 0, MAX_NET_BYTES);
+  const durationSecs = clampInt(payload.durationSecs, 0, 86_400);
+  const totalBytes =
+    streamTxBytes +
+    streamRxBytes +
+    voiceDirectTxBytes +
+    voiceDirectRxBytes +
+    voiceTurnTxBytes +
+    voiceTurnRxBytes;
+
+  if (totalBytes < 4096 || durationSecs < 3) {
+    return { ok: false, error: "Empty session" };
+  }
+
+  const rawRole = clampStr(String(payload.role || "viewer"), 24).toLowerCase();
+  const role = VALID_NET_ROLES.has(rawRole) ? rawRole : "viewer";
+  const roomPeers = clampInt(payload.roomPeers, 1, 64);
+  const watcherId = sanitizeText(String(payload.watcherId || ""), 40);
+  const handle = sanitizeText(String(payload.handle || ""), 48);
+  const appVersion = sanitizeText(String(payload.appVersion || ""), 24);
+  const streamMode = sanitizeText(String(payload.streamMode || ""), 32);
+  const encoder = sanitizeText(String(payload.encoder || ""), 32);
+  const codec = sanitizeText(String(payload.codec || ""), 24);
+  const avgKbps = Math.round((totalBytes * 8) / Math.max(1, durationSecs) / 1000);
+  const usedTurn = voiceTurnTxBytes + voiceTurnRxBytes > 0 ? 1 : 0;
+  const id = randomId("net");
+
+  await db
+    .prepare(
+      `INSERT INTO session_network_usage (
+         id, created_at_ms, watcher_id, handle, app_version, role, room_peers,
+         duration_secs, stream_tx_bytes, stream_rx_bytes,
+         voice_direct_tx_bytes, voice_direct_rx_bytes,
+         voice_turn_tx_bytes, voice_turn_rx_bytes,
+         total_bytes, avg_kbps, stream_mode, encoder, codec, used_turn
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      id,
+      nowMs,
+      watcherId,
+      handle,
+      appVersion,
+      role,
+      roomPeers,
+      durationSecs,
+      streamTxBytes,
+      streamRxBytes,
+      voiceDirectTxBytes,
+      voiceDirectRxBytes,
+      voiceTurnTxBytes,
+      voiceTurnRxBytes,
+      totalBytes,
+      avgKbps,
+      streamMode,
+      encoder,
+      codec,
+      usedTurn
+    )
+    .run();
+
+  // Best-effort rolling 30-day retention cleanup.
+  try {
+    await db
+      .prepare("DELETE FROM session_network_usage WHERE created_at_ms < ?")
+      .bind(nowMs - NET_USAGE_RETENTION_MS)
+      .run();
+  } catch {}
+
+  return { ok: true, id, totalBytes, avgKbps, usedTurn: Boolean(usedTurn) };
+}
+
+export async function queryNetworkUsageSessions(
+  db,
+  { days = 14, limit = 80, role = "all", nowMs = Date.now() } = {}
+) {
+  if (!db) {
+    return {
+      ok: true,
+      days: 14,
+      summary: {
+        sessionCount: 0,
+        totalBytes: 0,
+        totalStreamTxBytes: 0,
+        totalStreamRxBytes: 0,
+        totalVoiceDirectBytes: 0,
+        totalVoiceTurnBytes: 0,
+        totalDurationSecs: 0,
+        avgDurationSecs: 0,
+        avgKbps: 0,
+        est2hMovieBytes: 0,
+        streamSharePct: 0,
+        voiceSharePct: 0,
+        turnSharePct: 0,
+      },
+      sessions: [],
+    };
+  }
+  await ensureBetaObservabilitySchema(db);
+  const cleanDays = clampInt(days, 1, 90);
+  const cleanLimit = clampInt(limit, 1, 200);
+  const cleanRole = String(role || "all").trim().toLowerCase();
+  const sinceMs = nowMs - cleanDays * 24 * 60 * 60 * 1000;
+
+  let res;
+  if (VALID_NET_ROLES.has(cleanRole)) {
+    res = await db
+      .prepare(
+        `SELECT * FROM session_network_usage
+         WHERE created_at_ms >= ? AND role = ?
+         ORDER BY created_at_ms DESC
+         LIMIT ?`
+      )
+      .bind(sinceMs, cleanRole, cleanLimit)
+      .all();
+  } else {
+    res = await db
+      .prepare(
+        `SELECT * FROM session_network_usage
+         WHERE created_at_ms >= ?
+         ORDER BY created_at_ms DESC
+         LIMIT ?`
+      )
+      .bind(sinceMs, cleanLimit)
+      .all();
+  }
+
+  const rows = Array.isArray(res?.results) ? res.results : [];
+  let totalBytes = 0;
+  let totalStreamTxBytes = 0;
+  let totalStreamRxBytes = 0;
+  let totalVoiceDirectBytes = 0;
+  let totalVoiceTurnBytes = 0;
+  let totalDurationSecs = 0;
+
+  const sessions = rows.map((r) => {
+    const stx = Number(r.stream_tx_bytes || 0);
+    const srx = Number(r.stream_rx_bytes || 0);
+    const vdtx = Number(r.voice_direct_tx_bytes || 0);
+    const vdrx = Number(r.voice_direct_rx_bytes || 0);
+    const vttx = Number(r.voice_turn_tx_bytes || 0);
+    const vtrx = Number(r.voice_turn_rx_bytes || 0);
+    const tb = Number(r.total_bytes || stx + srx + vdtx + vdrx + vttx + vtrx);
+    const dur = Math.max(1, Number(r.duration_secs || 0));
+    const est2h = Math.round((tb / dur) * 7200);
+
+    totalBytes += tb;
+    totalStreamTxBytes += stx;
+    totalStreamRxBytes += srx;
+    totalVoiceDirectBytes += vdtx + vdrx;
+    totalVoiceTurnBytes += vttx + vtrx;
+    totalDurationSecs += Number(r.duration_secs || 0);
+
+    return {
+      id: r.id,
+      createdAtMs: Number(r.created_at_ms || 0),
+      watcherId: r.watcher_id || "",
+      handle: r.handle || "",
+      appVersion: r.app_version || "",
+      role: r.role || "viewer",
+      roomPeers: Number(r.room_peers || 1),
+      durationSecs: Number(r.duration_secs || 0),
+      streamTxBytes: stx,
+      streamRxBytes: srx,
+      voiceDirectTxBytes: vdtx,
+      voiceDirectRxBytes: vdrx,
+      voiceTurnTxBytes: vttx,
+      voiceTurnRxBytes: vtrx,
+      totalBytes: tb,
+      avgKbps: Number(r.avg_kbps || 0),
+      est2hMovieBytes: est2h,
+      streamMode: r.stream_mode || "",
+      encoder: r.encoder || "",
+      codec: r.codec || "",
+      usedTurn: Boolean(r.used_turn),
+    };
+  });
+
+  const sessionCount = sessions.length;
+  const totalStreamBytes = totalStreamTxBytes + totalStreamRxBytes;
+  const totalVoiceBytes = totalVoiceDirectBytes + totalVoiceTurnBytes;
+  const avgDurationSecs = sessionCount > 0 ? Math.round(totalDurationSecs / sessionCount) : 0;
+  const avgKbps =
+    totalDurationSecs > 0 ? Math.round((totalBytes * 8) / totalDurationSecs / 1000) : 0;
+  const est2hMovieBytes =
+    totalDurationSecs > 0 ? Math.round((totalBytes / totalDurationSecs) * 7200) : 0;
+  const streamSharePct = totalBytes > 0 ? Math.round((totalStreamBytes / totalBytes) * 100) : 0;
+  const voiceSharePct = totalBytes > 0 ? Math.round((totalVoiceBytes / totalBytes) * 100) : 0;
+  const turnSharePct =
+    totalVoiceBytes > 0 ? Math.round((totalVoiceTurnBytes / totalVoiceBytes) * 100) : 0;
+
+  return {
+    ok: true,
+    days: cleanDays,
+    summary: {
+      sessionCount,
+      totalBytes,
+      totalStreamTxBytes,
+      totalStreamRxBytes,
+      totalVoiceDirectBytes,
+      totalVoiceTurnBytes,
+      totalDurationSecs,
+      avgDurationSecs,
+      avgKbps,
+      est2hMovieBytes,
+      streamSharePct,
+      voiceSharePct,
+      turnSharePct,
+    },
+    sessions,
+  };
+}
+
+export async function deleteNetworkUsageSession(db, id) {
+  if (!db) return false;
+  await ensureBetaObservabilitySchema(db);
+  const cleanId = clampStr(String(id || ""), 80);
+  if (!cleanId) return false;
+  const res = await db
+    .prepare("DELETE FROM session_network_usage WHERE id = ?")
+    .bind(cleanId)
+    .run();
+  return Boolean(res?.meta?.changes);
 }

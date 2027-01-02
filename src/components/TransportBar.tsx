@@ -105,6 +105,7 @@ export interface PlayBarLayout {
   showResyncLabel: boolean;
   showStreamLabel: boolean;
   showOpenFileButton: boolean;
+  showOpenFileLabel: boolean;
   showPartyCount: boolean;
   showPartyAvatarsInline: boolean;
   maxVisibleAvatars: number;
@@ -126,6 +127,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showResyncLabel: w >= 1140,
       showStreamLabel: true,
       showOpenFileButton: true,
+      showOpenFileLabel: true,
       showPartyCount: true,
       showPartyAvatarsInline: true,
       maxVisibleAvatars: 3,
@@ -141,6 +143,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showResyncLabel: false,
       showStreamLabel: true,
       showOpenFileButton: true,
+      showOpenFileLabel: true,
       showPartyCount: false,
       showPartyAvatarsInline: true,
       maxVisibleAvatars: w >= 1000 ? 3 : w >= 920 ? 2 : 1,
@@ -156,6 +159,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showResyncLabel: false,
       showStreamLabel: false,
       showOpenFileButton: true,
+      showOpenFileLabel: false,
       showPartyCount: false,
       showPartyAvatarsInline: w >= 740,
       maxVisibleAvatars: w >= 780 ? 2 : w >= 740 ? 1 : 0,
@@ -171,6 +175,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
       showResyncLabel: false,
       showStreamLabel: false,
       showOpenFileButton: true,
+      showOpenFileLabel: false,
       showPartyCount: false,
       showPartyAvatarsInline: w >= 540,
       maxVisibleAvatars: w >= 540 ? 2 : 0,
@@ -185,6 +190,7 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
     showResyncLabel: false,
     showStreamLabel: false,
     showOpenFileButton: true,
+    showOpenFileLabel: false,
     showPartyCount: false,
     showPartyAvatarsInline: false,
     maxVisibleAvatars: 0,
@@ -196,14 +202,14 @@ export function resolvePlayBarLayout(outerWidth: number): PlayBarLayout {
 function applyPlayBarFitLevel(base: PlayBarLayout, fitLevel: number): PlayBarLayout {
   if (fitLevel <= 0 || base.tier === "mini") return base;
   const next = { ...base };
-  // Step 1: drop optional Resync text label & yield Open File (when media is loaded).
+  // Step 1: drop optional Resync text label.
   if (fitLevel >= 1) {
     next.showResyncLabel = false;
-    next.showOpenFileButton = false;
   }
   // Step 2: collapse Stream pill label, trim extra inline avatars & slim the volume slider.
   if (fitLevel >= 2) {
     next.showStreamLabel = false;
+    next.showOpenFileLabel = false;
     next.maxVisibleAvatars = Math.min(next.maxVisibleAvatars, 2);
     next.showPartyCount = false;
     if (next.volumeSliderWidth === "lg" || next.volumeSliderWidth === "md") {
@@ -220,6 +226,7 @@ function applyPlayBarFitLevel(base: PlayBarLayout, fitLevel: number): PlayBarLay
   }
   // Step 4: last-resort compact mode before 2-row stacking.
   if (fitLevel >= 4) {
+    next.showOpenFileButton = false;
     next.volumeSliderWidth = "none";
     next.maxVisibleAvatars = 0;
     next.showPartyAvatarsInline = false;
@@ -238,6 +245,7 @@ function getPlayBarLayoutKey(layout: PlayBarLayout): string {
     layout.showResyncLabel ? 1 : 0,
     layout.showStreamLabel ? 1 : 0,
     layout.showOpenFileButton ? 1 : 0,
+    layout.showOpenFileLabel ? 1 : 0,
     layout.showPartyCount ? 1 : 0,
     layout.showPartyAvatarsInline ? 1 : 0,
     layout.maxVisibleAvatars,
@@ -782,6 +790,7 @@ interface TransportBarProps {
   onChooseFile: () => void;
   onLeaveRoom?: () => void;
   onWatchStream?: () => void;
+  onRequestStream?: () => void;
   onToggleFullscreen: () => void;
   onPrevEpisode?: () => void;
   onNextEpisode?: () => void;
@@ -1082,6 +1091,7 @@ export const TransportBar = memo(function TransportBar({
   onCloseDrawer,
   onChooseFile,
   onWatchStream,
+  onRequestStream,
   onToggleFullscreen,
   onPrevEpisode,
   onNextEpisode,
@@ -1128,6 +1138,7 @@ export const TransportBar = memo(function TransportBar({
   const avatarId = useAppStore((s) => s.avatarId);
   const peerAvatars = useAppStore((s) => s.peerAvatars);
   const roomCode = useAppStore((s) => s.roomCode);
+  const selectedFilePath = useAppStore((s) => s.selectedFilePath);
   const selectedFileName = useAppStore((s) => s.selectedFileName);
   const streamRole = useStreamStore((s) => s.role);
   const activeStream = useStreamStore((s) => s.activeStream);
@@ -1687,7 +1698,10 @@ export const TransportBar = memo(function TransportBar({
       />
 
       {syncConnected && streamRole === "idle" && Boolean(activeStream) && onWatchStream && (
-        <GlassHoverTip label={t("stream.watchHost")} className="inline-flex items-center shrink-0">
+        <GlassHoverTip
+          label={t("stream.watchHost")}
+          className={`inline-flex items-center shrink-0 ${isMini ? "" : "mx-0.5"}`}
+        >
           <button
             type="button"
             data-tone="stream"
@@ -1697,7 +1711,7 @@ export const TransportBar = memo(function TransportBar({
               isMini
                 ? "h-7 min-w-7 px-[6px]"
                 : barLayout.showStreamLabel
-                  ? "h-8 min-w-8 px-2.5"
+                  ? "h-8 min-w-8 ps-2 pe-3"
                   : "h-8 min-w-8 px-[7.5px]"
             } rounded-full inline-flex items-center justify-center text-[11.5px] font-medium shrink-0 cursor-pointer`}
           >
@@ -1717,7 +1731,7 @@ export const TransportBar = memo(function TransportBar({
         <GlassHoverTip
           disabled={activeTab === "stream"}
           label={t(streamRole === "host" ? "stream.hostingBadge" : "stream.watchingBadge")}
-          className="inline-flex items-center shrink-0"
+          className={`inline-flex items-center shrink-0 ${isMini ? "" : "mx-0.5"}`}
         >
           <button
             type="button"
@@ -1731,7 +1745,7 @@ export const TransportBar = memo(function TransportBar({
               isMini
                 ? "h-7 min-w-7 px-[6px]"
                 : barLayout.showStreamLabel
-                  ? "h-8 min-w-8 px-2.5"
+                  ? "h-8 min-w-8 ps-2 pe-3"
                   : "h-8 min-w-8 px-[7.5px]"
             } rounded-full inline-flex items-center justify-center text-[11.5px] font-medium shrink-0 cursor-pointer`}
           >
@@ -1747,6 +1761,46 @@ export const TransportBar = memo(function TransportBar({
         </GlassHoverTip>
       )}
 
+      {syncConnected && streamRole === "idle" && !activeStream && Boolean(selectedFilePath) && (
+        <GlassHoverTip
+          disabled={activeTab === "stream"}
+          label={isAr ? "بث الفيلم للغرفة" : "Stream to room"}
+          className="inline-flex items-center shrink-0"
+        >
+          <button
+            type="button"
+            data-capsule-anchor="stream"
+            data-open={activeTab === "stream" ? "true" : "false"}
+            onClick={() => onToggleTab("stream")}
+            aria-expanded={activeTab === "stream"}
+            aria-label={isAr ? "بث الفيلم للغرفة" : "Stream to room"}
+            className={`ep-bar-icon-btn ep-press ${
+              isMini ? "h-7 w-7" : "h-8 w-8"
+            } rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
+          >
+            <AppStreamBroadcastIcon size={isMini ? 14 : 15} open={activeTab === "stream"} className="shrink-0" />
+          </button>
+        </GlassHoverTip>
+      )}
+
+      {syncConnected && streamRole === "idle" && !activeStream && !selectedFilePath && Boolean(onRequestStream) && (
+        <GlassHoverTip
+          label={t("stream.request")}
+          className="inline-flex items-center shrink-0"
+        >
+          <button
+            type="button"
+            onClick={onRequestStream}
+            aria-label={t("stream.request")}
+            className={`ep-bar-icon-btn ep-press ${
+              isMini ? "h-7 w-7" : "h-8 w-8"
+            } rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
+          >
+            <AppStreamBroadcastIcon size={isMini ? 14 : 15} className="shrink-0" />
+          </button>
+        </GlassHoverTip>
+      )}
+
       {(chatTriggerPlacement === "playbar" || reactionsEnabled) ? (() => {
         const showChat = chatTriggerPlacement === "playbar";
         const showReactions = reactionsEnabled;
@@ -1756,7 +1810,33 @@ export const TransportBar = memo(function TransportBar({
         const hasInlineAvatars = !hideParticipants && visiblePeers.length > 0;
         const showInlineAvatars = !chatOpen && hasInlineAvatars;
         return (
-          <div className="inline-flex items-center shrink-0">
+          <div className={`inline-flex items-center shrink-0 ${isCompactGap ? "gap-0.5" : "gap-1"}`}>
+            {showReactions && (
+              <GlassHoverTip
+                disabled={activeTab === "reactions"}
+                label={isAr ? "التفاعلات المباشرة (E)" : "Live reactions (E)"}
+                detail={isAr ? "أو مفاتيح 1–7" : "Or keys 1–7"}
+                className="inline-flex items-center shrink-0"
+              >
+                <button
+                  type="button"
+                  data-capsule-anchor="reactions"
+                  aria-pressed={activeTab === "reactions"}
+                  onClick={() => onToggleTab("reactions")}
+                  onMouseEnter={() => setSocialHover("reactions")}
+                  onMouseLeave={() => setSocialHover((cur) => (cur === "reactions" ? null : cur))}
+                  aria-label={isAr ? "التفاعلات المباشرة" : "Live party reactions"}
+                  className={`ep-bar-icon-btn ep-press ep-reaction-icon-btn ${circleDim} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
+                >
+                  <PlayerReactionsIcon
+                    active={activeTab === "reactions" || socialHover === "reactions"}
+                    size={isMini ? 16 : 18}
+                    className="shrink-0 block"
+                  />
+                </button>
+              </GlassHoverTip>
+            )}
+            <div className="inline-flex items-center shrink-0">
             {voiceEnabled && voiceJoined && !isMini && (
               <span
                 data-visible={!chatOpen ? "true" : "false"}
@@ -1769,7 +1849,6 @@ export const TransportBar = memo(function TransportBar({
                 </span>
               </span>
             )}
-            <div className={`inline-flex items-center shrink-0 ${isCompactGap ? "gap-0.5" : "gap-1"}`}>
             {showChat && (
               <GlassHoverTip
                 label={
@@ -1914,32 +1993,6 @@ export const TransportBar = memo(function TransportBar({
                   ) : null}
                 </span>
               </button>
-              </GlassHoverTip>
-            )}
-
-            {showReactions && (
-              <GlassHoverTip
-                disabled={activeTab === "reactions"}
-                label={isAr ? "التفاعلات المباشرة (E)" : "Live reactions (E)"}
-                detail={isAr ? "أو مفاتيح 1–7" : "Or keys 1–7"}
-                className="inline-flex items-center shrink-0"
-              >
-                <button
-                  type="button"
-                  data-capsule-anchor="reactions"
-                  aria-pressed={activeTab === "reactions"}
-                  onClick={() => onToggleTab("reactions")}
-                  onMouseEnter={() => setSocialHover("reactions")}
-                  onMouseLeave={() => setSocialHover((cur) => (cur === "reactions" ? null : cur))}
-                  aria-label={isAr ? "التفاعلات المباشرة" : "Live party reactions"}
-                  className={`ep-bar-icon-btn ep-press ep-reaction-icon-btn ${circleDim} rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer`}
-                >
-                  <PlayerReactionsIcon
-                    active={activeTab === "reactions" || socialHover === "reactions"}
-                    size={isMini ? 16 : 18}
-                    className="shrink-0 block"
-                  />
-                </button>
               </GlassHoverTip>
             )}
             </div>
@@ -2374,17 +2427,54 @@ export const TransportBar = memo(function TransportBar({
         >
           <span className="min-w-0 overflow-hidden inline-flex items-center">
             <GlassHoverTip
-              label={isAr ? "فتح ملف فيديو" : "Open video file(s)"}
+              label={
+                loaded
+                  ? isAr
+                    ? "تغيير الفيديو الحالي"
+                    : "Change video"
+                  : isAr
+                    ? "اختر فيلماً أو حلقة للتشغيل"
+                    : "Choose a movie or episode"
+              }
               className="inline-flex items-center shrink-0"
             >
               <button
                 type="button"
                 tabIndex={showOpenFile ? 0 : -1}
                 onClick={onChooseFile}
-                aria-label={isAr ? "فتح ملف فيديو" : "Open video file"}
-                className={`ep-bar-icon-btn ${iconBtnSize} rounded-full inline-flex items-center justify-center text-xs text-secondary hover:text-white shrink-0 cursor-pointer`}
+                aria-label={
+                  loaded
+                    ? isAr
+                      ? "تغيير الفيديو"
+                      : "Change video"
+                    : isAr
+                      ? "فتح فيديو"
+                      : "Open video"
+                }
+                className={`ep-bar-icon-btn ${
+                  isMini
+                    ? "h-7 min-w-7 px-[6px]"
+                    : barLayout.showOpenFileLabel
+                      ? "h-8 min-w-8 ps-2 pe-2.5"
+                      : "h-8 min-w-8 px-[7px]"
+                } rounded-full inline-flex items-center justify-center text-xs font-medium text-secondary hover:text-white shrink-0 cursor-pointer`}
               >
                 <OpenMediaIcon bare size={isMini ? 14 : 16} className="shrink-0" />
+                <span
+                  data-visible={barLayout.showOpenFileLabel ? "true" : "false"}
+                  aria-hidden={!barLayout.showOpenFileLabel}
+                  className="ep-bar-label-slot"
+                >
+                  <span>
+                    {loaded
+                      ? isAr
+                        ? "تغيير الفيديو"
+                        : "Change Video"
+                      : isAr
+                        ? "فتح فيديو"
+                        : "Open Video"}
+                  </span>
+                </span>
               </button>
             </GlassHoverTip>
           </span>

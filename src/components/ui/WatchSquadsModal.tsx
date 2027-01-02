@@ -6,7 +6,7 @@ import { useModalFocusTrap } from "../../lib/useModalFocusTrap";
 import { useI18n } from "../../i18n";
 import { useAppStore } from "../../store/useAppStore";
 import { requestConfirm } from "../../store/useConfirmStore";
-import { useFriendsStore } from "../../store/useFriendsStore";
+import { compareFriendNames, useFriendsStore } from "../../store/useFriendsStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
 import { useSquadsStore } from "../../store/useSquadsStore";
 import {
@@ -53,6 +53,7 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
   const username = useAppStore((s) => s.username);
   const avatarId = useAppStore((s) => s.avatarId);
   const friends = useFriendsStore((s) => s.friends);
+  const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const sendDirectMessage = useFriendsStore((s) => s.sendDirectMessage);
   const pushNote = useNotificationStore((s) => s.push);
 
@@ -188,10 +189,18 @@ export function WatchSquadsModal({ open, onClose }: WatchSquadsModalProps) {
   }, [activeSquad, localWatchlist, dismissedWatchlist]);
 
   const invitableFriends = useMemo(() => {
-    if (!activeSquad) return friends;
-    const memberIds = new Set(activeSquad.members.map((m) => m.watcherId));
-    return friends.filter((f) => !memberIds.has(f.watcherId));
-  }, [activeSquad, friends]);
+    const base = activeSquad
+      ? friends.filter((f) => !new Set(activeSquad.members.map((m) => m.watcherId)).has(f.watcherId))
+      : [...friends];
+    return [...base].sort((a, b) => {
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      const aName = friendPrefsByPeer[a.watcherId]?.nickname?.trim() || a.username;
+      const bName = friendPrefsByPeer[b.watcherId]?.nickname?.trim() || b.username;
+      const nameCmp = compareFriendNames(aName, bName, locale);
+      if (nameCmp !== 0) return nameCmp;
+      return a.watcherId.localeCompare(b.watcherId);
+    });
+  }, [activeSquad, friends, friendPrefsByPeer, locale]);
 
   const nextNightLabel = useMemo(() => {
     if (!activeSquad) return null;

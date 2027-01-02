@@ -584,6 +584,7 @@ export interface AutoOpenPartyMediaInput {
   lastLocalManualOpenAtMs: number | null;
   lastLocalCloseAtMs?: number | null;
   closedFileKeys?: ReadonlySet<string>;
+  streamRole?: "idle" | "host" | "viewer";
 }
 
 export type AutoOpenPartyMediaDecision =
@@ -657,6 +658,9 @@ function getLatestPeerObservationAtMs(
 export function resolveAutoOpenPartyMedia(
   input: AutoOpenPartyMediaInput,
 ): AutoOpenPartyMediaDecision {
+  if (input.streamRole && input.streamRole !== "idle") {
+    return { action: "none", suppressBanner: false };
+  }
   const localBaseKey = normalizePeerBaseKey(input.localUsername);
 
   if (
@@ -793,4 +797,76 @@ export function resolveAutoOpenPartyMedia(
   }
 
   return { action: "none", suppressBanner: false };
+}
+
+export function doesAutoRestoreMatchPeerMedia(
+  localFileName: string,
+  remoteFileName: string,
+): boolean {
+  const localNorm = getFileDisplayName(localFileName).trim().toLowerCase();
+  const remoteNorm = getFileDisplayName(remoteFileName).trim().toLowerCase();
+  if (localNorm && remoteNorm && localNorm === remoteNorm) {
+    return true;
+  }
+  const localInfo = formatReadableMediaName(localFileName);
+  const remoteInfo = formatReadableMediaName(remoteFileName);
+  if (
+    !localInfo.isPrivate &&
+    !remoteInfo.isPrivate &&
+    localInfo.label &&
+    remoteInfo.label &&
+    localInfo.label.toLowerCase() === remoteInfo.label.toLowerCase()
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export interface RecentRoomAutoRestoreInput {
+  inPartyRoom: boolean;
+  roomEntryPrePlayEligible: boolean;
+  selectedFileName: string | null;
+  syncState: "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
+  hasActiveStream: boolean;
+  activeStreamMediaName?: string | null;
+  participants: readonly Participant[];
+  localUsername: string;
+}
+
+export function resolveRecentRoomAutoRestoreAction(
+  input: RecentRoomAutoRestoreInput,
+): "wait" | "load" | "discard" {
+  if (!input.inPartyRoom || !input.roomEntryPrePlayEligible) {
+    return "load";
+  }
+  if (input.syncState !== "connected") {
+    return "wait";
+  }
+  if (input.hasActiveStream) {
+    if (
+      input.activeStreamMediaName &&
+      input.selectedFileName &&
+      doesAutoRestoreMatchPeerMedia(input.selectedFileName, input.activeStreamMediaName)
+    ) {
+      return "load";
+    }
+    return "discard";
+  }
+  const localBaseKey = normalizePeerBaseKey(input.localUsername);
+  const remotePeersWithFile = input.participants.filter((p) => {
+    const key = normalizePeerBaseKey(p.username);
+    return Boolean(key) && key !== localBaseKey && Boolean(p.fileName?.trim());
+  });
+  if (remotePeersWithFile.length === 0) {
+    return "load";
+  }
+  if (
+    input.selectedFileName &&
+    remotePeersWithFile.some((p) =>
+      doesAutoRestoreMatchPeerMedia(input.selectedFileName!, p.fileName!),
+    )
+  ) {
+    return "load";
+  }
+  return "discard";
 }

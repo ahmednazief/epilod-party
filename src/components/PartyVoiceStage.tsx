@@ -82,6 +82,7 @@ import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { InviteFriendsPopover } from "./ui/InviteFriendsPopover";
 import { OpenMediaIcon } from "./ui/LobbyIcons";
 import { LogoMark } from "./ui/LogoMark";
+import { MenuCloseVideoIcon } from "./ui/MenuIcons";
 import {
   PartyAdminIcon,
   PartyCopyIcon,
@@ -108,6 +109,7 @@ export interface PartyVoiceStageProps {
   unreadChatCount: number;
   onChooseFile: () => void;
   onChooseFolder: () => void;
+  onCloseMedia?: () => void;
   onToggleChat: () => void;
   onOpenSettings: () => void;
   activeStreamMedia?: string | null;
@@ -155,6 +157,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   unreadChatCount,
   onChooseFile,
   onChooseFolder,
+  onCloseMedia,
   onToggleChat,
   onOpenSettings,
   activeStreamMedia = null,
@@ -230,6 +233,11 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
   const [mediaMenuOpen, setMediaMenuOpen] = useState(false);
+  const [dockMediaCoords, setDockMediaCoords] = useState<{
+    left: number;
+    bottom: number;
+    width: number;
+  } | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [membersOverflowOpen, setMembersOverflowOpen] = useState(false);
   const [backdropVisible, setBackdropVisible] = useState(false);
@@ -240,6 +248,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mediaMenuRef = useRef<HTMLDivElement | null>(null);
+  const dockMediaBoxRef = useRef<HTMLDivElement | null>(null);
   const membersOverflowRef = useRef<HTMLDivElement | null>(null);
   const modeAInviteBtnRef = useRef<HTMLButtonElement | null>(null);
   const modeBInviteBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -479,10 +488,14 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   const extraWatchers = isVoiceStageExiting
     ? lastWatcherEntriesRef.current
     : watcherEntries;
-  const mediaMenuPresence = useAnimatedPresence(mediaMenuOpen && !inVoiceStage && !exiting, 180);
+  const mediaMenuPresence = useAnimatedPresence(mediaMenuOpen && !inVoiceStage && !exiting, 200);
+  const dockMediaPresence = usePresencePayload(
+    mediaMenuOpen && inVoiceStage && !exiting ? dockMediaCoords : null,
+    200,
+  );
   const membersOverflowPresence = useAnimatedPresence(
     membersOverflowOpen && !inVoiceStage && !exiting,
-    180,
+    200,
   );
   const dragOverlayPresence = useAnimatedPresence(isDragActive, 170);
 
@@ -512,7 +525,14 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   }, []);
 
   useEffect(() => {
-    if (inVoiceStage || exiting || isDragActive) {
+    setMediaMenuOpen(false);
+  }, [inVoiceStage]);
+
+  useEffect(() => {
+    if (inVoiceStage) {
+      setMembersOverflowOpen(false);
+    }
+    if (exiting || isDragActive) {
       setMediaMenuOpen(false);
       setMembersOverflowOpen(false);
     }
@@ -543,13 +563,43 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
   useEffect(() => {
     if (!mediaMenuOpen) return;
     const onMouseDown = (e: MouseEvent) => {
-      if (mediaMenuRef.current && !mediaMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      const insideAnchor = Boolean(mediaMenuRef.current?.contains(target));
+      const insidePortal = Boolean(dockMediaBoxRef.current?.contains(target));
+      if (!insideAnchor && !insidePortal) {
         setMediaMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onMouseDown);
     return () => window.removeEventListener("mousedown", onMouseDown);
   }, [mediaMenuOpen]);
+
+  useLayoutEffect(() => {
+    if (!mediaMenuOpen || !inVoiceStage) {
+      setDockMediaCoords(null);
+      return;
+    }
+
+    const updatePosition = () => {
+      const anchor = mediaMenuRef.current;
+      if (!anchor) {
+        setMediaMenuOpen(false);
+        return;
+      }
+      const rect = anchor.getBoundingClientRect();
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 720;
+      const width = 208;
+      const idealLeft = isAr ? rect.left + 36 - width : rect.right - 36;
+      const left = Math.max(12, Math.min(vw - width - 12, Math.round(idealLeft)));
+      const bottom = Math.max(12, Math.round(vh - rect.top + 8));
+      setDockMediaCoords({ left, bottom, width });
+    };
+
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [inVoiceStage, isAr, mediaMenuOpen]);
 
   const stageOrderSignature = useMemo(
     () => stageMembers.map((m) => m.meta.peerKey).join("|"),
@@ -945,8 +995,6 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
     cinemaLayout.actionSize === "full" ? "text-[13px]" : "text-[12px]";
   const actionPadPrimaryClass =
     cinemaLayout.actionSize === "full" ? "ps-4 pe-5" : "ps-3.5 pe-4";
-  const actionPadPrimaryTextOnlyClass =
-    cinemaLayout.actionSize === "full" ? "px-5" : "px-4";
   const actionPadSecondaryClass =
     cinemaLayout.actionSize === "full" ? "ps-3.5 pe-4" : "ps-3 pe-3.5";
   const emptyMaxChips = Math.max(3, Math.min(12, Math.floor((stageDims.width - 140) / 76)));
@@ -1047,6 +1095,99 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
         : "Press Space or Start Watching";
   };
 
+  const renderMediaMenuItems = (changeMode: boolean) => {
+    const menuFileLabel = changeMode
+      ? isAr
+        ? "تغيير الفيلم…"
+        : "Change Movie…"
+      : isAr
+        ? "اختيار فيلم"
+        : "Choose Movie";
+    return (
+      <>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMediaMenuOpen(false);
+            onChooseFile();
+          }}
+          className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+        >
+          <OpenMediaIcon bare size={14} className="shrink-0" />
+          <span>{menuFileLabel}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMediaMenuOpen(false);
+            onChooseFolder();
+          }}
+          className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+        >
+          <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
+          <span>{isAr ? "اختيار مجلد مسلسل" : "Choose Series Folder"}</span>
+        </button>
+        {changeMode && onCloseMedia && (
+          <>
+            <div className="my-1 h-px bg-white/[0.08]" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMediaMenuOpen(false);
+                onCloseMedia();
+              }}
+              className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-bad/90 hover:text-bad hover:bg-bad/[0.12] cursor-pointer text-start"
+            >
+              <MenuCloseVideoIcon size={14} className="shrink-0" />
+              <span>{isAr ? "إغلاق الفيديو" : "Close Video"}</span>
+            </button>
+          </>
+        )}
+      </>
+    );
+  };
+
+  const renderMediaPopoverMenu = (opts: {
+    changeMode?: boolean;
+    openUpward: boolean;
+    anchorToChevron?: boolean;
+  }) => {
+    if (!mediaMenuPresence.mounted) return null;
+    const changeMode = Boolean(opts.changeMode);
+    return (
+      <div
+        role="menu"
+        style={{
+          transformOrigin: opts.openUpward
+            ? isAr
+              ? "bottom right"
+              : "bottom left"
+            : isAr
+              ? "top right"
+              : "top left",
+        }}
+        className={`ep-glass-submenu absolute ${
+          opts.anchorToChevron ? "start-[calc(100%-36px)]" : "start-0"
+        } ${
+          opts.openUpward ? "bottom-full mb-2" : "top-full mt-2"
+        } z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-start ${
+          opts.openUpward
+            ? mediaMenuPresence.exiting
+              ? "ep-popover-bloom-out pointer-events-none"
+              : "ep-popover-bloom"
+            : mediaMenuPresence.exiting
+              ? "ep-popover-drop-out pointer-events-none"
+              : "ep-popover-drop"
+        }`}
+      >
+        {renderMediaMenuItems(changeMode)}
+      </div>
+    );
+  };
+
   const renderMediaMenu = (buttonVariant: "primary" | "secondary") => {
     const iconOnly = isIconSecondary && buttonVariant === "secondary";
     if (iconOnly) {
@@ -1106,66 +1247,148 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               isCompactAction || isIconSecondary ? "ps-2 pe-2.5" : "ps-2 pe-3"
             } inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
               buttonVariant === "primary"
-                ? "text-white/85 hover:text-white hover:bg-white/[0.12]"
-                : "text-white/75 hover:text-white hover:bg-white/[0.08]"
+                ? mediaMenuOpen
+                  ? "bg-white/[0.14] text-white"
+                  : "text-white/85 hover:text-white hover:bg-white/[0.12]"
+                : mediaMenuOpen
+                  ? "bg-white/[0.10] text-white"
+                  : "text-white/75 hover:text-white hover:bg-white/[0.08]"
             }`}
           >
             <AppChevronIcon
               direction="down"
               size={12}
-              className={`transition-transform duration-200 ease-out ${
+              className={`transition-transform duration-[260ms] ease-[var(--spring-fluid)] ${
                 mediaMenuOpen ? "rotate-180" : ""
               }`}
             />
           </button>
         </div>
 
-        {mediaMenuPresence.mounted && (
-          <div
-            role="menu"
-            style={{
-              transformOrigin: useCinemaLowerThird
-                ? isAr
-                  ? "bottom right"
-                  : "bottom left"
-                : isAr
-                  ? "top right"
-                  : "top left",
-            }}
-            className={`ep-glass-submenu absolute start-0 ${
-              useCinemaLowerThird ? "bottom-full mb-2" : "top-full mt-2"
-            } z-40 w-52 rounded-2xl p-1.5 space-y-0.5 text-start ${
-              mediaMenuPresence.exiting
-                ? "ep-popover-drop-out pointer-events-none"
-                : "ep-popover-drop"
-            }`}
-          >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMediaMenuOpen(false);
-                onChooseFile();
-              }}
-              className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+        {renderMediaPopoverMenu({ openUpward: useCinemaLowerThird })}
+      </div>
+    );
+  };
+
+  const renderPrePlayPrimaryAction = (compactDock = false) => {
+    const pillHeight = compactDock ? "h-8" : actionHeightClass;
+    const pillText = compactDock ? "text-xs" : actionTextClass;
+    const playLabel = compactDock
+      ? hasResumeOffset
+        ? isAr
+          ? "استكمال"
+          : "Resume"
+        : isAr
+          ? "ابدأ المشاهدة"
+          : "Start Watching"
+      : hasResumeOffset
+        ? isAr
+          ? isIconSecondary
+            ? "استكمال"
+            : "استكمال المشاهدة"
+          : isIconSecondary
+            ? "Resume"
+            : "Resume Watching"
+        : isAr
+          ? isIconSecondary
+            ? "تشغيل"
+            : "ابدأ المشاهدة"
+          : isIconSecondary
+            ? "Start"
+            : "Start Watching";
+    const padStart = compactDock
+      ? "ps-3 pe-2.5"
+      : isCompactAction || isIconSecondary
+        ? "ps-3.5 pe-2.5"
+        : "ps-4 pe-3";
+    const chevronPad = compactDock || isCompactAction || isIconSecondary ? "ps-2 pe-2.5" : "ps-2 pe-3";
+
+    return (
+      <div ref={mediaMenuRef} className="relative inline-flex shrink-0">
+        {ctrlLock.lockedForLocalUser ? (
+          <div className={`ep-glass-pill ${pillHeight} rounded-full inline-flex items-center overflow-hidden`}>
+            <span
+              className={`h-full ${padStart} inline-flex items-center ${pillText} font-medium text-white/75 whitespace-nowrap`}
             >
-              <OpenMediaIcon bare size={14} className="shrink-0" />
-              <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMediaMenuOpen(false);
-                onChooseFolder();
-              }}
-              className="ep-menu-row ep-press w-full h-8.5 px-2.5 rounded-xl flex items-center gap-2.5 text-xs font-medium text-primary hover:text-white cursor-pointer text-start"
+              {isAr ? "بانتظار المضيف…" : "Waiting for host…"}
+            </span>
+            <span className="h-4.5 w-px shrink-0 bg-white/15" aria-hidden="true" />
+            <GlassHoverTip
+              disabled={mediaMenuOpen}
+              label={isAr ? "تغيير أو إغلاق الفيديو" : "Change or Close Video"}
+              placement="top"
+              className="h-full inline-flex items-center"
             >
-              <AppSeasonFolderIcon size={14} className="shrink-0 text-accent-soft" />
-              <span>{isAr ? "اختيار مجلد مسلسل" : "Choose Series Folder"}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setMediaMenuOpen((v) => !v)}
+                aria-label={isAr ? "خيارات الوسائط" : "More media options"}
+                aria-expanded={mediaMenuOpen}
+                aria-haspopup="menu"
+                className={`h-full ps-2 pe-2.5 inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                  mediaMenuOpen
+                    ? "bg-white/[0.10] text-white"
+                    : "text-white/75 hover:text-white hover:bg-white/[0.08]"
+                }`}
+              >
+                <AppChevronIcon
+                  direction="down"
+                  size={12}
+                  className={`transition-transform duration-[260ms] ease-[var(--spring-fluid)] ${
+                    mediaMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </GlassHoverTip>
+          </div>
+        ) : (
+          <div className={`ep-glass-primary-pill ${pillHeight} rounded-full inline-flex items-center overflow-hidden`}>
+            <GlassHoverTip label="Space" placement="top" className="h-full inline-flex items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setMediaMenuOpen(false);
+                  onStartPrePlay?.();
+                }}
+                className={`h-full ${padStart} inline-flex items-center gap-2 ${pillText} font-semibold text-white hover:bg-white/[0.12] transition-colors duration-150 cursor-pointer whitespace-nowrap`}
+              >
+                <AppCinemaPlayIcon size={compactDock ? 14 : 15} className="shrink-0" />
+                <span>{playLabel}</span>
+              </button>
+            </GlassHoverTip>
+            <span className="h-4.5 w-px shrink-0 bg-white/20" aria-hidden="true" />
+            <GlassHoverTip
+              disabled={mediaMenuOpen}
+              label={isAr ? "تغيير أو إغلاق الفيديو" : "Change or Close Video"}
+              placement="top"
+              className="h-full inline-flex items-center"
+            >
+              <button
+                type="button"
+                onClick={() => setMediaMenuOpen((v) => !v)}
+                aria-label={isAr ? "خيارات الوسائط" : "More media options"}
+                aria-expanded={mediaMenuOpen}
+                aria-haspopup="menu"
+                className={`h-full ${chevronPad} inline-flex items-center justify-center transition-colors duration-150 cursor-pointer ${
+                  mediaMenuOpen
+                    ? "bg-white/[0.14] text-white"
+                    : "text-white/85 hover:text-white hover:bg-white/[0.12]"
+                }`}
+              >
+                <AppChevronIcon
+                  direction="down"
+                  size={12}
+                  className={`transition-transform duration-[260ms] ease-[var(--spring-fluid)] ${
+                    mediaMenuOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </GlassHoverTip>
           </div>
         )}
+
+        {!compactDock &&
+          renderMediaPopoverMenu({ changeMode: true, openUpward: true, anchorToChevron: true })}
       </div>
     );
   };
@@ -1274,8 +1497,8 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
           align === "end" ? "end-0" : "start-0"
         } z-40 w-60 max-h-[260px] overflow-y-auto rounded-2xl p-1.5 space-y-0.5 text-start ${
           membersOverflowPresence.exiting
-            ? "ep-popover-drop-out pointer-events-none"
-            : "ep-popover-drop"
+            ? "ep-popover-bloom-out pointer-events-none"
+            : "ep-popover-bloom"
         }`}
       >
         <div className="px-2.5 py-1 text-[10.5px] font-medium text-muted flex items-center justify-between">
@@ -1630,38 +1853,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
               <div className={`ep-cinema-fluid-3 flex flex-nowrap items-center justify-start gap-2 overflow-visible ${cinemaLayout.splitParticipants ? "pt-1" : "pt-2"}`}>
                 {effectivePrePlayReady ? (
                   <>
-                    {ctrlLock.lockedForLocalUser ? (
-                      <span className={`ep-glass-pill ${actionHeightClass} ${actionPadPrimaryTextOnlyClass} rounded-full inline-flex items-center justify-center gap-2 ${actionTextClass} font-medium text-white/75 whitespace-nowrap shrink-0`}>
-                        {isAr ? "بانتظار المضيف…" : "Waiting for host…"}
-                      </span>
-                    ) : (
-                      <GlassHoverTip label="Space" placement="top">
-                        <button
-                          type="button"
-                          onClick={onStartPrePlay}
-                          className={`ep-glass-primary-pill ep-press ${actionHeightClass} ${actionPadPrimaryClass} rounded-full inline-flex items-center justify-center gap-2 ${actionTextClass} font-semibold text-white cursor-pointer whitespace-nowrap shrink-0`}
-                        >
-                          <AppCinemaPlayIcon size={15} className="shrink-0" />
-                          <span>
-                            {hasResumeOffset
-                              ? isAr
-                                ? isIconSecondary
-                                  ? "استكمال"
-                                  : "استكمال المشاهدة"
-                                : isIconSecondary
-                                  ? "Resume"
-                                  : "Resume Watching"
-                              : isAr
-                                ? isIconSecondary
-                                  ? "تشغيل"
-                                  : "ابدأ المشاهدة"
-                                : isIconSecondary
-                                  ? "Start"
-                                  : "Start Watching"}
-                          </span>
-                        </button>
-                      </GlassHoverTip>
-                    )}
+                    {renderPrePlayPrimaryAction(false)}
                     {renderVoiceAndInviteButtons()}
                     {onDismissPrePlay && (
                       <GlassHoverTip
@@ -2788,24 +2980,7 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
             <div className="flex items-center gap-1.5">
               {effectivePrePlayReady ? (
                 <>
-                  {ctrlLock.lockedForLocalUser ? (
-                    <span className="h-8 px-3 rounded-full inline-flex items-center text-xs font-medium text-white/70 whitespace-nowrap shrink-0">
-                      {isAr ? "بانتظار المضيف…" : "Waiting for host…"}
-                    </span>
-                  ) : (
-                    <Button variant="primary" size="sm" onClick={onStartPrePlay} className="h-8 px-3.5">
-                      <AppCinemaPlayIcon size={14} className="shrink-0" />
-                      <span>
-                        {hasResumeOffset
-                          ? isAr
-                            ? "استكمال"
-                            : "Resume"
-                          : isAr
-                            ? "ابدأ المشاهدة"
-                            : "Start Watching"}
-                      </span>
-                    </Button>
-                  )}
+                  {renderPrePlayPrimaryAction(true)}
                   {onDismissPrePlay && (
                     <GlassHoverTip
                       label={isAr ? "عرض المشغّل" : "Show Player"}
@@ -2851,32 +3026,73 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                     </Button>
                   </GlassHoverTip>
                 </>
-              ) : (
-                <>
-                  <Button variant="primary" size="sm" onClick={onChooseFile} className="h-8 px-3.5">
-                    <OpenMediaIcon bare size={14} />
-                    <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
-                  </Button>
-                  <GlassHoverTip
-                    disabled={!cinemaLayout.voiceDockCompact}
-                    label={isAr ? "مجلد موسم" : "Season Folder"}
-                    placement="top"
-                  >
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={onChooseFolder}
-                      aria-label={isAr ? "مجلد موسم" : "Season Folder"}
-                      className={cinemaLayout.voiceDockCompact ? "h-8 w-8 p-0 justify-center" : "h-8 px-3"}
-                    >
-                      <AppSeasonFolderIcon size={14} />
-                      {!cinemaLayout.voiceDockCompact && (
-                        <span>{isAr ? "مجلد موسم" : "Season Folder"}</span>
-                      )}
+              ) : (() => {
+                const showVoiceDockRequest = Boolean(
+                  peerHasMedia && !selectedFileName && onRequestStream,
+                );
+                const collapseFolderBtn = cinemaLayout.voiceDockCompact || showVoiceDockRequest;
+                return (
+                  <>
+                    <Button variant="primary" size="sm" onClick={onChooseFile} className="h-8 px-3.5">
+                      <OpenMediaIcon bare size={14} />
+                      <span>{isAr ? "اختيار فيلم" : "Choose Movie"}</span>
                     </Button>
-                  </GlassHoverTip>
-                </>
-              )}
+                    {showVoiceDockRequest && (
+                      <div className="inline-flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={reqState.disabled}
+                          onClick={onRequestStream}
+                          className="ep-glass-stream-soft ep-press h-8 px-3 rounded-full inline-flex items-center justify-center gap-1.5 text-xs font-medium text-emerald-100 hover:text-white cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-65 disabled:cursor-default"
+                        >
+                          <AppStreamBroadcastIcon size={14} className="shrink-0 text-emerald-300" />
+                          <span>
+                            {reqState.requestPending
+                              ? isAr
+                                ? "بانتظار البث…"
+                                : "Waiting…"
+                              : reqState.cooldownSecs > 0
+                                ? isAr
+                                  ? `طلب (${reqState.cooldownSecs}ث)`
+                                  : `Request (${reqState.cooldownSecs}s)`
+                                : t("stream.request")}
+                          </span>
+                        </button>
+                        {reqState.requestPending && (
+                          <GlassHoverTip label={isAr ? "إلغاء انتظار البث" : "Cancel waiting for stream"} placement="top">
+                            <button
+                              type="button"
+                              onClick={reqState.cancelPending}
+                              aria-label={isAr ? "إلغاء انتظار البث" : "Cancel waiting for stream"}
+                              className="ep-bar-icon-btn ep-press h-7.5 w-7.5 rounded-full inline-flex items-center justify-center text-white/55 hover:text-white cursor-pointer shrink-0"
+                            >
+                              <AppCloseIcon size={11} />
+                            </button>
+                          </GlassHoverTip>
+                        )}
+                      </div>
+                    )}
+                    <GlassHoverTip
+                      disabled={!collapseFolderBtn}
+                      label={isAr ? "مجلد موسم" : "Season Folder"}
+                      placement="top"
+                    >
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={onChooseFolder}
+                        aria-label={isAr ? "مجلد موسم" : "Season Folder"}
+                        className={collapseFolderBtn ? "h-8 w-8 p-0 justify-center" : "h-8 px-3"}
+                      >
+                        <AppSeasonFolderIcon size={14} />
+                        {!collapseFolderBtn && (
+                          <span>{isAr ? "مجلد موسم" : "Season Folder"}</span>
+                        )}
+                      </Button>
+                    </GlassHoverTip>
+                  </>
+                );
+              })()}
             </div>
 
             {/* Unread Chat Toggle & Settings */}
@@ -3065,6 +3281,33 @@ export const PartyVoiceStage = memo(function PartyVoiceStage({
                 openSettings("voice");
               }}
             />
+          </div>,
+          document.body,
+        )}
+
+      {/* Docked Voice Stage Pre-Play Media Menu Portal */}
+      {dockMediaPresence.mounted &&
+        dockMediaPresence.value &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={dockMediaBoxRef}
+            role="menu"
+            dir={dir}
+            data-glass-region="true"
+            style={{
+              left: `${dockMediaPresence.value.left}px`,
+              bottom: `${dockMediaPresence.value.bottom}px`,
+              width: `${dockMediaPresence.value.width}px`,
+              transformOrigin: isAr ? "bottom right" : "bottom left",
+            }}
+            className={`ep-glass-submenu fixed z-[80] rounded-2xl p-1.5 space-y-0.5 text-start ${
+              dockMediaPresence.exiting
+                ? "ep-popover-bloom-out pointer-events-none"
+                : "ep-popover-bloom"
+            }`}
+          >
+            {renderMediaMenuItems(true)}
           </div>,
           document.body,
         )}

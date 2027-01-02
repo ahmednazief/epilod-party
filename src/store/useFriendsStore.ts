@@ -604,6 +604,136 @@ let pendingCachedFriends: FriendItem[] | null = null;
 let cachedFriendsWriteTimer: ReturnType<typeof setTimeout> | null = null;
 const closeFriendToastAtByPeer = new Map<string, number>();
 const pendingCloseFriendSyncByPeer = new Map<string, boolean>();
+const SHARED_WATCHLIST_KEY = "ep.sharedWatchlist.v1";
+const SHARED_WATCHLIST_SYNCED_KEY = "ep.sharedWatchlist.synced.v1";
+const MAX_SHARED_WATCHLIST = 15;
+type PendingWatchlistOp = { action: "add" | "remove"; title: string };
+const pendingWatchlistOpsByPeer = new Map<string, PendingWatchlistOp[]>();
+
+function writeSharedWatchlistToStorage(map: Record<string, string[]>): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(SHARED_WATCHLIST_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function sanitizeSharedWatchlistItems(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const clean = item.trim().slice(0, 48);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= MAX_SHARED_WATCHLIST) break;
+  }
+  return out;
+}
+
+function applyLocalWatchlistOp(list: string[], op: PendingWatchlistOp): string[] {
+  const cleanTitle = op.title.trim().slice(0, 48);
+  if (!cleanTitle) return list;
+  const key = cleanTitle.toLowerCase();
+  if (op.action === "add") {
+    if (list.some((t) => t.toLowerCase() === key)) return list;
+    return [cleanTitle, ...list].slice(0, MAX_SHARED_WATCHLIST);
+  }
+  return list.filter((t) => t.toLowerCase() !== key);
+}
+
+function enqueuePendingWatchlistOp(peerId: string, op: PendingWatchlistOp): void {
+  const key = op.title.trim().toLowerCase();
+  if (!key) return;
+  const cur = pendingWatchlistOpsByPeer.get(peerId) ?? [];
+  const filtered = cur.filter((item) => item.title.trim().toLowerCase() !== key);
+  filtered.push({ action: op.action, title: op.title.trim().slice(0, 48) });
+  pendingWatchlistOpsByPeer.set(peerId, filtered);
+}
+
+function syncWatchlistOpToServer(targetId: string, action: "add" | "remove", title: string): void {
+  const cleanTitle = title.trim().slice(0, 48);
+  if (!cleanTitle) return;
+  void presenceRpc<{ ok?: boolean; items?: string[]; reason?: string }>({
+    type: "updateSharedWatchlist",
+    targetId,
+    action,
+    title: cleanTitle,
+  })
+    .then((res) => {
+      if (res && res.ok === false && res.reason !== "notFriends") {
+        enqueuePendingWatchlistOp(targetId, { action, title: cleanTitle });
+        return;
+      }
+      if (res?.ok && Array.isArray(res.items) && !pendingWatchlistOpsByPeer.has(targetId)) {
+        const sanitized = sanitizeSharedWatchlistItems(res.items);
+        useFriendsStore.setState((s) => {
+          const nextMap = { ...s.sharedWatchlistByPeer, [targetId]: sanitized };
+          writeSharedWatchlistToStorage(nextMap);
+          return { sharedWatchlistByPeer: nextMap };
+        });
+      }
+    })
+    .catch(() => {
+      enqueuePendingWatchlistOp(targetId, { action, title: cleanTitle });
+    });
+}
+
+export function compareFriendNames(aName: string, bName: string, locale?: string): number {
+  const aClean = (aName || "").trim();
+  const bClean = (bName || "").trim();
+  const tag = locale === "ar" ? "ar" : "en";
+  const cmp = aClean.localeCompare(bClean, tag, { sensitivity: "base", numeric: true });
+  if (cmp !== 0) return cmp;
+  return aClean.localeCompare(bClean, tag);
+}
+
+export function sortFriendsForDisplay(
+  friends: readonly FriendItem[],
+  friendPrefsByPeer: Record<string, LocalFriendPrefs>,
+  locale?: string,
+): FriendItem[] {
+  return [...friends].sort((a, b) => {
+    const aPin = Boolean(friendPrefsByPeer[a.watcherId]?.pinned);
+    const bPin = Boolean(friendPrefsByPeer[b.watcherId]?.pinned);
+    if (aPin !== bPin) return aPin ? -1 : 1;
+    const aUnread = a.unreadCount > 0;
+    const bUnread = b.unreadCount > 0;
+    if (aUnread !== bUnread) return aUnread ? -1 : 1;
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    const aName = friendPrefsByPeer[a.watcherId]?.nickname?.trim() || a.username;
+    const bName = friendPrefsByPeer[b.watcherId]?.nickname?.trim() || b.username;
+    const nameCmp = compareFriendNames(aName, bName, locale);
+    if (nameCmp !== 0) return nameCmp;
+    return a.watcherId.localeCompare(b.watcherId);
+  });
+}
+
+function syncCloseFriendToServer(targetId: string, enabled: boolean): void {
+  pendingCloseFriendSyncByPeer.delete(targetId);
+  void presenceRpc<{ ok?: boolean; reason?: string }>({
+    type: "setCloseFriend",
+    targetId,
+    enabled,
+  })
+    .then((res) => {
+      if (res && res.ok === false && res.reason !== "notFriends") {
+        const latestEnabled = Boolean(useFriendsStore.getState().friendPrefsByPeer[targetId]?.closeFriend);
+        if (latestEnabled === enabled) {
+          pendingCloseFriendSyncByPeer.set(targetId, enabled);
+        }
+      }
+    })
+    .catch(() => {
+      const latestEnabled = Boolean(useFriendsStore.getState().friendPrefsByPeer[targetId]?.closeFriend);
+      if (latestEnabled === enabled) {
+        pendingCloseFriendSyncByPeer.set(targetId, enabled);
+      }
+    });
+}
 
 export function flushCachedFriendsWrite(): void {
   if (cachedFriendsWriteTimer !== null) {
@@ -1442,6 +1572,12 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     const nextFriendPrefs: Record<string, LocalFriendPrefs> = { ...state.friendPrefsByPeer };
     let friendPrefsChanged = false;
     const pendingCloseFriendsToFlush: Array<{ targetId: string; enabled: boolean }> = [];
+    const nextSharedWatchlist: Record<string, string[]> = { ...state.sharedWatchlistByPeer };
+    let watchlistChanged = false;
+    let sawServerWatchlist = false;
+    const watchlistMigrated =
+      typeof localStorage !== "undefined" && localStorage.getItem(SHARED_WATCHLIST_SYNCED_KEY) === "1";
+    const pendingWatchlistToFlush: Array<{ targetId: string; action: "add" | "remove"; title: string }> = [];
 
     const nextFriends: FriendItem[] =
       Array.isArray(payload.friends) && !isSuspiciousSingleEmptyReady
@@ -1471,6 +1607,34 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
               }
             } else {
               resolvedCloseFriend = Boolean(nextFriendPrefs[wid]?.closeFriend ?? prev?.isCloseFriend);
+            }
+            if (Array.isArray(serverFriend.sharedWatchlist)) {
+              sawServerWatchlist = true;
+              let resolvedList = sanitizeSharedWatchlistItems(serverFriend.sharedWatchlist);
+              if (!watchlistMigrated && resolvedList.length === 0) {
+                const legacyLocal = sanitizeSharedWatchlistItems(state.sharedWatchlistByPeer[wid]);
+                if (legacyLocal.length > 0) {
+                  for (const title of [...legacyLocal].reverse()) {
+                    enqueuePendingWatchlistOp(wid, { action: "add", title });
+                  }
+                }
+              }
+              const queuedOps = pendingWatchlistOpsByPeer.get(wid);
+              if (queuedOps && queuedOps.length > 0) {
+                for (const op of queuedOps) {
+                  resolvedList = applyLocalWatchlistOp(resolvedList, op);
+                  pendingWatchlistToFlush.push({ targetId: wid, action: op.action, title: op.title });
+                }
+                pendingWatchlistOpsByPeer.delete(wid);
+              }
+              const prevLocal = nextSharedWatchlist[wid] ?? [];
+              if (
+                prevLocal.length !== resolvedList.length ||
+                prevLocal.some((item, idx) => item !== resolvedList[idx])
+              ) {
+                nextSharedWatchlist[wid] = resolvedList;
+                watchlistChanged = true;
+              }
             }
             return {
               watcherId: wid,
@@ -1615,6 +1779,14 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     if (friendPrefsChanged) {
       writeFriendPrefsToStorage(nextFriendPrefs);
     }
+    if (watchlistChanged) {
+      writeSharedWatchlistToStorage(nextSharedWatchlist);
+    }
+    if (sawServerWatchlist && !watchlistMigrated && typeof localStorage !== "undefined") {
+      try {
+        localStorage.setItem(SHARED_WATCHLIST_SYNCED_KEY, "1");
+      } catch {}
+    }
     writeFirstUnreadToStorage(nextFirstUnread);
     set((s) => {
       const stillValidActive =
@@ -1631,6 +1803,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         consecutiveEmptyReadyCount: nextEmptyReadyCount,
         friends: reconciledFriends,
         ...(friendPrefsChanged ? { friendPrefsByPeer: nextFriendPrefs } : {}),
+        ...(watchlistChanged ? { sharedWatchlistByPeer: nextSharedWatchlist } : {}),
         blockedUsers: nextBlocked,
         incomingRequests: nextRequests,
         outgoingRequests: nextOutgoingRequests,
@@ -1715,15 +1888,10 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       }
     }
     for (const item of pendingCloseFriendsToFlush) {
-      pendingCloseFriendSyncByPeer.delete(item.targetId);
-      void presenceSendEphemeral({
-        type: "setCloseFriend",
-        reqId: `cf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        targetId: item.targetId,
-        enabled: item.enabled,
-      }).catch(() => {
-        pendingCloseFriendSyncByPeer.set(item.targetId, item.enabled);
-      });
+      syncCloseFriendToServer(item.targetId, item.enabled);
+    }
+    for (const op of pendingWatchlistToFlush) {
+      syncWatchlistOpToServer(op.targetId, op.action, op.title);
     }
     void drainOutboxQueue();
     if (playCue && !(state.quietWhilePlaying && isMoviePlayingNow())) {
@@ -1786,6 +1954,37 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
         scheduleWriteCachedFriends(nextFriends);
         return { friends: nextFriends, friendPrefsByPeer: nextPrefs };
       });
+      return;
+    }
+
+    if (event.type === "sharedWatchlistUpdated") {
+      const wid = event.watcherId?.trim().toLowerCase();
+      if (!isValidWatcherId(wid)) return;
+      const items = sanitizeSharedWatchlistItems(event.items);
+      set((s) => {
+        const nextMap = { ...s.sharedWatchlistByPeer, [wid]: items };
+        writeSharedWatchlistToStorage(nextMap);
+        return { sharedWatchlistByPeer: nextMap };
+      });
+      if (event.actor === "peer" && event.action === "add" && event.title?.trim()) {
+        const isMuted = Boolean(state.dmMuted || state.friendPrefsByPeer[wid]?.muted);
+        if (!isMuted) {
+          const prevFriend = state.friends.find((f) => f.watcherId === wid);
+          const displayName =
+            state.friendPrefsByPeer[wid]?.nickname?.trim() ||
+            prevFriend?.username ||
+            (getLocale() === "ar" ? "صديق" : "Friend");
+          const cleanTitle = event.title.trim().slice(0, 48);
+          useNotificationStore
+            .getState()
+            .push(
+              "info",
+              getLocale() === "ar"
+                ? `أضاف ${displayName} "${cleanTitle}" لقائمة المشاهدة المشتركة`
+                : `${displayName} added "${cleanTitle}" to your shared watchlist`,
+            );
+        }
+      }
       return;
     }
 
@@ -3953,15 +4152,7 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
       if (get().presenceConnectionState !== "connected") {
         pendingCloseFriendSyncByPeer.set(cleanId, enabled);
       } else {
-        pendingCloseFriendSyncByPeer.delete(cleanId);
-        void presenceSendEphemeral({
-          type: "setCloseFriend",
-          reqId: `cf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-          targetId: cleanId,
-          enabled,
-        }).catch(() => {
-          pendingCloseFriendSyncByPeer.set(cleanId, enabled);
-        });
+        syncCloseFriendToServer(cleanId, enabled);
       }
     }
   },
@@ -4068,33 +4259,40 @@ export const useFriendsStore = create<FriendsStoreState>((set, get) => ({
     const cleanId = peerId.trim().toLowerCase();
     const cleanTitle = title.trim().slice(0, 48);
     if (!isValidWatcherId(cleanId) || !cleanTitle) return;
+    let added = false;
     set((s) => {
       const existing = s.sharedWatchlistByPeer[cleanId] ?? [];
       if (existing.some((t) => t.toLowerCase() === cleanTitle.toLowerCase())) return s;
-      const nextList = [cleanTitle, ...existing].slice(0, 10);
+      added = true;
+      const nextList = [cleanTitle, ...existing].slice(0, MAX_SHARED_WATCHLIST);
       const nextMap = { ...s.sharedWatchlistByPeer, [cleanId]: nextList };
-      if (typeof localStorage !== "undefined") {
-        try {
-          localStorage.setItem("ep.sharedWatchlist.v1", JSON.stringify(nextMap));
-        } catch {}
-      }
+      writeSharedWatchlistToStorage(nextMap);
       return { sharedWatchlistByPeer: nextMap };
     });
+    if (!added) return;
+    if (get().presenceConnectionState === "connected") {
+      syncWatchlistOpToServer(cleanId, "add", cleanTitle);
+    } else {
+      enqueuePendingWatchlistOp(cleanId, { action: "add", title: cleanTitle });
+    }
   },
 
   removeSharedWatchlistItem: (peerId, title) => {
     const cleanId = peerId.trim().toLowerCase();
+    const cleanTitle = title.trim().slice(0, 48);
+    if (!isValidWatcherId(cleanId) || !cleanTitle) return;
     set((s) => {
       const existing = s.sharedWatchlistByPeer[cleanId] ?? [];
-      const nextList = existing.filter((t) => t !== title);
+      const nextList = existing.filter((t) => t.toLowerCase() !== cleanTitle.toLowerCase());
       const nextMap = { ...s.sharedWatchlistByPeer, [cleanId]: nextList };
-      if (typeof localStorage !== "undefined") {
-        try {
-          localStorage.setItem("ep.sharedWatchlist.v1", JSON.stringify(nextMap));
-        } catch {}
-      }
+      writeSharedWatchlistToStorage(nextMap);
       return { sharedWatchlistByPeer: nextMap };
     });
+    if (get().presenceConnectionState === "connected") {
+      syncWatchlistOpToServer(cleanId, "remove", cleanTitle);
+    } else {
+      enqueuePendingWatchlistOp(cleanId, { action: "remove", title: cleanTitle });
+    }
   },
 }));
 

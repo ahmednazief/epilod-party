@@ -36,6 +36,23 @@ test("FriendProfileCardModal preserves nickname input while typing, validates ep
   assert.match(src, /Could not copy link\./);
   assert.match(src, /aria-label=\{isAr \? "إغلاق البطاقة" : "Close QR pass"\}/);
   assert.doesNotMatch(src, /border-emerald-400\/25/);
+  assert.match(src, /ep-profile-poster/);
+  assert.match(src, /ep-profile-ledger/);
+  assert.match(src, /useWatchTogetherStore/);
+  assert.match(src, /editingNick/);
+  assert.match(src, /resolveAvatarPosterPalette/);
+  assert.match(src, /avatarPosterCssVars/);
+
+  const home = read("src/components/HomeScreen.tsx");
+  assert.match(home, /ep-profile-poster/);
+  assert.match(home, /resolveAvatarPosterPalette/);
+
+  const friendsDrawer = read("src/components/FriendsDrawer.tsx");
+  assert.match(friendsDrawer, /<MyQrShareModal/);
+
+  const lounge = read("src/components/PartyLoungeShared.tsx");
+  assert.match(lounge, /ep-profile-poster/);
+  assert.match(lounge, /resolveAvatarPosterPalette/);
 });
 
 test("DirectMessagePeekToast saves draft on peek switch, notifies on send failure, respects hideParticipants, and separates Decline from Dismiss", () => {

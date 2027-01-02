@@ -179,6 +179,10 @@ export function NotificationStrip({
     });
   }, [items]);
 
+  const layoutOrderKey = entries
+    .map((e) => `${e.item.id}:${e.exiting ? "x" : "a"}`)
+    .join(",");
+
   // GPU FLIP: smoothly nudge surviving cards vertically as siblings enter or exit.
   useLayoutEffect(() => {
     const aliveIds = new Set(entries.map((e) => e.item.id));
@@ -197,15 +201,16 @@ export function NotificationStrip({
       if (entry.exiting) continue;
       const el = pillRefs.current.get(entry.item.id);
       if (!el) continue;
+      el.style.transition = "none";
+      el.style.transform = "";
       const rect = el.getBoundingClientRect();
       const prev = prevRectsRef.current.get(entry.item.id);
       if (prev) {
         const dy = prev.top - rect.top;
-        if (Math.abs(dy) > 0.5) {
-          el.style.transition = "none";
+        if (Math.abs(dy) > 0.5 && Math.abs(dy) < 320) {
           el.style.transform = `translate3d(0, ${dy}px, 0)`;
           void el.offsetHeight;
-          el.style.transition = "transform 340ms cubic-bezier(0.22, 1.12, 0.36, 1)";
+          el.style.transition = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)";
           el.style.transform = "translate3d(0, 0, 0)";
         }
       }
@@ -215,7 +220,7 @@ export function NotificationStrip({
         width: rect.width,
       });
     }
-  }, [entries]);
+  }, [layoutOrderKey]);
 
   const exitingIds = entries.filter((e) => e.exiting).map((e) => e.item.id);
   const exitingKey = exitingIds.join(",");
@@ -358,7 +363,7 @@ export function NotificationStrip({
                     </span>
                   )}
 
-                  <span className="text-[12.5px] leading-snug line-clamp-2 group-hover:line-clamp-none min-w-0">
+                  <span className="text-[12.5px] leading-snug line-clamp-2 min-w-0">
                     {peerName && nameIdx !== -1 ? (() => {
                       const before = item.message.slice(0, nameIdx);
                       const rawNameText = item.message.slice(nameIdx, nameIdx + peerName.length);

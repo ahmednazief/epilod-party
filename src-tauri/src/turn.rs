@@ -432,7 +432,12 @@ impl TurnAllocation {
                     .get(&peer_addr)
                     .is_some_and(|p| p.attempts >= CHANNEL_BIND_MAX_ATTEMPTS);
                 if exhausted {
-                    self.pending_binds.remove(&peer_addr);
+                    if let Some(pending) = self.pending_binds.remove(&peer_addr) {
+                        if self.peer_channels.get(&peer_addr) == Some(&pending.channel) {
+                            self.peer_channels.remove(&peer_addr);
+                            self.channel_peers.remove(&pending.channel);
+                        }
+                    }
                     self.failed_binds.insert(peer_addr, Instant::now());
                     self.recent_bind_failure = true;
                 }
@@ -477,7 +482,12 @@ impl TurnAllocation {
                 continue;
             };
             if pending.attempts >= CHANNEL_BIND_MAX_ATTEMPTS {
-                self.pending_binds.remove(&addr);
+                if let Some(removed) = self.pending_binds.remove(&addr) {
+                    if self.peer_channels.get(&addr) == Some(&removed.channel) {
+                        self.peer_channels.remove(&addr);
+                        self.channel_peers.remove(&removed.channel);
+                    }
+                }
                 self.failed_binds.insert(addr, Instant::now());
                 self.recent_bind_failure = true;
                 changed = true;
@@ -589,7 +599,12 @@ impl TurnAllocation {
     pub async fn refresh_all_bindings(&mut self) -> Result<(), String> {
         self.last_bindings_refresh_at = Instant::now();
         let key = self.long_term_key();
-        for (&peer_addr, &ch) in &self.peer_channels {
+        let active: Vec<(SocketAddr, u16)> = self
+            .peer_channels
+            .iter()
+            .map(|(&addr, &ch)| (addr, ch))
+            .collect();
+        for (peer_addr, ch) in active {
             let tx_id = random_tx_id();
             let attrs = vec![
                 (ATTR_CHANNEL_NUMBER, encode_channel_number(ch)),
@@ -600,6 +615,16 @@ impl TurnAllocation {
             ];
             let pkt = build_stun_message(MSG_CHANNEL_BIND_REQ, &tx_id, &attrs, Some(&key));
             self.sink.send_packet(&pkt).await?;
+            self.pending_binds.insert(
+                peer_addr,
+                PendingChannelBind {
+                    peer_addr,
+                    channel: ch,
+                    tx_id,
+                    sent_at: Instant::now(),
+                    attempts: 1,
+                },
+            );
         }
         Ok(())
     }
@@ -2849,5 +2874,42 @@ mod tests {
         let _ = rx_out.try_recv().unwrap();
         assert_eq!(alloc.last_bindings_refresh_at, past);
         assert!(alloc.last_refresh_at.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn refresh_all_bindings_tracks_retries_and_evicts_on_exhaustion() {
+        let srv: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+        let relayed: SocketAddr = "198.51.100.3:40000".parse().unwrap();
+        let peer_addr: SocketAddr = "203.0.113.22:40012".parse().unwrap();
+        let (mut alloc, mut rx_out) = TurnAllocation::new_for_test(srv, relayed, peer_addr, 0x4000);
+
+        alloc.refresh_all_bindings().await.unwrap();
+        assert!(rx_out.try_recv().is_ok());
+        assert_eq!(alloc.channel_for(peer_addr), Some(0x4000));
+        assert!(alloc.is_bind_pending(peer_addr));
+
+        // Simulate retry exhaustion: channel mapping must be evicted so p2p re-binds or fails over.
+        for _ in 0..CHANNEL_BIND_MAX_ATTEMPTS {
+            if let Some(p) = alloc.pending_binds.get_mut(&peer_addr) {
+                p.sent_at = Instant::now() - CHANNEL_BIND_RETRY_INTERVAL - Duration::from_millis(10);
+            }
+            let _ = alloc.poll_pending_binds().await.unwrap();
+        }
+        assert!(alloc.channel_for(peer_addr).is_none());
+        assert!(alloc.peer_for_channel(0x4000).is_none());
+        assert!(alloc.take_recent_bind_failure());
+
+        // Confirm reply path removes pending bind cleanly without dropping the channel.
+        let (mut alloc2, mut rx_out2) = TurnAllocation::new_for_test(srv, relayed, peer_addr, 0x4001);
+        alloc2.refresh_all_bindings().await.unwrap();
+        let _ = rx_out2.try_recv().unwrap();
+        let tx_id = alloc2.pending_binds.get(&peer_addr).unwrap().tx_id;
+        assert!(alloc2.handle_bind_reply(ChannelBindReply {
+            tx_id,
+            error_code: None,
+            nonce: None,
+        }));
+        assert!(!alloc2.is_bind_pending(peer_addr));
+        assert_eq!(alloc2.channel_for(peer_addr), Some(0x4001));
     }
 }

@@ -1,9 +1,9 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { playSoundCue } from "../../lib/soundEffects";
-import { usePresencePayload } from "../../lib/useAnimatedPresence";
+import { prefersReducedMotion, usePresencePayload } from "../../lib/useAnimatedPresence";
 import { useAppStore } from "../../store/useAppStore";
-import { useFriendsStore } from "../../store/useFriendsStore";
+import { compareFriendNames, useFriendsStore } from "../../store/useFriendsStore";
 import { usePlayerStore } from "../../store/usePlayerStore";
 import { useI18n } from "../../i18n";
 import { formatPlural } from "../../i18n/plural";
@@ -30,6 +30,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   const isAr = locale === "ar";
   const hideParticipants = useAppStore((s) => s.hideParticipants);
   const friends = useFriendsStore((s) => s.friends);
+  const friendPrefsByPeer = useFriendsStore((s) => s.friendPrefsByPeer);
   const incomingRequests = useFriendsStore((s) => s.incomingRequests);
   const incomingRequestsCount = incomingRequests.length;
   const presenceState = useFriendsStore((s) => s.presenceConnectionState);
@@ -45,17 +46,26 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   const unreadFriends = useMemo(() => {
     return friends
       .filter((f) => f.unreadCount > 0)
-      .sort((a, b) => b.lastMessageAt - a.lastMessageAt);
-  }, [friends]);
+      .sort((a, b) => {
+        if (b.lastMessageAt !== a.lastMessageAt) return b.lastMessageAt - a.lastMessageAt;
+        const aName = friendPrefsByPeer[a.watcherId]?.nickname?.trim() || a.username;
+        const bName = friendPrefsByPeer[b.watcherId]?.nickname?.trim() || b.username;
+        return compareFriendNames(aName, bName, locale);
+      });
+  }, [friends, friendPrefsByPeer, locale]);
 
   const onlineFriends = useMemo(() => {
     return friends
       .filter((f) => f.online)
       .sort((a, b) => {
         if (a.inRoom !== b.inRoom) return a.inRoom ? -1 : 1;
-        return b.lastMessageAt - a.lastMessageAt;
+        const aName = friendPrefsByPeer[a.watcherId]?.nickname?.trim() || a.username;
+        const bName = friendPrefsByPeer[b.watcherId]?.nickname?.trim() || b.username;
+        const nameCmp = compareFriendNames(aName, bName, locale);
+        if (nameCmp !== 0) return nameCmp;
+        return a.watcherId.localeCompare(b.watcherId);
       });
-  }, [friends]);
+  }, [friends, friendPrefsByPeer, locale]);
 
   const onlineCount = onlineFriends.length;
 
@@ -89,6 +99,8 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   const closeTimerRef = useRef<number | null>(null);
   const pulseTimerRef = useRef<number | null>(null);
   const prevBadgeRef = useRef(badgeCount);
+  const lastBadgeTextRef = useRef("1");
+  const hasMountedRef = useRef(false);
   const [hoverPreviewOpen, setHoverPreviewOpen] = useState(false);
   const [coords, setCoords] = useState<{ top: number; right: number } | null>(null);
   const [unreadPulse, setUnreadPulse] = useState(false);
@@ -96,6 +108,13 @@ export const TopFriendsPill = memo(function TopFriendsPill({
   const isOffline = presenceState === "offline";
   const hasUnread = badgeCount > 0;
   const unreadTone = unreadDmCount > 0 ? "dm" : incomingRequestsCount > 0 ? "request" : "none";
+  const pillHint: "offline" | "unread" | "online" | "none" = isOffline
+    ? "offline"
+    : hasUnread
+      ? "unread"
+      : onlineCount > 0
+        ? "online"
+        : "none";
 
   const canShowHoverCard =
     variant === "home" &&
@@ -190,12 +209,60 @@ export const TopFriendsPill = memo(function TopFriendsPill({
 
   const isHome = variant === "home";
   const showHomeAvatarStack = isHome && !hideParticipants && stackFriends.length > 0;
-  const showHomeRequestsOnly =
-    isHome && ((hideParticipants && hasUnread) || (stackFriends.length === 0 && hasUnread));
-  const showHomeTextIdle =
-    isHome && ((hideParticipants && !hasUnread) || (stackFriends.length === 0 && !hasUnread));
   const useGlassPill = isHome || glassControls || isOpen;
   const badgeText = badgeCount > 9 ? "9+" : String(badgeCount);
+  if (hasUnread) {
+    lastBadgeTextRef.current = badgeText;
+  }
+
+  type StackFriend = (typeof stackFriends)[number];
+  const [renderedStack, setRenderedStack] = useState<
+    Array<{ friend: StackFriend; leaving: boolean; animateIn: boolean }>
+  >(() =>
+    showHomeAvatarStack
+      ? stackFriends.map((friend) => ({ friend, leaving: false, animateIn: false }))
+      : [],
+  );
+
+  useEffect(() => {
+    const isInitial = !hasMountedRef.current;
+    hasMountedRef.current = true;
+    const nextList = showHomeAvatarStack ? stackFriends : [];
+    const reduce = prefersReducedMotion();
+
+    if (isInitial || reduce) {
+      setRenderedStack(
+        nextList.map((friend) => ({ friend, leaving: false, animateIn: false })),
+      );
+      return;
+    }
+
+    setRenderedStack((prev) => {
+      const prevIds = new Set(prev.filter((p) => !p.leaving).map((p) => p.friend.watcherId));
+      const nextById = new Map(nextList.map((f) => [f.watcherId, f]));
+      const merged: Array<{ friend: StackFriend; leaving: boolean; animateIn: boolean }> =
+        nextList.map((friend) => ({
+          friend,
+          leaving: false,
+          animateIn: !prevIds.has(friend.watcherId),
+        }));
+      for (const item of prev) {
+        if (!nextById.has(item.friend.watcherId)) {
+          merged.push({ friend: item.friend, leaving: true, animateIn: false });
+        }
+      }
+      return merged;
+    });
+  }, [showHomeAvatarStack, stackFriends]);
+
+  const hasLeavingStackItems = renderedStack.some((item) => item.leaving);
+  useEffect(() => {
+    if (!hasLeavingStackItems) return;
+    const timer = window.setTimeout(() => {
+      setRenderedStack((prev) => prev.filter((item) => !item.leaving));
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [hasLeavingStackItems]);
 
   const tipDetail = useMemo(() => {
     if (isOffline) return t("friends.offlineTip");
@@ -247,13 +314,11 @@ export const TopFriendsPill = memo(function TopFriendsPill({
         accent={
           isOffline
             ? "warn"
-            : unreadTone === "dm"
-              ? "bad"
-              : unreadTone === "request"
-                ? "admin"
-                : onlineCount > 0
-                  ? "ok"
-                  : "default"
+            : hasUnread
+              ? "admin"
+              : onlineCount > 0
+                ? "ok"
+                : "default"
         }
         disabled={isOpen || canShowHoverCard}
       >
@@ -268,6 +333,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
           data-unread-tone={unreadTone}
           data-unread-pulse={unreadPulse ? "true" : "false"}
           data-offline={isOffline ? "true" : "false"}
+          data-hint={pillHint}
           onMouseEnter={openPreviewSoon}
           onMouseLeave={closePreviewSoon}
           onClick={() => {
@@ -285,80 +351,73 @@ export const TopFriendsPill = memo(function TopFriendsPill({
           className={`ep-vt-topbar-friends ep-friends-orb-btn ep-press relative h-7 rounded-full inline-flex items-center justify-center cursor-pointer ${
             useGlassPill ? "ep-glass-pill" : ""
           } ${
-            showHomeAvatarStack
-              ? "ps-1.5 pe-2.5 gap-1.5 text-white/90 hover:text-white"
-              : showHomeRequestsOnly
-                ? "px-2.5 gap-1.5 text-white"
-                : showHomeTextIdle
-                  ? "px-2.5 gap-1.5 text-secondary hover:text-white"
-                  : hasUnread || isOpen
-                    ? "w-7 text-white"
-                    : "w-7 text-white/80 hover:text-white"
+            isHome
+              ? `whitespace-nowrap ${
+                  showHomeAvatarStack
+                    ? `ps-1 ${hasUnread ? "pe-1" : "pe-3"} text-white/90 hover:text-white`
+                    : `ps-2.5 ${hasUnread ? "pe-1" : "pe-3"} text-secondary hover:text-white`
+                }`
+              : hasUnread || isOpen
+                ? "w-7 text-white"
+                : "w-7 text-white/80 hover:text-white"
           }`}
         >
-          {showHomeAvatarStack ? (
+          {isHome ? (
             <>
-              <span className="ep-friends-avatar-stack inline-flex items-center">
-                {stackFriends.map((f) => {
-                  const av = resolvePeerAvatarId(
-                    f.username,
-                    undefined,
-                    undefined,
-                    undefined,
-                    f.avatarId,
-                  );
-                  return (
-                    <span
-                      key={f.watcherId}
-                      className={`ep-friends-stack-item relative inline-flex rounded-full ring-1 ${
-                        f.unreadCount > 0 ? "ring-rose-400/75" : "ring-black/45"
-                      }`}
-                    >
-                      <ProfileAvatar avatarId={av} size={18} />
-                    </span>
-                  );
-                })}
-              </span>
-              {hasUnread ? (
-                <span className="inline-flex items-center gap-1">
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                      unreadTone === "dm" ? "ep-friends-dot-dm" : "ep-friends-dot-request"
-                    }`}
-                  />
-                  <span
-                    className={`text-[11px] font-semibold num leading-none ${
-                      unreadTone === "dm" ? "text-rose-200" : "text-accent-soft"
-                    }`}
-                  >
-                    {badgeText}
-                  </span>
+              <span
+                data-open={!showHomeAvatarStack ? "true" : "false"}
+                aria-hidden={showHomeAvatarStack || undefined}
+                className="ep-friends-lead-icon-slot shrink-0"
+              >
+                <span>
+                  <AppFriendsHubIcon size={14} active={isOpen} className="shrink-0" />
                 </span>
-              ) : (
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-1.5 w-1.5 rounded-full bg-ok shrink-0" />
-                  <span className="text-[11px] font-medium text-white/80 num leading-none">
-                    {onlineCount}
-                  </span>
+              </span>
+              {renderedStack.length > 0 && (
+                <span
+                  data-open={showHomeAvatarStack ? "true" : "false"}
+                  aria-hidden={!showHomeAvatarStack || undefined}
+                  className="ep-friends-avatar-stack inline-flex items-center shrink-0"
+                >
+                  {renderedStack.map((item, idx) => {
+                    const av = resolvePeerAvatarId(
+                      item.friend.username,
+                      undefined,
+                      undefined,
+                      undefined,
+                      item.friend.avatarId,
+                    );
+                    return (
+                      <span
+                        key={item.friend.watcherId}
+                        data-leaving={item.leaving ? "true" : "false"}
+                        data-animate={item.animateIn ? "true" : "false"}
+                        style={{ zIndex: renderedStack.length - idx }}
+                        className="ep-friends-stack-item relative inline-flex items-center justify-center rounded-full shrink-0"
+                      >
+                        <ProfileAvatar avatarId={av} size={20} />
+                      </span>
+                    );
+                  })}
                 </span>
               )}
-            </>
-          ) : showHomeRequestsOnly ? (
-            <>
-              <AppFriendsHubIcon size={14} active className="shrink-0" />
-              <span className="inline-flex items-center gap-1">
-                <span className="ep-friends-dot-request h-1.5 w-1.5 rounded-full shrink-0" />
-                <span className="text-[11px] font-semibold text-accent-soft num leading-none">
-                  {badgeText}
-                </span>
-              </span>
-            </>
-          ) : showHomeTextIdle ? (
-            <>
-              <AppFriendsHubIcon size={14} active={isOpen} className="shrink-0" />
-              <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium leading-none">
+              <span className="inline-flex items-center text-xs font-medium leading-none whitespace-nowrap">
                 <span>{t("friends.title")}</span>
-                {isOffline && <span className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />}
+              </span>
+              <span
+                data-open={hasUnread ? "true" : "false"}
+                aria-hidden={!hasUnread || undefined}
+                className="ep-friends-badge-slot shrink-0"
+              >
+                <span>
+                  <span
+                    data-tone={unreadTone}
+                    data-pulse={unreadPulse ? "true" : "false"}
+                    className="ep-friends-inline-badge min-w-[20px] h-[20px] px-[5px] rounded-full inline-flex items-center justify-center text-[10.5px] font-bold num leading-none text-white"
+                  >
+                    {lastBadgeTextRef.current}
+                  </span>
+                </span>
               </span>
             </>
           ) : (
@@ -368,18 +427,20 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                 active={hasUnread || isOpen}
                 className="shrink-0"
               />
-              {hasUnread ? (
+              {!hasUnread && isOffline ? (
+                <span className="absolute bottom-1 end-1 h-1.5 w-1.5 rounded-full bg-warn ring-[1.5px] ring-[#0c0a16]/85" />
+              ) : !hasUnread && onlineCount > 0 ? (
+                <span className="absolute bottom-1 end-1 h-1.5 w-1.5 rounded-full bg-ok ring-[1.5px] ring-[#0c0a16]/85" />
+              ) : null}
+              {hasUnread && (
                 <span
                   data-tone={unreadTone}
-                  className="ep-friends-room-badge absolute -top-0.5 -end-0.5 min-w-[14px] h-[14px] px-[3px] rounded-full inline-flex items-center justify-center text-[8.5px] font-bold num leading-none text-white ring-[1.5px] ring-[#0c0a16]/90"
+                  data-pulse={unreadPulse ? "true" : "false"}
+                  className="ep-friends-corner-badge pointer-events-none absolute -top-1 -end-1 min-w-[15px] h-[15px] px-[3.5px] text-[8.5px] rounded-full inline-flex items-center justify-center font-bold num leading-none text-white"
                 >
                   {badgeText}
                 </span>
-              ) : isOffline ? (
-                <span className="absolute bottom-1 end-1 h-1.5 w-1.5 rounded-full bg-warn ring-[1.5px] ring-[#0c0a16]/85" />
-              ) : onlineCount > 0 ? (
-                <span className="absolute bottom-1 end-1 h-1.5 w-1.5 rounded-full bg-ok ring-[1.5px] ring-[#0c0a16]/85" />
-              ) : null}
+              )}
             </>
           )}
         </button>
@@ -399,13 +460,20 @@ export const TopFriendsPill = memo(function TopFriendsPill({
             style={{
               top: `${previewPresence.value.top}px`,
               right: `${previewPresence.value.right}px`,
+              transformOrigin: "top right",
             }}
             className={`ep-glass-submenu fixed z-[88] w-[256px] rounded-2xl p-2 shadow-2xl space-y-1 ${
               previewPresence.exiting
-                ? "ep-popover-bloom-out pointer-events-none"
-                : "ep-popover-bloom"
+                ? "ep-popover-drop-out pointer-events-none"
+                : "ep-popover-drop"
             }`}
           >
+            {isOffline && (
+              <div className="px-2 py-1 flex items-center gap-1.5 text-[11px] font-medium text-warn">
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-warn shrink-0" />
+                <span className="truncate">{t("friends.offlineTip")}</span>
+              </div>
+            )}
             {unreadPreviewFriends.length > 0 && (
               <div className="space-y-0.5">
                 <div className="px-2 pt-0.5 pb-1 flex items-center justify-between text-[10.5px] font-medium text-muted">
@@ -433,7 +501,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                       className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start cursor-pointer"
                     >
                       <span className="relative shrink-0">
-                        <ProfileAvatar avatarId={av} size={24} />
+                        <ProfileAvatar avatarId={av} size={26} />
                         <span
                           className={`absolute -bottom-0.5 -end-0.5 h-2 w-2 rounded-full ring-1 ring-[#100d1c]/85 ${
                             f.inRoom ? "bg-accent-bright" : f.online ? "bg-ok" : "bg-white/25"
@@ -513,7 +581,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                         undefined,
                         firstRequest.fromAvatarId,
                       )}
-                      size={24}
+                      size={26}
                     />
                     <span className="ep-friends-dot-request absolute -bottom-0.5 -end-0.5 h-2 w-2 rounded-full ring-1 ring-[#100d1c]/85" />
                   </span>
@@ -589,7 +657,7 @@ export const TopFriendsPill = memo(function TopFriendsPill({
                       className="ep-menu-row ep-press w-full px-2 py-1.5 rounded-xl flex items-center gap-2 text-start cursor-pointer"
                     >
                       <span className="relative shrink-0">
-                        <ProfileAvatar avatarId={av} size={24} />
+                        <ProfileAvatar avatarId={av} size={26} />
                         <span
                           className={`absolute -bottom-0.5 -end-0.5 h-2 w-2 rounded-full ring-1 ring-[#100d1c]/85 ${
                             f.inRoom ? "bg-accent-bright" : "bg-ok"

@@ -407,6 +407,8 @@ export const en = {
   "stream.autoNextSeamlessToast": "Transitioned stream seamlessly to the next episode.",
   "stream.qualityPriority": "Quality-First Buffer",
   "stream.qualityPriorityDesc": "Banks extra buffer to hold 480p+ through brief dips.",
+  "stream.allowViewerQuality": "Allow viewers to change quality",
+  "stream.allowViewerQualityDesc": "When off, viewer quality requests ask your approval first.",
   "stream.dualTierActive": "Dual-tier active · isolating slow viewer",
 } as const;
 

@@ -2267,7 +2267,64 @@ export const ChatSidebar = memo(function ChatSidebar({
           topChromeOffset ? "pt-[48px]" : "pt-3.5"
         }`}
       >
-        <div className={`flex justify-between gap-2 ${roomNickname && !soloFriendsOnly ? "items-start" : "items-center"}`}>
+        {!soloFriendsOnly && !editingRoomName && Boolean(roomNickname) && (
+          <div className="flex items-start gap-2 min-w-0">
+            <span className="w-[18px] h-6 mt-[1px] shrink-0 flex items-center justify-center">
+              {hasRoomNameEmoji(roomNickname) ? (
+                <span
+                  key="room-custom-emoji"
+                  className="anim-inline-label-in inline-flex items-center justify-center"
+                  style={{ transformOrigin: "center center" }}
+                >
+                  <RoomNameEmoji name={roomNickname} size={18} />
+                </span>
+              ) : (
+                <span
+                  key="room-default-icon"
+                  className="anim-inline-label-in inline-flex items-center justify-center"
+                  style={{ transformOrigin: "center center" }}
+                >
+                  <WatchPartyIcon bare size={15} />
+                </span>
+              )}
+            </span>
+            <div className="flex-1 min-w-0">
+              {roomCode ? (
+                <GlassHoverTip
+                  label={isAr ? "اضغط لتغيير اسم الغرفة" : "Click to rename room"}
+                  className="min-w-0 max-w-full inline-flex items-start"
+                >
+                  <button
+                    key={roomNickname}
+                    type="button"
+                    onClick={startEditingRoomName}
+                    aria-label={isAr ? "تغيير اسم الغرفة" : "Rename room"}
+                    className="group/rname anim-inline-label-in -ms-1.5 px-1.5 py-0.5 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1.5 cursor-pointer text-start min-w-0 max-w-full"
+                  >
+                    <h2
+                      dir="auto"
+                      className="text-[14.5px] font-semibold tracking-tight text-white leading-snug line-clamp-2 break-words rtl:text-right"
+                    >
+                      {roomNickname}
+                    </h2>
+                    <PlayerEditIcon
+                      size={11}
+                      className="hidden group-hover/rname:inline-flex text-muted shrink-0"
+                    />
+                  </button>
+                </GlassHoverTip>
+              ) : (
+                <h2
+                  dir="auto"
+                  className="text-[14.5px] font-semibold tracking-tight text-white leading-snug line-clamp-2 break-words rtl:text-right"
+                >
+                  {roomNickname}
+                </h2>
+              )}
+            </div>
+          </div>
+        )}
+        <div className="flex items-center justify-between gap-2 min-h-[28px]">
         <div className="flex-1 min-w-0 flex flex-col">
           {soloFriendsOnly ? (
             <div className="inline-flex items-center gap-1.5 min-w-0 h-7">
@@ -2276,28 +2333,79 @@ export const ChatSidebar = memo(function ChatSidebar({
                 {isAr ? "الأصدقاء" : "Friends"}
               </h2>
             </div>
+          ) : !editingRoomName && Boolean(roomNickname) ? (
+            roomCode ? (
+              <div className="flex items-center min-w-0">
+                <GlassHoverTip
+                  placement="top"
+                  allowFlip={false}
+                  label={
+                    roomCodeCopied
+                      ? isAr
+                        ? "تم نسخ رمز الغرفة!"
+                        : "Room code copied!"
+                      : roomLinkCopied
+                        ? isAr
+                          ? "تم نسخ رابط الدعوة!"
+                          : "Invite link copied!"
+                        : isAr
+                          ? "نسخ رمز الغرفة"
+                          : "Copy room code"
+                  }
+                  detail={
+                    roomCodeCopied || roomLinkCopied
+                      ? undefined
+                      : isAr
+                        ? "نقر يمين: رابط الدعوة"
+                        : "Right-click: invite link"
+                  }
+                  accent={roomCodeCopied || roomLinkCopied ? "ok" : undefined}
+                >
+                  <button
+                    type="button"
+                    dir="ltr"
+                    data-copied={roomCodeCopied || roomLinkCopied ? "true" : "false"}
+                    onClick={() => void handleCopyRoomCode()}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleCopyRoomLink();
+                    }}
+                    aria-label={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
+                    className={`group ep-bar-pill ep-room-code-pill ep-press rounded-full inline-flex items-center gap-1.5 font-medium leading-none tracking-[0.08em] num cursor-pointer h-6 px-2.5 text-[11px] shrink-0 ${
+                      roomCodeCopied || roomLinkCopied
+                        ? "text-ok"
+                        : "text-secondary hover:text-white"
+                    }`}
+                  >
+                    <span className={literalRoom ? "leading-none truncate max-w-[160px]" : "leading-none whitespace-nowrap"}>
+                      {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
+                    </span>
+                    <PartyCopyIcon
+                      copied={roomCodeCopied || roomLinkCopied}
+                      size={11}
+                      className={
+                        roomCodeCopied || roomLinkCopied
+                          ? "opacity-100 shrink-0"
+                          : "opacity-75 group-hover:opacity-100 transition-opacity shrink-0"
+                      }
+                    />
+                  </button>
+                </GlassHoverTip>
+              </div>
+            ) : null
           ) : (
-            <div className={`flex min-w-0 gap-2 ${editingRoomName || roomNickname ? "items-start flex-1" : "items-center"}`}>
+            <div className={`flex min-w-0 gap-2 ${editingRoomName ? "items-start flex-1" : "items-center"}`}>
               <span
                 className="w-[18px] h-8 shrink-0 flex items-center justify-center"
               >
-                {!editingRoomName && hasRoomNameEmoji(roomNickname) ? (
-                  <span
-                    key="room-custom-emoji"
-                    className="anim-inline-label-in inline-flex items-center justify-center"
-                    style={{ transformOrigin: "center center" }}
-                  >
-                    <RoomNameEmoji name={roomNickname} size={18} />
-                  </span>
-                ) : (
-                  <span
-                    key="room-default-icon"
-                    className="anim-inline-label-in inline-flex items-center justify-center"
-                    style={{ transformOrigin: "center center" }}
-                  >
-                    <WatchPartyIcon bare size={15} />
-                  </span>
-                )}
+                <span
+                  key="room-default-icon"
+                  className="anim-inline-label-in inline-flex items-center justify-center"
+                  style={{ transformOrigin: "center center" }}
+                >
+                  <WatchPartyIcon bare size={15} />
+                </span>
               </span>
               <div className="flex-1 min-w-0 flex flex-col gap-0">
                 {editingRoomName ? (
@@ -2347,25 +2455,21 @@ export const ChatSidebar = memo(function ChatSidebar({
                     </GlassHoverTip>
                   </div>
                 ) : (
-                  <div className={`flex min-w-0 ${roomNickname ? "items-center h-8" : "flex-wrap items-center gap-x-2 gap-y-1 min-h-[32px]"}`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 min-h-[32px]">
                     {roomCode ? (
-                      <GlassHoverTip label={isAr ? "اضغط لتغيير اسم الغرفة" : "Click to rename room"} className={roomNickname ? "min-w-0 max-w-full inline-flex items-center" : "inline-flex items-center shrink-0"}>
+                      <GlassHoverTip label={isAr ? "اضغط لتغيير اسم الغرفة" : "Click to rename room"} className="inline-flex items-center shrink-0">
                         <button
-                          key={roomNickname || "party"}
+                          key="party"
                           type="button"
                           onClick={startEditingRoomName}
                           aria-label={isAr ? "تغيير اسم الغرفة" : "Rename room"}
-                          className={`group/rname anim-inline-label-in -ms-1.5 px-1.5 h-6 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-start ${
-                            roomNickname ? "min-w-0 max-w-full" : "shrink-0"
-                          }`}
+                          className="group/rname anim-inline-label-in -ms-1.5 px-1.5 h-6 rounded-lg hover:bg-white/[0.07] transition-colors duration-150 inline-flex items-center gap-1 cursor-pointer text-start shrink-0"
                         >
                           <h2
                             dir="auto"
-                            className={`text-[14px] font-semibold tracking-tight text-white leading-none ${
-                              roomNickname ? "truncate" : "whitespace-nowrap"
-                            }`}
+                            className="text-[14px] font-semibold tracking-tight text-white leading-none whitespace-nowrap"
                           >
-                            {roomNickname || (isAr ? "الغرفة" : "Party")}
+                            {isAr ? "الغرفة" : "Party"}
                           </h2>
                           <PlayerEditIcon
                             size={11}
@@ -2378,7 +2482,7 @@ export const ChatSidebar = memo(function ChatSidebar({
                         {isAr ? "الغرفة" : "Party"}
                       </h2>
                     )}
-                    {roomCode && !roomNickname && (
+                    {roomCode && (
                       <div className="flex min-w-0 max-w-full">
                         <GlassHoverTip
                           placement="top"
@@ -2438,66 +2542,6 @@ export const ChatSidebar = memo(function ChatSidebar({
                         </GlassHoverTip>
                       </div>
                     )}
-                  </div>
-                )}
-                {roomCode && Boolean(roomNickname) && (
-                  <div className="flex items-center -ms-2.5 -mt-1 min-w-0">
-                    <GlassHoverTip
-                      placement="top"
-                      allowFlip={false}
-                      label={
-                        roomCodeCopied
-                          ? isAr
-                            ? "تم نسخ رمز الغرفة!"
-                            : "Room code copied!"
-                          : roomLinkCopied
-                            ? isAr
-                              ? "تم نسخ رابط الدعوة!"
-                              : "Invite link copied!"
-                            : isAr
-                              ? "نسخ رمز الغرفة"
-                              : "Copy room code"
-                      }
-                      detail={
-                        roomCodeCopied || roomLinkCopied
-                          ? undefined
-                          : isAr
-                            ? "نقر يمين: رابط الدعوة"
-                            : "Right-click: invite link"
-                      }
-                      accent={roomCodeCopied || roomLinkCopied ? "ok" : undefined}
-                    >
-                      <button
-                        type="button"
-                        dir="ltr"
-                        data-copied={roomCodeCopied || roomLinkCopied ? "true" : "false"}
-                        onClick={() => void handleCopyRoomCode()}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          void handleCopyRoomLink();
-                        }}
-                        aria-label={isAr ? "نسخ رمز الغرفة" : "Copy room code"}
-                        className={`group ep-bar-pill ep-room-code-pill ep-press rounded-full inline-flex items-center gap-1.5 font-medium leading-none tracking-[0.08em] num cursor-pointer h-5 px-2.5 text-[11px] shrink-0 ${
-                          roomCodeCopied || roomLinkCopied
-                            ? "text-ok"
-                            : "text-secondary hover:text-white"
-                        }`}
-                      >
-                        <span className={literalRoom ? "leading-none truncate max-w-[180px]" : "leading-none whitespace-nowrap"}>
-                          {literalRoom ? roomCode : formatRoomCodeDisplay(roomCode)}
-                        </span>
-                        <PartyCopyIcon
-                          copied={roomCodeCopied || roomLinkCopied}
-                          size={11}
-                          className={
-                            roomCodeCopied || roomLinkCopied
-                              ? "opacity-100 shrink-0"
-                              : "opacity-75 group-hover:opacity-100 transition-opacity shrink-0"
-                          }
-                        />
-                      </button>
-                    </GlassHoverTip>
                   </div>
                 )}
               </div>

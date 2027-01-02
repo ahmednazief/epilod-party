@@ -10,10 +10,91 @@ import { savePerFileSubtitlePref } from "./subtitlePrefs";
 import { applySharedSubtitle, syncPushSubDelay } from "./syncplay";
 import { playSoundCue } from "./soundEffects";
 import { getLocale, t as tr } from "../i18n";
+import { formatPlural } from "../i18n/plural";
 import { useAppStore } from "../store/useAppStore";
 import { useNotificationStore } from "../store/useNotificationStore";
 import { usePlayerStore } from "../store/usePlayerStore";
 import { buildSubStyleParams, useSubtitleStore } from "../store/useSubtitleStore";
+
+export const SHARED_SUB_BATCH_TAG = "shared-sub-batch";
+export const SHARED_SUB_BURST_WINDOW_MS = 4500;
+
+export interface SharedSubtitleBurstState {
+  sender: string;
+  count: number;
+  lastAtMs: number;
+  firstId: string;
+}
+
+export interface SharedSubtitleToastPlan {
+  nextState: SharedSubtitleBurstState;
+  tag: string;
+  message: string;
+  actionKind: "apply" | "choose";
+  actionLabel: string;
+  subtitleId?: string;
+  ttlMs: number;
+}
+
+/**
+ * Coalesces rapid bursts of shared subtitles from the same sender into a single
+ * in-place notification with a "Choose" button so the toast strip never floods
+ * or jumps while a viewer picks a track.
+ */
+export function planSharedSubtitleToast(
+  prev: SharedSubtitleBurstState | null,
+  incoming: { id: string; sender: string; fileName: string },
+  nowMs: number,
+  isAr: boolean,
+): SharedSubtitleToastPlan {
+  const sameSender =
+    prev !== null &&
+    prev.sender.trim().toLowerCase() === incoming.sender.trim().toLowerCase();
+  const withinWindow = prev !== null && nowMs - prev.lastAtMs <= SHARED_SUB_BURST_WINDOW_MS;
+
+  if (prev && sameSender && withinWindow) {
+    const count = prev.count + 1;
+    const message = isAr
+      ? `شارك ${incoming.sender} ${formatPlural("ar", count, {
+          one: "ترجمة واحدة",
+          two: "ترجمتين",
+          few: "{count} ترجمات",
+          many: "{count} ترجمة",
+          other: "{count} ترجمة",
+        })}`
+      : `${incoming.sender} shared ${count} subtitles`;
+    return {
+      nextState: {
+        sender: incoming.sender,
+        count,
+        lastAtMs: nowMs,
+        firstId: prev.firstId,
+      },
+      tag: SHARED_SUB_BATCH_TAG,
+      message,
+      actionKind: "choose",
+      actionLabel: isAr ? "اختيار" : "Choose",
+      ttlMs: 12000,
+    };
+  }
+
+  return {
+    nextState: {
+      sender: incoming.sender,
+      count: 1,
+      lastAtMs: nowMs,
+      firstId: incoming.id,
+    },
+    tag: SHARED_SUB_BATCH_TAG,
+    message: isAr
+      ? `شارك ${incoming.sender} "${incoming.fileName}"`
+      : `${incoming.sender} shared "${incoming.fileName}"`,
+    actionKind: "apply",
+    actionLabel: isAr ? "تطبيق" : "Apply",
+    subtitleId: incoming.id,
+    ttlMs: 10000,
+  };
+}
 
 /**
  * Applies a room-shared subtitle stored in RAM by persisting it to the auto-pruned

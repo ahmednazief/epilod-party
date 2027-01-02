@@ -35,7 +35,14 @@ import {
   type PartySignalTier,
 } from "./ui/PlayerIcons";
 import { PresenceAvatar, type PresenceStatus } from "./ui/PresenceAvatar";
-import { resolveAvatarAccentRgb, resolvePeerAvatarId, type AvatarId } from "./ui/ProfileAvatar";
+import {
+  avatarPosterCssVars,
+  ProfilePosterArt,
+  resolveAvatarAccentRgb,
+  resolveAvatarPosterPalette,
+  resolvePeerAvatarId,
+  type AvatarId,
+} from "./ui/ProfileAvatar";
 import { Scrubber } from "./ui/Scrubber";
 import { VerifiedBadge } from "./ui/VerifiedBadge";
 
@@ -726,6 +733,7 @@ export function MemberActionMenuPortal({
     peerAvatars,
   );
   const accentRgb = resolveAvatarAccentRgb(resolvedAvatarId);
+  const posterVars = avatarPosterCssVars(resolveAvatarPosterPalette(resolvedAvatarId));
   const adminBusy = busyAdminUser === menuPeer.username;
   const { t, dir, locale } = useI18n();
   const isAr = locale === "ar";
@@ -836,6 +844,7 @@ export function MemberActionMenuPortal({
       aria-label={isAr ? `ملف ${menuPeer.username}` : `Profile for ${menuPeer.username}`}
       style={
         {
+          ...posterVars,
           "--ep-profile-accent": accentRgb,
           left: `${coords.left}px`,
           width: `${coords.width ?? MEMBER_PROFILE_CARD_WIDTH}px`,
@@ -844,58 +853,56 @@ export function MemberActionMenuPortal({
           ...(coords.bottom !== undefined ? { bottom: `${coords.bottom}px` } : {}),
         } as CSSProperties
       }
-      className={`${animClass} ep-member-profile-card fixed z-[80] max-h-[calc(100vh-24px)] overflow-y-auto rounded-[18px] px-3.5 pt-3 ${
-        hasFooterActions ? "pb-2" : "pb-2.5"
-      } flex flex-col`}
+      className={`${animClass} ep-member-profile-card fixed z-[80] max-h-[calc(100vh-24px)] overflow-x-hidden overflow-y-auto rounded-[20px] p-0 flex flex-col`}
     >
       <div
         key={contentSwapTick}
         className={contentSwapTick > 0 ? "ep-profile-content-swap flex flex-col" : "flex flex-col"}
       >
-        {/* Header: person & session context + signal icon & number (no "ms") */}
-        <div className="flex items-center gap-2.5">
-          <span
-            className="inline-flex rounded-full shrink-0"
-            style={{
-              boxShadow: `0 6px 16px -4px rgba(${accentRgb}, 0.24)`,
-            }}
-          >
+        <div className="relative ep-profile-poster ep-profile-poster-compact h-[52px] w-full">
+          <ProfilePosterArt avatarId={resolvedAvatarId} compact className="absolute inset-0" />
+          {pingInfo.rttMs !== null && (
+            <GlassHoverTip
+              label={`${pingInfo.label} · ${pingInfo.detail}`}
+              placement="top"
+              className="absolute top-2.5 end-3 z-10 inline-flex"
+            >
+              <span
+                dir="ltr"
+                className={`inline-flex items-center gap-1 shrink-0 num text-[11px] font-semibold leading-none [unicode-bidi:isolate] cursor-default ${
+                  pingInfo.isPoor ? "text-bad" : "text-ok"
+                }`}
+              >
+                <PartySignalIcon
+                  tier={pingInfo.isPoor ? "poor" : "good"}
+                  size={12}
+                  className="shrink-0"
+                />
+                <span>{pingInfo.rttMs}</span>
+              </span>
+            </GlassHoverTip>
+          )}
+        </div>
+        <div className={`px-3.5 flex flex-col ${hasFooterActions ? "pb-2" : "pb-2.5"}`}>
+        {/* Header: overlapping avatar + person & session context */}
+        <div className="flex items-end gap-2.5 -mt-6 relative z-10">
+          <span className="ep-profile-avatar-halo shrink-0">
             <PresenceAvatar
               avatarId={resolvedAvatarId}
-              size={36}
+              size={42}
               speaking={false}
             />
           </span>
 
-          <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5">
-            <div className="flex items-center justify-between gap-2 min-w-0">
-              <span className="inline-flex items-center gap-1 min-w-0">
-                <span
-                  title={menuPeer.username}
-                  className="text-[14px] font-semibold tracking-[-0.015em] text-white leading-tight truncate"
-                >
-                  {menuPeer.username}
-                </span>
-                <VerifiedBadge username={menuPeer.username} size="xs" />
+          <div className="min-w-0 flex-1 flex flex-col justify-center gap-0.5 pb-0.5">
+            <div className="flex items-center gap-1 min-w-0">
+              <span
+                title={menuPeer.username}
+                className="text-[14px] font-semibold tracking-[-0.015em] text-white leading-tight truncate"
+              >
+                {menuPeer.username}
               </span>
-
-              {pingInfo.rttMs !== null && (
-                <GlassHoverTip label={`${pingInfo.label} · ${pingInfo.detail}`} placement="top">
-                  <span
-                    dir="ltr"
-                    className={`inline-flex items-center gap-1 shrink-0 num text-[11px] font-semibold leading-none [unicode-bidi:isolate] cursor-default ${
-                      pingInfo.isPoor ? "text-bad" : "text-ok"
-                    }`}
-                  >
-                    <PartySignalIcon
-                      tier={pingInfo.isPoor ? "poor" : "good"}
-                      size={12}
-                      className="shrink-0"
-                    />
-                    <span>{pingInfo.rttMs}</span>
-                  </span>
-                </GlassHoverTip>
-              )}
+              <VerifiedBadge username={menuPeer.username} size="xs" />
             </div>
 
             <div
@@ -1339,6 +1346,7 @@ export function MemberActionMenuPortal({
               )}
             </div>
           )}
+        </div>
         </div>
       </div>
     </div>,

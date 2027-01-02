@@ -2358,6 +2358,7 @@ pub struct StreamHostController {
     max_abr_ceiling_kbps: Arc<AtomicU32>,
     active_max_height: Arc<AtomicU32>,
     quality_priority: Arc<AtomicBool>,
+    allow_viewer_quality_control: Arc<AtomicBool>,
     dual_tier_active: Arc<AtomicBool>,
     has_active_session: Arc<AtomicBool>,
     seek_req_gen: Arc<AtomicU64>,
@@ -2661,6 +2662,32 @@ pub(crate) fn evaluate_urgent_seek_dispatch(
 }
 
 /// Resolves the effective `(target_kbps, max_height)` from all active viewer quality requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewerQualityDecision {
+    ApplyNow,
+    AskHostApproval { target_kbps: u32, max_height: u32 },
+}
+
+pub(crate) fn evaluate_viewer_quality_request(
+    allow_viewer_quality: bool,
+    target_kbps: u16,
+    max_height: u16,
+) -> ViewerQualityDecision {
+    if allow_viewer_quality {
+        ViewerQualityDecision::ApplyNow
+    } else if target_kbps == 0 || max_height == 0 {
+        ViewerQualityDecision::AskHostApproval {
+            target_kbps: 0,
+            max_height: 0,
+        }
+    } else {
+        ViewerQualityDecision::AskHostApproval {
+            target_kbps: (target_kbps as u32).clamp(80, 3_800),
+            max_height: (max_height as u32).clamp(240, 1_080),
+        }
+    }
+}
+
 /// Picks the lowest requested rung so the weakest requesting viewer stays smooth, and respects
 /// the host's Data Saver ceiling when enabled. Returns `None` when all viewers are on `auto`.
 pub(crate) fn resolve_viewer_quality_target(
@@ -2730,6 +2757,11 @@ enum HostControlReq {
         max_height: u32,
         resume_secs: f64,
         requested_by: Option<String>,
+    },
+    NotifyViewerQualityRequest {
+        requested_by: String,
+        target_kbps: u32,
+        max_height: u32,
     },
     FallbackEncoderToHevc {
         session_gen: u64,
@@ -3455,6 +3487,7 @@ fn spawn_host_p2p_pump(
     max_abr_ceiling_kbps: Arc<AtomicU32>,
     active_max_height: Arc<AtomicU32>,
     quality_priority: Arc<AtomicBool>,
+    allow_viewer_quality_control: Arc<AtomicBool>,
     dual_tier_active_atomic: Arc<AtomicBool>,
     counters: Arc<std::sync::Mutex<HostSwarmCounters>>,
     data_mode: Arc<std::sync::RwLock<epilod_core::p2p_stream::SwarmDataMode>>,
@@ -3547,6 +3580,8 @@ fn spawn_host_p2p_pump(
         let mut last_recovery_served_ms: std::collections::HashMap<(String, u32, u32), u64> =
             std::collections::HashMap::new();
         let mut last_block_recovery_ms: std::collections::HashMap<(String, u32, u16), u64> =
+            std::collections::HashMap::new();
+        let mut last_quality_prompt: std::collections::HashMap<String, (u64, u32, u32)> =
             std::collections::HashMap::new();
         let mut last_loss_backoff_ms: std::collections::HashMap<String, u64> =
             std::collections::HashMap::new();
@@ -6311,44 +6346,83 @@ fn spawn_host_p2p_pump(
                                     if let Some(relayed_name) =
                                         transport.peer_for_slot(origin_slot)
                                     {
-                                        if target_kbps == 0 || max_height == 0 {
-                                            viewer_quality_reqs.remove(&relayed_name);
-                                        } else {
-                                            viewer_quality_reqs.insert(
-                                                relayed_name.clone(),
-                                                (
-                                                    (target_kbps as u32).clamp(120, 2_500),
-                                                    (max_height as u32).clamp(360, 1_080),
-                                                ),
-                                            );
-                                        }
-                                        let is_saver_now = *data_mode
-                                                .read()
-                                                .unwrap_or_else(|e| e.into_inner())
-                                                == SwarmDataMode::DataSaver;
-                                            if let Some((eff_k, eff_h)) =
-                                                resolve_viewer_quality_target(
-                                                    &viewer_quality_reqs,
-                                                    is_saver_now,
-                                                )
-                                            {
-                                                manual_quality_locked = true;
-                                                last_abr_change_ms = Some(now);
-                                                let host_ph = f64::from_bits(
-                                                    host_playhead_bits.load(Ordering::Relaxed),
-                                                );
-                                                let _ = ctrl_req_tx.try_send(
-                                                    HostControlReq::AdaptBitrate {
-                                                        target_kbps: eff_k,
-                                                        max_height: eff_h,
-                                                        resume_secs: host_ph.max(0.0),
-                                                        requested_by: Some(relayed_name),
-                                                    },
-                                                );
-                                            } else {
-                                                manual_quality_locked = false;
+                                        match evaluate_viewer_quality_request(
+                                            allow_viewer_quality_control.load(Ordering::Acquire),
+                                            target_kbps,
+                                            max_height,
+                                        ) {
+                                            ViewerQualityDecision::AskHostApproval {
+                                                target_kbps: req_k,
+                                                max_height: req_h,
+                                            } => {
+                                                let should_emit = match last_quality_prompt
+                                                    .get(&relayed_name)
+                                                {
+                                                    Some(&(prev_ms, prev_k, prev_h))
+                                                        if prev_k == req_k
+                                                            && prev_h == req_h
+                                                            && now.saturating_sub(prev_ms)
+                                                                < 4_000 =>
+                                                    {
+                                                        false
+                                                    }
+                                                    _ => true,
+                                                };
+                                                if should_emit {
+                                                    last_quality_prompt.insert(
+                                                        relayed_name.clone(),
+                                                        (now, req_k, req_h),
+                                                    );
+                                                    let _ = ctrl_req_tx.try_send(
+                                                        HostControlReq::NotifyViewerQualityRequest {
+                                                            requested_by: relayed_name,
+                                                            target_kbps: req_k,
+                                                            max_height: req_h,
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                            ViewerQualityDecision::ApplyNow => {
+                                                if target_kbps == 0 || max_height == 0 {
+                                                    viewer_quality_reqs.remove(&relayed_name);
+                                                } else {
+                                                    viewer_quality_reqs.insert(
+                                                        relayed_name.clone(),
+                                                        (
+                                                            (target_kbps as u32).clamp(120, 2_500),
+                                                            (max_height as u32).clamp(360, 1_080),
+                                                        ),
+                                                    );
+                                                }
+                                                let is_saver_now = *data_mode
+                                                    .read()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    == SwarmDataMode::DataSaver;
+                                                if let Some((eff_k, eff_h)) =
+                                                    resolve_viewer_quality_target(
+                                                        &viewer_quality_reqs,
+                                                        is_saver_now,
+                                                    )
+                                                {
+                                                    manual_quality_locked = true;
+                                                    last_abr_change_ms = Some(now);
+                                                    let host_ph = f64::from_bits(
+                                                        host_playhead_bits.load(Ordering::Relaxed),
+                                                    );
+                                                    let _ = ctrl_req_tx.try_send(
+                                                        HostControlReq::AdaptBitrate {
+                                                            target_kbps: eff_k,
+                                                            max_height: eff_h,
+                                                            resume_secs: host_ph.max(0.0),
+                                                            requested_by: Some(relayed_name),
+                                                        },
+                                                    );
+                                                } else {
+                                                    manual_quality_locked = false;
+                                                }
                                             }
                                         }
+                                    }
                                 }
                                 _ => {}
                             }
@@ -6811,43 +6885,81 @@ fn spawn_host_p2p_pump(
                             if psid != current_sid {
                                 continue;
                             }
-                            if target_kbps == 0 || max_height == 0 {
-                                viewer_quality_reqs.remove(&peer_key);
-                            } else {
-                                viewer_quality_reqs.insert(
-                                    peer_key.clone(),
-                                    (
-                                        (target_kbps as u32).clamp(80, 3_800),
-                                        (max_height as u32).clamp(240, 1_080),
-                                    ),
-                                );
-                            }
-                            let is_saver_now = *data_mode
-                                .read()
-                                .unwrap_or_else(|e| e.into_inner())
-                                == SwarmDataMode::DataSaver;
-                            if let Some((eff_k, eff_h)) =
-                                resolve_viewer_quality_target(&viewer_quality_reqs, is_saver_now)
-                            {
-                                manual_quality_locked = true;
-                                last_abr_change_ms = Some(now);
-                                let host_ph =
-                                    f64::from_bits(host_playhead_bits.load(Ordering::Relaxed));
-                                log_host(
-                                    &logger,
-                                    epilod_core::logging::LogLevel::Info,
-                                    &format!(
-                                        "QualityRequest from {peer_key}: effective {eff_k}k/{eff_h}p"
-                                    ),
-                                );
-                                let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
-                                    target_kbps: eff_k,
-                                    max_height: eff_h,
-                                    resume_secs: host_ph.max(0.0),
-                                    requested_by: Some(peer_key.clone()),
-                                });
-                            } else {
-                                manual_quality_locked = false;
+                            match evaluate_viewer_quality_request(
+                                allow_viewer_quality_control.load(Ordering::Acquire),
+                                target_kbps,
+                                max_height,
+                            ) {
+                                ViewerQualityDecision::AskHostApproval {
+                                    target_kbps: req_k,
+                                    max_height: req_h,
+                                } => {
+                                    let should_emit = match last_quality_prompt.get(&peer_key) {
+                                        Some(&(prev_ms, prev_k, prev_h))
+                                            if prev_k == req_k
+                                                && prev_h == req_h
+                                                && now.saturating_sub(prev_ms) < 4_000 =>
+                                        {
+                                            false
+                                        }
+                                        _ => true,
+                                    };
+                                    if should_emit {
+                                        last_quality_prompt
+                                            .insert(peer_key.clone(), (now, req_k, req_h));
+                                        let _ = ctrl_req_tx.try_send(
+                                            HostControlReq::NotifyViewerQualityRequest {
+                                                requested_by: peer_key.clone(),
+                                                target_kbps: req_k,
+                                                max_height: req_h,
+                                            },
+                                        );
+                                    }
+                                }
+                                ViewerQualityDecision::ApplyNow => {
+                                    if target_kbps == 0 || max_height == 0 {
+                                        viewer_quality_reqs.remove(&peer_key);
+                                    } else {
+                                        viewer_quality_reqs.insert(
+                                            peer_key.clone(),
+                                            (
+                                                (target_kbps as u32).clamp(80, 3_800),
+                                                (max_height as u32).clamp(240, 1_080),
+                                            ),
+                                        );
+                                    }
+                                    let is_saver_now = *data_mode
+                                        .read()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        == SwarmDataMode::DataSaver;
+                                    if let Some((eff_k, eff_h)) =
+                                        resolve_viewer_quality_target(
+                                            &viewer_quality_reqs,
+                                            is_saver_now,
+                                        )
+                                    {
+                                        manual_quality_locked = true;
+                                        last_abr_change_ms = Some(now);
+                                        let host_ph = f64::from_bits(
+                                            host_playhead_bits.load(Ordering::Relaxed),
+                                        );
+                                        log_host(
+                                            &logger,
+                                            epilod_core::logging::LogLevel::Info,
+                                            &format!(
+                                                "QualityRequest from {peer_key}: effective {eff_k}k/{eff_h}p"
+                                            ),
+                                        );
+                                        let _ = ctrl_req_tx.try_send(HostControlReq::AdaptBitrate {
+                                            target_kbps: eff_k,
+                                            max_height: eff_h,
+                                            resume_secs: host_ph.max(0.0),
+                                            requested_by: Some(peer_key.clone()),
+                                        });
+                                    } else {
+                                        manual_quality_locked = false;
+                                    }
+                                }
                             }
                         }
                         StreamPacket::AudioOnlyRequest { session_id, enabled } => {
@@ -7350,6 +7462,7 @@ impl StreamHostController {
             max_abr_ceiling_kbps: Arc::new(AtomicU32::new(3_800)),
             active_max_height: Arc::new(AtomicU32::new(720)),
             quality_priority: Arc::new(AtomicBool::new(false)),
+            allow_viewer_quality_control: Arc::new(AtomicBool::new(false)),
             dual_tier_active: Arc::new(AtomicBool::new(false)),
             has_active_session: Arc::new(AtomicBool::new(false)),
             seek_req_gen: Arc::new(AtomicU64::new(0)),
@@ -7530,6 +7643,35 @@ impl StreamHostController {
 
     pub fn set_quality_priority(&self, enabled: bool) {
         self.quality_priority.store(enabled, Ordering::Release);
+    }
+
+    pub fn set_allow_viewer_quality_control(&self, enabled: bool) {
+        self.allow_viewer_quality_control
+            .store(enabled, Ordering::Release);
+    }
+
+    pub fn emit_viewer_quality_request(
+        &self,
+        requested_by: &str,
+        target_kbps: u32,
+        max_height: u32,
+    ) {
+        use tauri::Emitter;
+        if let Some(app) = self
+            .app_handle
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            let _ = app.emit(
+                "stream://quality-request",
+                serde_json::json!({
+                    "requestedBy": requested_by,
+                    "targetKbps": target_kbps,
+                    "maxHeight": max_height,
+                }),
+            );
+        }
     }
 
     pub async fn set_low_tier_branch(&self, enable: bool, start_seg: u32) {
@@ -8459,6 +8601,7 @@ impl StreamHostController {
                 Arc::clone(&self.max_abr_ceiling_kbps),
                 Arc::clone(&self.active_max_height),
                 Arc::clone(&self.quality_priority),
+                Arc::clone(&self.allow_viewer_quality_control),
                 Arc::clone(&self.dual_tier_active),
                 Arc::clone(&self.counters),
                 Arc::clone(&self.data_mode),
@@ -8513,6 +8656,17 @@ impl StreamHostController {
                                     requested_by,
                                 )
                                 .await;
+                        }
+                        HostControlReq::NotifyViewerQualityRequest {
+                            requested_by,
+                            target_kbps,
+                            max_height,
+                        } => {
+                            host_watch.emit_viewer_quality_request(
+                                &requested_by,
+                                target_kbps,
+                                max_height,
+                            );
                         }
                         HostControlReq::FallbackEncoderToHevc {
                             session_gen,
@@ -14684,6 +14838,46 @@ mod tests {
         assert_eq!(quality_priority_min_floor_kbps(false, true), 420);
         assert_eq!(quality_priority_min_floor_kbps(true, true), 80);
         assert_eq!(quality_priority_min_floor_kbps(false, false), 80);
+    }
+
+    #[test]
+    fn evaluate_viewer_quality_request_gates_on_host_permission() {
+        assert_eq!(
+            evaluate_viewer_quality_request(true, 1450, 1080),
+            ViewerQualityDecision::ApplyNow
+        );
+        assert_eq!(
+            evaluate_viewer_quality_request(true, 0, 0),
+            ViewerQualityDecision::ApplyNow
+        );
+        assert_eq!(
+            evaluate_viewer_quality_request(false, 1450, 1080),
+            ViewerQualityDecision::AskHostApproval {
+                target_kbps: 1450,
+                max_height: 1080,
+            }
+        );
+        assert_eq!(
+            evaluate_viewer_quality_request(false, 0, 720),
+            ViewerQualityDecision::AskHostApproval {
+                target_kbps: 0,
+                max_height: 0,
+            }
+        );
+        assert_eq!(
+            evaluate_viewer_quality_request(false, 10, 120),
+            ViewerQualityDecision::AskHostApproval {
+                target_kbps: 80,
+                max_height: 240,
+            }
+        );
+        assert_eq!(
+            evaluate_viewer_quality_request(false, 9999, 2160),
+            ViewerQualityDecision::AskHostApproval {
+                target_kbps: 3_800,
+                max_height: 1_080,
+            }
+        );
     }
 
     #[test]

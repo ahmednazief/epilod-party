@@ -93,8 +93,17 @@ test("EmojiPickerTray, NotificationStrip, SelectMenu, and ConfirmDialogModal uph
 
   assert.match(notif, /formatPlural\("ar", item\.count,/);
   assert.match(notif, /formatPlural\("ar", pending\.length,/);
+  assert.doesNotMatch(notif, /group-hover:line-clamp-none/);
+  assert.match(notif, /\[layoutOrderKey\]/);
+  assert.match(notif, /el\.style\.transform = "";\s*const rect = el\.getBoundingClientRect\(\);/);
 
   assert.match(select, /locale === "ar" \? "اختر…" : "Select…"/);
   assert.doesNotMatch(confirm, /border border-white\/\[0\.10\]/);
   assert.match(confirm, /id="ep-confirm-dialog-title"[\s\S]{0,60}dir="auto"/);
+
+  const watchRoom = read("src/components/WatchRoom.tsx");
+  const chatSidebar = read("src/components/ChatSidebar.tsx");
+  assert.doesNotMatch(watchRoom, /cleanHeaderTitle[\s\S]{0,40}max-w-\[360px\]/);
+  assert.match(watchRoom, /rightActions=\{\s*<>\s*\{roomCode && !miniMode/);
+  assert.match(chatSidebar, /leading-snug line-clamp-2 break-words rtl:text-right/);
 });

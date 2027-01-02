@@ -114,11 +114,11 @@ export function SegmentedTabs<T extends string>({
   const isUnderline = variant === "underline";
   const trackRadius = shape === "rounded" ? "rounded-[11px]" : "rounded-full";
   const itemRadius = shape === "rounded" ? "rounded-[8px]" : "rounded-full";
-  const padClass = isUnderline ? "px-0.5" : isSubtle ? "p-[2px]" : size === "xs" ? "p-[3px]" : "p-1";
+  const padClass = isUnderline ? "px-0" : isSubtle ? "p-[2px]" : size === "xs" ? "p-[3px]" : "p-1";
   const insetClass = isSubtle ? "top-[2px] bottom-[2px]" : size === "xs" ? "top-[3px] bottom-[3px]" : "top-1 bottom-1";
   const btnSizeClass =
     isUnderline
-      ? "pb-1.5 text-[11.5px]"
+      ? "pb-2 text-[12px]"
       : size === "xs"
         ? isSubtle
           ? "h-[24px] px-2.5 text-[11px]"
@@ -150,7 +150,7 @@ export function SegmentedTabs<T extends string>({
           aria-hidden="true"
           className={
             isUnderline
-              ? `pointer-events-none absolute bottom-0 left-0 h-[2px] rounded-full bg-white/90 ${
+              ? `pointer-events-none absolute bottom-0 left-0 h-[2.5px] rounded-full bg-white/95 ${
                   hasMeasured ? "transition-[transform,width] duration-[320ms] ease-[cubic-bezier(0.22,1.18,0.36,1)]" : ""
                 } will-change-[transform,width]`
               : `pointer-events-none absolute ${insetClass} left-0 ${
@@ -238,7 +238,7 @@ export function SegmentedTabs<T extends string>({
                 : item.muted
                   ? "text-secondary/60 opacity-50 hover:opacity-80 hover:text-white"
                   : isUnderline
-                    ? "text-white/45 hover:text-white/80"
+                    ? "text-white/55 hover:text-white/90"
                     : "ep-tray-option text-secondary hover:text-white"
             }`}
           >

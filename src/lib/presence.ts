@@ -89,6 +89,7 @@ export interface FriendPresenceRecord {
   lastSeenAt: number;
   isCloseFriend?: boolean;
   peerMarkedCloseFriend?: boolean;
+  sharedWatchlist?: string[];
 }
 
 export interface FriendRequestRecord {
@@ -190,6 +191,14 @@ export type PresenceEventPayload =
   | { type: "friendRemoved"; watcherId: string }
   | { type: "friendCloseFriend"; watcherId: string; peerMarkedCloseFriend: boolean }
   | { type: "selfCloseFriendSync"; watcherId: string; isCloseFriend: boolean }
+  | {
+      type: "sharedWatchlistUpdated";
+      watcherId: string;
+      items: string[];
+      actor?: "peer" | "self";
+      action?: "add" | "remove";
+      title?: string;
+    }
   | { type: "handleUpdated"; handle: string }
   | { type: "keyChanged"; watcherId: string }
   | ({ type: "directMessage" } & IncomingDirectMessagePayload)

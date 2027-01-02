@@ -4,6 +4,7 @@ import type { CinemaTicketMemory } from "../../lib/cinemaTickets";
 import { useAppStore } from "../../store/useAppStore";
 import { useNotificationStore } from "../../store/useNotificationStore";
 import { GlassHoverTip } from "./GlassHoverTip";
+import { PartyCopyIcon, PlayerRatingStarIcon, PlayerTinyHeartIcon } from "./PlayerIcons";
 
 export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
   const { locale, dir } = useI18n();
@@ -13,6 +14,7 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
   const [copied, setCopied] = useState(false);
 
   const hasScore = ticket.rating >= 0.75;
+  const scoreText = Number.isInteger(ticket.rating) ? String(ticket.rating) : ticket.rating.toFixed(1);
   const displayCompanions = hideParticipants
     ? ticket.companions.map((_, i) => (isAr ? `صديق ${i + 1}` : `Friend ${i + 1}`))
     : ticket.companions;
@@ -86,7 +88,7 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
       if (hasScore) {
         ctx.fillStyle = "#fbbf24";
         ctx.font = "bold 28px sans-serif";
-        ctx.fillText(`${ticket.rating.toFixed(1)}★`, 445, 106);
+        ctx.fillText(`${scoreText}★`, 445, 106);
         if (ticket.hearted) {
           ctx.fillStyle = "#fb7185";
           ctx.font = "16px sans-serif";
@@ -122,17 +124,17 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
   };
 
   return (
-    <div dir={dir} className="relative flex items-stretch overflow-hidden rounded-2xl border border-white/[0.08] ep-ticket-surface text-start">
-      <div className="flex-1 min-w-0 p-3">
-        <div className="text-[9.5px] font-semibold uppercase tracking-[0.12em] text-accent-soft">
+    <div dir={dir} className="relative flex items-stretch overflow-hidden rounded-2xl border border-white/[0.07] ep-ticket-surface text-start">
+      <div className="flex-1 min-w-0 px-3.5 py-3">
+        <div className="text-[10.5px] font-medium text-accent-soft/80">
           {isAr
             ? `تذكرة دخول · ${new Date(ticket.watchedAtMs).toLocaleDateString("ar-EG-u-nu-latn")}`
             : `Admit One · ${new Date(ticket.watchedAtMs).toLocaleDateString()}`}
         </div>
-        <div dir="auto" className="mt-0.5 text-xs font-semibold text-white truncate rtl:text-right">
+        <div dir="auto" className="mt-0.5 text-[12.5px] font-semibold text-white truncate rtl:text-right">
           {ticket.title}
         </div>
-        <div className="mt-1 text-[10.5px] text-white/55 truncate">
+        <div className="mt-1 text-[11px] text-white/50 truncate">
           {displayCompanions.length > 0
             ? isAr
               ? `مع ${displayCompanions.join("، ")}`
@@ -142,25 +144,36 @@ export function CinemaTicketCard({ ticket }: { ticket: CinemaTicketMemory }) {
               : "Solo screening"}
         </div>
       </div>
-      <div className="w-24 shrink-0 border-s border-dashed border-white/15 bg-black/25 p-2.5 flex flex-col items-center justify-center gap-1">
-        <div dir="ltr" className="text-sm font-bold text-amber-300 num">
+      <div className="w-[88px] shrink-0 border-s border-dashed border-white/[0.10] bg-white/[0.025] px-2 py-2.5 flex flex-col items-center justify-center gap-1.5">
+        <div dir="ltr" className="inline-flex items-center justify-center gap-1">
           {hasScore ? (
             <>
-              {ticket.rating.toFixed(1)}★ {ticket.hearted ? "♥" : ""}
+              <span className="text-[13.5px] font-semibold text-amber-300 num leading-none">
+                {scoreText}
+              </span>
+              <PlayerRatingStarIcon size={13} active tone="gold" className="shrink-0" />
+              {ticket.hearted && (
+                <PlayerTinyHeartIcon size={11} className="text-rose-400 shrink-0" />
+              )}
             </>
           ) : ticket.hearted ? (
-            <span className="text-rose-400">♥</span>
+            <PlayerTinyHeartIcon size={14} className="text-rose-400 shrink-0" />
           ) : (
-            <span className="text-white/45">—</span>
+            <span className="text-[13px] font-semibold text-white/40">—</span>
           )}
         </div>
         <GlassHoverTip label={isAr ? "نسخ التذكرة كصورة PNG" : "Copy ticket as PNG image"}>
           <button
             type="button"
             onClick={() => void handleCopyTicketPng()}
-            className="ep-bar-pill ep-press rounded-full px-2 py-0.5 text-[9.5px] text-white/80 hover:text-white cursor-pointer whitespace-nowrap"
+            className="ep-bar-icon-btn h-6 px-2 rounded-full inline-flex items-center justify-center gap-1 text-[10.5px] font-medium text-white/65 hover:text-white cursor-pointer whitespace-nowrap"
           >
-            {copied ? (isAr ? "تم النسخ!" : "Copied!") : (isAr ? "نسخ الصورة" : "Copy PNG")}
+            <PartyCopyIcon
+              size={11}
+              copied={copied}
+              className={copied ? "text-ok shrink-0" : "shrink-0"}
+            />
+            <span>{copied ? (isAr ? "نُسخت" : "Copied") : (isAr ? "نسخ" : "Copy")}</span>
           </button>
         </GlassHoverTip>
       </div>

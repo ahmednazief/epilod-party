@@ -84,6 +84,7 @@ import { useRecentRoomsStore } from "./store/useRecentRoomsStore";
 import { useRecentWatchersStore } from "./store/useRecentWatchersStore";
 import { useResumeStore } from "./store/useResumeStore";
 import { useSeriesProgressStore } from "./store/useSeriesProgressStore";
+import { useStreamStore } from "./store/useStreamStore";
 import { useSubtitleStore } from "./store/useSubtitleStore";
 import { useVoiceStore } from "./store/useVoiceStore";
 import { useWatchTogetherStore } from "./store/useWatchTogetherStore";
@@ -622,9 +623,13 @@ export function App() {
     };
   }, [presenceListenersReady]);
 
+  const streamRole = useStreamStore((s) => s.role);
+  const activeStreamMediaName = useStreamStore((s) => s.activeStream?.mediaName ?? null);
+  const effectivePresenceFileName =
+    streamRole === "viewer" ? (activeStreamMediaName || selectedFileName) : selectedFileName;
   const mediaLabel =
-    screen === "room" && selectedFileName
-      ? formatCleanMediaLabel(selectedFileName).trim().slice(0, 80)
+    screen === "room" && effectivePresenceFileName
+      ? formatCleanMediaLabel(effectivePresenceFileName).trim().slice(0, 80)
       : "";
   const presenceEndpoint = resolvePresenceEndpoint(CLOUD_ENDPOINT);
 

@@ -151,7 +151,7 @@ import { Button } from "./ui/Button";
 import { EpilodSpinner } from "./ui/EpilodSpinner";
 import { GlassHoverTip } from "./ui/GlassHoverTip";
 import { GlassSwitch, GlassSwitchTrack } from "./ui/GlassSwitch";
-import { AvatarPicker, ProfileAvatar } from "./ui/ProfileAvatar";
+import { AvatarPicker, preloadAvatarStudio, ProfileAvatar } from "./ui/ProfileAvatar";
 import { Scrubber } from "./ui/Scrubber";
 import { SegmentedTabs } from "./ui/SegmentedTabs";
 import { SelectMenu } from "./ui/SelectMenu";
@@ -1320,14 +1320,16 @@ function SettingsModalContent({
                       <GlassHoverTip label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"} className="flex shrink-0">
                         <button
                           type="button"
+                          onPointerEnter={preloadAvatarStudio}
+                          onFocus={preloadAvatarStudio}
                           onClick={() => setOpenStudioSeq((n) => n + 1)}
                           aria-label={isAr ? "فتح استوديو الشخصية" : "Open Character Studio"}
-                          className="group/avbtn ep-press flex items-center justify-center shrink-0 rounded-full cursor-pointer"
+                          className="group/avbtn ep-profile-avatar-trigger flex items-center justify-center shrink-0 rounded-full cursor-pointer"
                         >
                           <ProfileAvatar
                             avatarId={avatarId}
                             size={40}
-                            className="ring-2 ring-accent/55 shadow-[0_6px_18px_rgba(124,58,237,0.3)] transition-[box-shadow,transform] duration-180 group-hover/avbtn:ring-accent-soft group-hover/avbtn:shadow-[0_6px_22px_rgba(167,139,250,0.45)]"
+                            className="ring-1 ring-white/15 shadow-[0_6px_18px_rgba(0,0,0,0.42)] transition-[box-shadow,transform] duration-180 group-hover/avbtn:ring-white/35"
                           />
                         </button>
                       </GlassHoverTip>

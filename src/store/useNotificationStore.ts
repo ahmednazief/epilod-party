@@ -221,7 +221,7 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
       const message = sanitizeNotificationMessage(rawMessage);
       const effectiveTtlMs = ttlMs ?? defaultTtlMs(kind, Boolean(action));
       const nowMs = Date.now();
-      const dedupKey = tag ? `tag:${tag}` : `${kind}:${message}`;
+      const dedupKey = tag ? `tag:${tag}:${message}` : `${kind}:${message}`;
       const matchFn = (item: NotificationItem) =>
         tag ? item.tag === tag : item.kind === kind && item.message === message;
 
@@ -232,23 +232,23 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
         clearTimer(id);
         set((state) => ({
           items: sortByPriority(
-            state.items.map((item) =>
-              item.id === id
-                ? {
-                    ...item,
-                    kind,
-                    message,
-                    tag,
-                    action,
-                    peerUsername,
-                    count: item.count + 1,
-                    repeatSeq: item.repeatSeq + 1,
-                    ttlMs: effectiveTtlMs,
-                    createdAtMs: nowMs,
-                    paused: false,
-                  }
-                : item,
-            ),
+            state.items.map((item) => {
+              if (item.id !== id) return item;
+              const isSameMessage = item.message === message;
+              return {
+                ...item,
+                kind,
+                message,
+                tag,
+                action,
+                peerUsername,
+                count: isSameMessage ? item.count + 1 : 1,
+                repeatSeq: isSameMessage ? item.repeatSeq + 1 : 0,
+                ttlMs: effectiveTtlMs,
+                createdAtMs: nowMs,
+                paused: false,
+              };
+            }),
           ),
         }));
         scheduleExpiry(id, effectiveTtlMs);
@@ -261,22 +261,22 @@ export const useNotificationStore = create<NotificationState>((set, get) => {
         lastDedupedPush = { key: dedupKey, atMs: nowMs, id };
         set((state) => ({
           pending: sortByPriority(
-            state.pending.map((item) =>
-              item.id === id
-                ? {
-                    ...item,
-                    kind,
-                    message,
-                    tag,
-                    action,
-                    peerUsername,
-                    count: item.count + 1,
-                    repeatSeq: item.repeatSeq + 1,
-                    ttlMs: effectiveTtlMs,
-                    createdAtMs: nowMs,
-                  }
-                : item,
-            ),
+            state.pending.map((item) => {
+              if (item.id !== id) return item;
+              const isSameMessage = item.message === message;
+              return {
+                ...item,
+                kind,
+                message,
+                tag,
+                action,
+                peerUsername,
+                count: isSameMessage ? item.count + 1 : 1,
+                repeatSeq: isSameMessage ? item.repeatSeq + 1 : 0,
+                ttlMs: effectiveTtlMs,
+                createdAtMs: nowMs,
+              };
+            }),
           ),
         }));
         return id;

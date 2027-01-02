@@ -205,6 +205,7 @@ interface RatingState {
     title: string,
     fileName?: string | null,
     durationSecs?: number | null,
+    stickyAfterEnd?: boolean,
   ) => void;
   reopenForKey: (
     key: string,
@@ -287,10 +288,15 @@ export const useRatingStore = create<RatingState>((set, get) => ({
   personalByMediaId: loadPersonalRatings(),
   partyByMediaId: loadPartyRatings(),
 
-  openForKey: (key, title, fileName, durationSecs) => {
+  openForKey: (key, title, fileName, durationSecs, stickyAfterEnd) => {
     const state = get();
     if (state.dismissedKeys[key]) return;
-    if (state.open && state.activeKey === key) return;
+    if (state.open && state.activeKey === key) {
+      if (stickyAfterEnd && !state.manualOpen) {
+        set({ manualOpen: true });
+      }
+      return;
+    }
     const resolvedDur = resolveEffectiveDurationSecs(durationSecs, key);
     const mediaId = buildEpisodeRatingId(fileName, resolvedDur);
     set((s) => ({
@@ -298,7 +304,7 @@ export const useRatingStore = create<RatingState>((set, get) => ({
       activeTitle: title,
       activeFileName: fileName ?? null,
       open: true,
-      manualOpen: false,
+      manualOpen: Boolean(stickyAfterEnd),
       mediaIdByKey: mediaId ? { ...s.mediaIdByKey, [key]: mediaId } : s.mediaIdByKey,
     }));
   },

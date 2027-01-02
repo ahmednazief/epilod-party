@@ -223,6 +223,7 @@ interface RecentRoomsState {
   setNickname: (id: string, nickname: string) => void;
   setSeriesKey: (id: string, seriesKey: string) => void;
   setLastFilePath: (id: string, filePath: string) => void;
+  clearLastFilePath: (id: string) => void;
   setEncryptedPassword: (id: string, encryptedPassword: string | undefined) => void;
   clearSeriesLinks: () => void;
   removeRoom: (id: string) => void;
@@ -311,6 +312,14 @@ export const useRecentRoomsStore = create<RecentRoomsState>((set, get) => {
       if (!existing || existing.lastFilePath === cleanPath) return;
       commit(
         get().rooms.map((r) => (r.id === id ? { ...r, lastFilePath: cleanPath } : r)),
+      );
+    },
+
+    clearLastFilePath: (id) => {
+      const existing = get().rooms.find((r) => r.id === id);
+      if (!existing || !existing.lastFilePath) return;
+      commit(
+        get().rooms.map((r) => (r.id === id ? { ...r, lastFilePath: undefined } : r)),
       );
     },
 

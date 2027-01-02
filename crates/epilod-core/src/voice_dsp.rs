@@ -2023,16 +2023,29 @@ impl PeerRxLeveler {
         if samples.is_empty() {
             return;
         }
+        if !self.env_rms.is_finite() {
+            self.env_rms = Self::TARGET_RMS;
+        }
+        if !self.gain_smooth.is_finite() {
+            self.gain_smooth = 1.0;
+        }
         if is_plc {
             for s in samples.iter_mut() {
-                *s = (*s * self.gain_smooth).clamp(-1.0, 1.0);
+                let v = if s.is_finite() { *s } else { 0.0 };
+                *s = (v * self.gain_smooth).clamp(-1.0, 1.0);
             }
             return;
         }
-        let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
+        let sum_sq: f32 = samples
+            .iter()
+            .map(|&s| {
+                let v = if s.is_finite() { s } else { 0.0 };
+                v * v
+            })
+            .sum();
         let frame_rms = (sum_sq / samples.len() as f32).sqrt();
         // Track only active speech frames (> -45 dBFS) so silence never skews gain
-        if frame_rms > 0.0056 {
+        if frame_rms.is_finite() && frame_rms > 0.0056 {
             let alpha = if frame_rms > self.env_rms { 0.08 } else { 0.03 };
             self.env_rms += alpha * (frame_rms - self.env_rms);
         }
@@ -2049,7 +2062,8 @@ impl PeerRxLeveler {
         let step = (target_gain - self.gain_smooth) / (samples.len() as f32);
         for s in samples.iter_mut() {
             self.gain_smooth += step;
-            *s = (*s * self.gain_smooth).clamp(-1.0, 1.0);
+            let v = if s.is_finite() { *s } else { 0.0 };
+            *s = (v * self.gain_smooth).clamp(-1.0, 1.0);
         }
     }
 }
@@ -5010,5 +5024,21 @@ mod tests {
             loss_db < 1.5,
             "independent peer speech with VAD gaps must not be ducked: {loss_db:.2} dB"
         );
+    }
+
+    #[test]
+    fn peer_rx_leveler_survives_nan_and_inf_without_poisoning() {
+        let mut leveler = PeerRxLeveler::new();
+        let mut bad = vec![f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.25, -0.25, 0.1];
+        leveler.process_in_place_with_plc(&mut bad, false, true);
+        assert!(bad.iter().all(|s| s.is_finite()));
+
+        let mut bad_plc = vec![f32::NAN, 0.1, f32::INFINITY];
+        leveler.process_in_place_with_plc(&mut bad_plc, true, true);
+        assert!(bad_plc.iter().all(|s| s.is_finite()));
+
+        let mut good = vec![0.1f32; 96];
+        leveler.process_in_place_with_plc(&mut good, false, true);
+        assert!(good.iter().all(|s| s.is_finite() && *s > 0.01));
     }
 }

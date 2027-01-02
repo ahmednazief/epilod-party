@@ -160,6 +160,10 @@ pub struct StreamTransportHandle {
     peer_lifecycle_seq: AtomicU64,
     peer_lifecycle_events: std::sync::Mutex<std::collections::VecDeque<(u64, String)>>,
     slot_topology_gen: AtomicU64,
+    stream_tx_bytes: AtomicU64,
+    stream_rx_bytes: AtomicU64,
+    stream_tx_packets: AtomicU64,
+    stream_rx_packets: AtomicU64,
 }
 
 impl StreamTransportHandle {
@@ -190,7 +194,18 @@ impl StreamTransportHandle {
             peer_lifecycle_seq: AtomicU64::new(0),
             peer_lifecycle_events: std::sync::Mutex::new(std::collections::VecDeque::new()),
             slot_topology_gen: AtomicU64::new(0),
+            stream_tx_bytes: AtomicU64::new(0),
+            stream_rx_bytes: AtomicU64::new(0),
+            stream_tx_packets: AtomicU64::new(0),
+            stream_rx_packets: AtomicU64::new(0),
         }
+    }
+
+    pub fn reset_usage_counters(&self) {
+        self.stream_tx_bytes.store(0, Ordering::Relaxed);
+        self.stream_rx_bytes.store(0, Ordering::Relaxed);
+        self.stream_tx_packets.store(0, Ordering::Relaxed);
+        self.stream_rx_packets.store(0, Ordering::Relaxed);
     }
 
     pub fn local_on_battery(&self) -> bool {
@@ -582,6 +597,12 @@ impl StreamTransportHandle {
             addrs.entry(peer_key.clone()).or_insert(src);
         }
         let pkt = epilod_core::p2p_stream::StreamPacket::decode(&pt).ok()?;
+        let wire_overhead: u64 = if src.is_ipv6() { 48 } else { 28 };
+        self.stream_rx_bytes.fetch_add(
+            (datagram.len() as u64).saturating_add(wire_overhead),
+            Ordering::Relaxed,
+        );
+        self.stream_rx_packets.fetch_add(1, Ordering::Relaxed);
         Some((peer_key, pkt))
     }
 
@@ -625,6 +646,12 @@ impl StreamTransportHandle {
         sock.send_to(&sealed, addr)
             .await
             .map_err(|_| "UDP send failed")?;
+        let wire_overhead: u64 = if addr.is_ipv6() { 48 } else { 28 };
+        self.stream_tx_bytes.fetch_add(
+            (sealed.len() as u64).saturating_add(wire_overhead),
+            Ordering::Relaxed,
+        );
+        self.stream_tx_packets.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -665,6 +692,20 @@ impl StreamTransportHandle {
     }
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkUsageSnapshotDto {
+    pub stream_tx_bytes: u64,
+    pub stream_rx_bytes: u64,
+    pub stream_tx_packets: u64,
+    pub stream_rx_packets: u64,
+    pub voice_direct_tx_bytes: u64,
+    pub voice_direct_rx_bytes: u64,
+    pub voice_turn_tx_bytes: u64,
+    pub voice_turn_rx_bytes: u64,
+    pub elapsed_secs: u64,
+}
+
 pub struct VoiceTransportHandle {
     pub stream: Arc<StreamTransportHandle>,
     sock_v4: std::sync::RwLock<Option<Arc<UdpSocket>>>,
@@ -697,6 +738,11 @@ pub struct VoiceTransportHandle {
     pub last_voice_tx_rx_ms: AtomicU64,
     pub udp_would_block_events: AtomicU32,
     pub rx_rate_limited_drops: AtomicU64,
+    pub voice_direct_tx_bytes: AtomicU64,
+    pub voice_direct_rx_bytes: AtomicU64,
+    pub voice_turn_tx_bytes: AtomicU64,
+    pub voice_turn_rx_bytes: AtomicU64,
+    usage_reset_ms: AtomicU64,
     pub send_path_lost_v4: AtomicBool,
     pub send_path_lost_v6: AtomicBool,
     pub force_roster_emit: AtomicBool,
@@ -752,6 +798,11 @@ impl VoiceTransportHandle {
             last_voice_tx_rx_ms: AtomicU64::new(0),
             udp_would_block_events: AtomicU32::new(0),
             rx_rate_limited_drops: AtomicU64::new(0),
+            voice_direct_tx_bytes: AtomicU64::new(0),
+            voice_direct_rx_bytes: AtomicU64::new(0),
+            voice_turn_tx_bytes: AtomicU64::new(0),
+            voice_turn_rx_bytes: AtomicU64::new(0),
+            usage_reset_ms: AtomicU64::new(0),
             send_path_lost_v4: AtomicBool::new(false),
             send_path_lost_v6: AtomicBool::new(false),
             force_roster_emit: AtomicBool::new(false),
@@ -990,6 +1041,32 @@ impl VoiceTransportHandle {
         self.udp_would_block_events.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn network_usage_snapshot(&self) -> NetworkUsageSnapshotDto {
+        let now_ms = self.start_instant.elapsed().as_millis() as u64;
+        let start_ms = self.usage_reset_ms.load(Ordering::Relaxed);
+        NetworkUsageSnapshotDto {
+            stream_tx_bytes: self.stream.stream_tx_bytes.load(Ordering::Relaxed),
+            stream_rx_bytes: self.stream.stream_rx_bytes.load(Ordering::Relaxed),
+            stream_tx_packets: self.stream.stream_tx_packets.load(Ordering::Relaxed),
+            stream_rx_packets: self.stream.stream_rx_packets.load(Ordering::Relaxed),
+            voice_direct_tx_bytes: self.voice_direct_tx_bytes.load(Ordering::Relaxed),
+            voice_direct_rx_bytes: self.voice_direct_rx_bytes.load(Ordering::Relaxed),
+            voice_turn_tx_bytes: self.voice_turn_tx_bytes.load(Ordering::Relaxed),
+            voice_turn_rx_bytes: self.voice_turn_rx_bytes.load(Ordering::Relaxed),
+            elapsed_secs: now_ms.saturating_sub(start_ms) / 1000,
+        }
+    }
+
+    pub fn reset_network_usage(&self) {
+        self.stream.reset_usage_counters();
+        self.voice_direct_tx_bytes.store(0, Ordering::Relaxed);
+        self.voice_direct_rx_bytes.store(0, Ordering::Relaxed);
+        self.voice_turn_tx_bytes.store(0, Ordering::Relaxed);
+        self.voice_turn_rx_bytes.store(0, Ordering::Relaxed);
+        let now_ms = self.start_instant.elapsed().as_millis() as u64;
+        self.usage_reset_ms.store(now_ms, Ordering::Relaxed);
+    }
+
     pub fn voice_recently_active(&self) -> bool {
         if !self.in_voice.load(Ordering::Relaxed) {
             return false;
@@ -1012,6 +1089,18 @@ impl VoiceTransportHandle {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .any(|t| t.peer_key == peer_key)
+    }
+
+    pub fn tx_target_route(
+        &self,
+        peer_key: &str,
+    ) -> Option<(SocketAddr, Option<(u16, SocketAddr)>)> {
+        self.tx_targets
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|t| t.peer_key == peer_key && t.relayed_e2e_targets.is_empty())
+            .map(|t| (t.addr, t.turn_sink))
     }
 
     /// Directly encrypts and sends a voice packet over UDP without entering the main P2P actor loop.
@@ -1103,7 +1192,11 @@ impl VoiceTransportHandle {
             if let Some(ref tls_tx) = target.turn_tls_tx {
                 if let Some((ch, _)) = target.turn_sink {
                     let wrapped = crate::turn::TurnAllocation::wrap_channel_data(ch, &pkt, true);
-                    let _ = tls_tx.try_send(wrapped);
+                    let wire_len = (wrapped.len() as u64).saturating_add(52);
+                    if tls_tx.try_send(wrapped).is_ok() {
+                        self.voice_turn_tx_bytes
+                            .fetch_add(wire_len, Ordering::Relaxed);
+                    }
                     continue;
                 }
             }
@@ -1111,20 +1204,12 @@ impl VoiceTransportHandle {
                 let wrapped = crate::turn::TurnAllocation::wrap_channel_data(ch, &pkt, false);
                 let out_sock = target.turn_udp_sock.as_ref().or(sock_v4.as_ref());
                 if let Some(s4) = out_sock {
-                    if let Err(e) = s4.try_send_to(&wrapped, srv_addr) {
-                        if e.kind() == std::io::ErrorKind::WouldBlock {
-                            self.record_udp_would_block();
-                        } else if classify_udp_send_path_lost(&e) {
-                            self.send_path_lost_v4.store(true, Ordering::Release);
+                    match s4.try_send_to(&wrapped, srv_addr) {
+                        Ok(sent) => {
+                            self.voice_turn_tx_bytes
+                                .fetch_add((sent as u64).saturating_add(28), Ordering::Relaxed);
                         }
-                    }
-                }
-                continue;
-            }
-            match target.addr {
-                SocketAddr::V4(_) => {
-                    if let Some(ref s4) = sock_v4 {
-                        if let Err(e) = s4.try_send_to(&pkt, target.addr) {
+                        Err(e) => {
                             if e.kind() == std::io::ErrorKind::WouldBlock {
                                 self.record_udp_would_block();
                             } else if classify_udp_send_path_lost(&e) {
@@ -1133,13 +1218,39 @@ impl VoiceTransportHandle {
                         }
                     }
                 }
+                continue;
+            }
+            match target.addr {
+                SocketAddr::V4(_) => {
+                    if let Some(ref s4) = sock_v4 {
+                        match s4.try_send_to(&pkt, target.addr) {
+                            Ok(sent) => {
+                                self.voice_direct_tx_bytes
+                                    .fetch_add((sent as u64).saturating_add(28), Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                if e.kind() == std::io::ErrorKind::WouldBlock {
+                                    self.record_udp_would_block();
+                                } else if classify_udp_send_path_lost(&e) {
+                                    self.send_path_lost_v4.store(true, Ordering::Release);
+                                }
+                            }
+                        }
+                    }
+                }
                 SocketAddr::V6(_) => {
                     if let Some(ref s6) = sock_v6 {
-                        if let Err(e) = s6.try_send_to(&pkt, target.addr) {
-                            if e.kind() == std::io::ErrorKind::WouldBlock {
-                                self.record_udp_would_block();
-                            } else if classify_udp_send_path_lost(&e) {
-                                self.send_path_lost_v6.store(true, Ordering::Release);
+                        match s6.try_send_to(&pkt, target.addr) {
+                            Ok(sent) => {
+                                self.voice_direct_tx_bytes
+                                    .fetch_add((sent as u64).saturating_add(48), Ordering::Relaxed);
+                            }
+                            Err(e) => {
+                                if e.kind() == std::io::ErrorKind::WouldBlock {
+                                    self.record_udp_would_block();
+                                } else if classify_udp_send_path_lost(&e) {
+                                    self.send_path_lost_v6.store(true, Ordering::Release);
+                                }
                             }
                         }
                     }
@@ -1363,6 +1474,7 @@ enum UdpPacketEvent {
     App(String, P2pAppMessage),
     Datagram(String, P2pDatagramMessage),
     Connected(String),
+    RouteChanged(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3372,6 +3484,16 @@ fn try_handle_voice_udp(
     let Some(frame) = rx_state.crypto.open(buf) else {
         return true; // Matched voice tag, invalid or replayed -> drop without touching post-auth budgets
     };
+    let rx_wire = (buf.len() as u64).saturating_add(if src.is_ipv6() { 48 } else { 28 });
+    if is_known_turn_src {
+        voice_handle
+            .voice_turn_rx_bytes
+            .fetch_add(rx_wire, Ordering::Relaxed);
+    } else {
+        voice_handle
+            .voice_direct_rx_bytes
+            .fetch_add(rx_wire, Ordering::Relaxed);
+    }
     if !rx_state.token_bucket.allow(now_ms) {
         voice_handle
             .rx_rate_limited_drops
@@ -5690,6 +5812,7 @@ async fn run_p2p_actor_inner(
                             // New peer arrived: clear any prior "alone" TURN penalty box immediately.
                             turn_alloc_failed_until = None;
                         }
+                        let mut rebuild_routing_now = false;
                         if let Some(existing) = peers.get_mut(&key) {
                             if existing.beacon.pubkey == beacon.pubkey
                                 && existing.beacon.session_id == beacon.session_id
@@ -5726,7 +5849,12 @@ async fn run_p2p_actor_inner(
                                     existing.beacon = beacon;
                                     if let Some(ref mut alloc) = turn_alloc {
                                         if let Some(p_addr) = select_turn_peer_addr(existing) {
-                                            let _ = alloc.request_bind_peer_channel(p_addr).await;
+                                            if matches!(
+                                                alloc.request_bind_peer_channel(p_addr).await,
+                                                Ok(crate::turn::ChannelBindStatus::Confirmed(_))
+                                            ) {
+                                                rebuild_routing_now = true;
+                                            }
                                         }
                                     }
                                     voice_handle.force_roster_emit.store(true, Ordering::Relaxed);
@@ -5741,7 +5869,12 @@ async fn run_p2p_actor_inner(
                                         if let (Some(ref mut alloc), Some(p_addr)) =
                                             (&mut turn_alloc, next_turn_addr)
                                         {
-                                            let _ = alloc.request_bind_peer_channel(p_addr).await;
+                                            if matches!(
+                                                alloc.request_bind_peer_channel(p_addr).await,
+                                                Ok(crate::turn::ChannelBindStatus::Confirmed(_))
+                                            ) {
+                                                rebuild_routing_now = true;
+                                            }
                                         }
                                     }
                                     if non_turn_cands_changed {
@@ -5847,6 +5980,19 @@ async fn run_p2p_actor_inner(
                                             beacon_echo_pending = false;
                                         }
                                     }
+                                }
+                                if rebuild_routing_now {
+                                    let _ = rebuild_voice_routing(
+                                        Some(&actor_gate),
+                                        app.as_ref(),
+                                        &local_username,
+                                        local_session_id,
+                                        &participants,
+                                        &peers,
+                                        &voice_handle,
+                                        &mut voice_relay_routes,
+                                        turn_alloc.as_ref(),
+                                    );
                                 }
                                 if voice_handle.in_voice.load(Ordering::Relaxed) {
                                     maybe_send_syncplay_voice_fallback(
@@ -8584,10 +8730,10 @@ async fn run_p2p_actor_inner(
                             }
                         }
                     }
-                    if alloc.last_refresh_at.elapsed() >= Duration::from_secs(180) {
+                    if alloc.last_refresh_at.elapsed() >= Duration::from_secs(150) {
                         let _ = alloc.refresh(600).await;
                     }
-                    if alloc.last_bindings_refresh_at.elapsed() >= Duration::from_secs(180) {
+                    if alloc.last_bindings_refresh_at.elapsed() >= Duration::from_secs(120) {
                         let _ = alloc.refresh_all_bindings().await;
                     }
                     let should_teardown = if !voice_active {
@@ -8613,6 +8759,34 @@ async fn run_p2p_actor_inner(
                     }
                 }
 
+                if voice_active {
+                    for (peer_key, peer) in &peers {
+                        if !peer.voice_in_call || peer.voice_deafened {
+                            continue;
+                        }
+                        if is_direct_peer(peer) {
+                            if voice_handle.tx_target_route(peer_key)
+                                != peer.active_addr.map(|a| (a, None))
+                            {
+                                status_dirty = true;
+                            }
+                        } else if let Some(ref alloc) = turn_alloc {
+                            if let (Some(p_addr), Some(ch)) = (
+                                select_turn_peer_addr(peer),
+                                select_turn_peer_addr(peer).and_then(|a| alloc.channel_for(a)),
+                            ) {
+                                if voice_handle.tx_target_route(peer_key).is_some_and(
+                                    |(a, sink)| {
+                                        sink.is_some()
+                                            && (a != p_addr || sink != Some((ch, alloc.server_addr)))
+                                    },
+                                ) {
+                                    status_dirty = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 let any_peer_in_voice = peers.values().any(|p| p.voice_in_call);
                 if (voice_active || any_peer_in_voice)
                     && last_roster_req_at.elapsed() >= Duration::from_secs(5)
@@ -9128,6 +9302,20 @@ async fn dispatch_udp_event(
                 )
                 .await;
             }
+        }
+        UdpPacketEvent::RouteChanged(_peer_key) => {
+            emit_p2p_status(gate, app, nat_mode, peers, align_job.as_ref());
+            let _ = rebuild_voice_routing(
+                Some(gate),
+                app,
+                local_username,
+                local_session_id,
+                participants,
+                peers,
+                voice_handle,
+                voice_relay_routes,
+                turn_alloc,
+            );
         }
         UdpPacketEvent::Datagram(from_key, dmsg) => match dmsg {
             P2pDatagramMessage::ChatTyping { is_typing, .. } => {
@@ -9738,9 +9926,11 @@ async fn handle_udp_packet_with_provenance(
                         || candidate_priority(infer_candidate_kind(existing))
                             > candidate_priority(infer_candidate_kind(src)))
             }));
+    let prev_addr = peer.active_addr;
     if !keep_existing_better {
         peer.active_addr = Some(src);
     }
+    let addr_changed = !via_turn && peer.active_addr != prev_addr;
     let active = peer.active_addr.unwrap_or(src);
 
     match frame {
@@ -9775,7 +9965,11 @@ async fn handle_udp_packet_with_provenance(
                     }
                 }
             }
-            None
+            if addr_changed && is_direct_peer(peer) {
+                Some(UdpPacketEvent::RouteChanged(peer_key))
+            } else {
+                None
+            }
         }
         P2pWireFrame::PunchPong { echo_ts_ms } => {
             if !via_turn {
@@ -9818,6 +10012,8 @@ async fn handle_udp_packet_with_provenance(
             }
             if !via_turn && !was_direct && is_direct_peer(peer) {
                 Some(UdpPacketEvent::Connected(peer_key))
+            } else if addr_changed && is_direct_peer(peer) {
+                Some(UdpPacketEvent::RouteChanged(peer_key))
             } else {
                 None
             }
@@ -9838,7 +10034,11 @@ async fn handle_udp_packet_with_provenance(
                     let _ = reply_sock.send_to(&pkt, active).await;
                 }
             }
-            None
+            if addr_changed && is_direct_peer(peer) {
+                Some(UdpPacketEvent::RouteChanged(peer_key))
+            } else {
+                None
+            }
         }
         P2pWireFrame::Datagram { data } => {
             if !via_turn {
@@ -9932,6 +10132,8 @@ async fn handle_udp_packet_with_provenance(
             }
             if !was_direct && is_direct_peer(peer) {
                 Some(UdpPacketEvent::Connected(peer_key))
+            } else if addr_changed && is_direct_peer(peer) {
+                Some(UdpPacketEvent::RouteChanged(peer_key))
             } else {
                 None
             }
@@ -23120,5 +23322,128 @@ mod tests {
         // Leave shifts existing slots -> bumps generation.
         th.set_canonical_peer_slots(&["alice".into(), "bob".into()]);
         assert_eq!(th.slot_topology_gen(), 3);
+    }
+
+    #[test]
+    fn network_usage_snapshot_tracks_and_resets_stream_and_voice_bytes() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(4);
+        let vh = VoiceTransportHandle::new(tx);
+        vh.stream
+            .stream_tx_bytes
+            .fetch_add(1_500, Ordering::Relaxed);
+        vh.stream
+            .stream_rx_bytes
+            .fetch_add(250_000, Ordering::Relaxed);
+        vh.stream.stream_tx_packets.fetch_add(2, Ordering::Relaxed);
+        vh.stream
+            .stream_rx_packets
+            .fetch_add(210, Ordering::Relaxed);
+        vh.voice_direct_tx_bytes.fetch_add(4_000, Ordering::Relaxed);
+        vh.voice_direct_rx_bytes.fetch_add(5_000, Ordering::Relaxed);
+        vh.voice_turn_tx_bytes.fetch_add(1_200, Ordering::Relaxed);
+        vh.voice_turn_rx_bytes.fetch_add(1_800, Ordering::Relaxed);
+
+        let snap = vh.network_usage_snapshot();
+        assert_eq!(snap.stream_tx_bytes, 1_500);
+        assert_eq!(snap.stream_rx_bytes, 250_000);
+        assert_eq!(snap.stream_tx_packets, 2);
+        assert_eq!(snap.stream_rx_packets, 210);
+        assert_eq!(snap.voice_direct_tx_bytes, 4_000);
+        assert_eq!(snap.voice_direct_rx_bytes, 5_000);
+        assert_eq!(snap.voice_turn_tx_bytes, 1_200);
+        assert_eq!(snap.voice_turn_rx_bytes, 1_800);
+
+        vh.reset_network_usage();
+        let after = vh.network_usage_snapshot();
+        assert_eq!(after.stream_tx_bytes, 0);
+        assert_eq!(after.stream_rx_bytes, 0);
+        assert_eq!(after.stream_tx_packets, 0);
+        assert_eq!(after.stream_rx_packets, 0);
+        assert_eq!(after.voice_direct_tx_bytes, 0);
+        assert_eq!(after.voice_direct_rx_bytes, 0);
+        assert_eq!(after.voice_turn_tx_bytes, 0);
+        assert_eq!(after.voice_turn_rx_bytes, 0);
+        assert_eq!(after.elapsed_secs, 0);
+    }
+
+    #[tokio::test]
+    async fn direct_keepalive_from_rotated_nat_port_emits_route_changed() {
+        let id_a = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let crypto_a = id_a.establish_with(id_b.pubkey, id_b.session_id);
+        let mut crypto_b = id_b.establish_with(id_a.pubkey, id_a.session_id);
+        let mut peer_b = make_dummy_peer_session("bob", LinkTransportState::DirectWan, true);
+        peer_b.crypto = crypto_a;
+        peer_b.active_addr = Some("198.51.100.10:40001".parse().unwrap());
+        peer_b.voice_in_call = true;
+
+        let mut peers = HashMap::new();
+        peers.insert("bob".to_string(), peer_b);
+
+        let reply_sock = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut budget = GlobalAeadBudget::new(0);
+        let start = Instant::now();
+        let rotated_src: SocketAddr = "198.51.100.10:50999".parse().unwrap();
+        let ka_pkt = crypto_b
+            .seal(&P2pWireFrame::KeepAlive { ts_ms: 42 })
+            .unwrap();
+
+        let evt = handle_udp_packet_with_provenance(
+            &mut peers,
+            &ka_pkt,
+            rotated_src,
+            &reply_sock,
+            &mut budget,
+            start,
+            PacketProvenance::DirectUdp,
+        )
+        .await;
+        assert!(matches!(evt, Some(UdpPacketEvent::RouteChanged(ref k)) if k == "bob"));
+        assert_eq!(peers.get("bob").unwrap().active_addr, Some(rotated_src));
+    }
+
+    #[test]
+    fn tx_target_route_reports_direct_and_turn_mismatch() {
+        let (cmd_tx, _cmd_rx) = mpsc::channel(4);
+        let vh = VoiceTransportHandle::new(cmd_tx);
+        let id_a = P2pIdentity::generate();
+        let id_b = P2pIdentity::generate();
+        let (tx_crypto, _rx) = id_a.establish_voice_with(id_b.pubkey, id_b.session_id);
+        let direct_addr: SocketAddr = "198.51.100.10:40001".parse().unwrap();
+        let rotated_addr: SocketAddr = "198.51.100.10:50999".parse().unwrap();
+        let srv_addr: SocketAddr = "192.0.2.1:3478".parse().unwrap();
+
+        *vh.tx_targets.write().unwrap() = vec![VoiceTxTarget {
+            peer_key: "bob".to_string(),
+            username: "Bob".to_string(),
+            addr: direct_addr,
+            tx_crypto: Arc::new(std::sync::Mutex::new(tx_crypto)),
+            relayed_e2e_targets: Vec::new(),
+            turn_sink: None,
+            turn_tls_tx: None,
+            turn_udp_sock: None,
+        }];
+        assert_eq!(vh.tx_target_route("bob"), Some((direct_addr, None)));
+        assert_ne!(vh.tx_target_route("bob"), Some((rotated_addr, None)));
+
+        let (tx_crypto2, _rx2) = id_a.establish_voice_with(id_b.pubkey, id_b.session_id);
+        *vh.tx_targets.write().unwrap() = vec![VoiceTxTarget {
+            peer_key: "bob".to_string(),
+            username: "Bob".to_string(),
+            addr: direct_addr,
+            tx_crypto: Arc::new(std::sync::Mutex::new(tx_crypto2)),
+            relayed_e2e_targets: Vec::new(),
+            turn_sink: Some((0x4000, srv_addr)),
+            turn_tls_tx: None,
+            turn_udp_sock: None,
+        }];
+        assert_eq!(
+            vh.tx_target_route("bob"),
+            Some((direct_addr, Some((0x4000, srv_addr))))
+        );
+        assert_ne!(
+            vh.tx_target_route("bob"),
+            Some((direct_addr, Some((0x4001, srv_addr))))
+        );
     }
 }

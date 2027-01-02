@@ -262,7 +262,7 @@ export function TitleBar({ leftSlot, rightActions, onOpenUpdates, glassControls 
       </div>
 
       <div
-        className="flex-1 h-full min-w-2"
+        className="flex-1 h-full min-w-4"
         aria-hidden="true"
       />
 

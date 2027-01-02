@@ -2,6 +2,8 @@ import {
   streamExtractEmbeddedSubtitles,
   streamHostStart,
   streamProbeUpload,
+  streamSetAllowViewerQuality,
+  type ExtractedSubtitleDto,
 } from "./mpv";
 import { playSoundCue } from "./soundEffects";
 import { resolveEffectiveUsername } from "./syncController";
@@ -17,6 +19,32 @@ import {
 } from "../store/useStreamStore";
 
 let hostStreamActionInFlight = false;
+
+/**
+ * Shares extracted embedded subtitles in reverse priority order so that after
+ * viewer-side prepending in `useSubtitleStore.addSharedSubtitle`, Arabic and
+ * English tracks appear at the top of "Shared in Room".
+ */
+export async function shareExtractedStreamSubtitles(
+  subs: ExtractedSubtitleDto[],
+  isStillActive?: () => boolean,
+): Promise<number> {
+  let sharedCount = 0;
+  for (const sub of [...subs].reverse()) {
+    if (isStillActive && !isStillActive()) return sharedCount;
+    try {
+      await syncShareSubtitle({
+        path: sub.path,
+        displayName: sub.title || sub.fileName,
+        lang: sub.lang ?? null,
+      });
+      sharedCount += 1;
+    } catch {
+      // Decoupled subtitle sharing never disrupts active stream.
+    }
+  }
+  return sharedCount;
+}
 
 export async function startOrUpdateHostStream(
   preset: StreamQualityPreset,
@@ -56,6 +84,7 @@ export async function startOrUpdateHostStream(
       maxHeight = profile.maxHeight;
     }
 
+    void streamSetAllowViewerQuality(streamStore.allowViewerQualityControl).catch(() => undefined);
     const res = await streamHostStart({
       filePath: startFilePath,
       targetKbps,
@@ -96,20 +125,7 @@ export async function startOrUpdateHostStream(
             );
           };
           if (!isStillActive()) return;
-          let sharedCount = 0;
-          for (const sub of subs) {
-            if (!isStillActive()) return;
-            try {
-              await syncShareSubtitle({
-                path: sub.path,
-                displayName: sub.title || sub.fileName,
-                lang: sub.lang ?? null,
-              });
-              sharedCount += 1;
-            } catch {
-              // Decoupled subtitle sharing never disrupts active stream.
-            }
-          }
+          const sharedCount = await shareExtractedStreamSubtitles(subs, isStillActive);
           if (sharedCount > 0 && isStillActive()) {
             useNotificationStore.getState().push("info", subtitlesToastText);
           }
